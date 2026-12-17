@@ -1,0 +1,311 @@
+'use strict';
+
+const crypto = require('crypto');
+
+const isoDate = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : String(v || '').slice(0, 10));
+const timeStr = (v) => String(v || '').slice(0, 5);
+const nowIso = () => new Date().toISOString();
+const hashPassword = (password) => { const salt = crypto.randomBytes(16).toString('hex'); const hash = crypto.scryptSync(password, salt, 64, { N: 2 ** 15, r: 8, p: 1, maxmem: 96 * 1024 * 1024 }).toString('hex'); return `scrypt$32768$8$1$${salt}$${hash}`; };
+
+function stripSecrets(company = {}) {
+  const c = { ...company };
+  for (const key of ['emailApiKey', 'smtpPass', 'smtpHost', 'smtpUser', 'smtpPort', 'emailProvider', 'emailEndpoint']) delete c[key];
+  return c;
+}
+
+async function readState(pool) {
+  const [employees, customers, sites, shifts, absences, requests, coverages, changeLog, changeSeen, settings, meta, versions, users] = await Promise.all([
+    pool.query('SELECT data FROM employees ORDER BY id'),
+    pool.query('SELECT data FROM customers ORDER BY id'),
+    pool.query('SELECT data FROM sites ORDER BY id'),
+    pool.query('SELECT data FROM shifts ORDER BY date, start_time, id'),
+    pool.query('SELECT data FROM absences ORDER BY date, id'),
+    pool.query('SELECT data FROM requests ORDER BY id'),
+    pool.query('SELECT data FROM coverages ORDER BY from_date, id'),
+    pool.query('SELECT data FROM change_log ORDER BY at, id'),
+    pool.query('SELECT employee_id, seen_at FROM change_seen'),
+    pool.query('SELECT data FROM settings WHERE id = 1'),
+    pool.query('SELECT version, last_dispatch_at, highlights_cleared_at FROM meta WHERE id = 1'),
+    pool.query('SELECT * FROM schedule_versions ORDER BY created_at DESC'),
+    pool.query('SELECT id, email, name, role, employee_id, site_ids, status FROM users ORDER BY id')
+  ]);
+
+  const company = stripSecrets(settings.rows[0]?.data || {});
+  const m = meta.rows[0] || { version: 1, last_dispatch_at: null, highlights_cleared_at: null };
+  return {
+    users: users.rows.map(u => ({ id: u.id, email: u.email, name: u.name, role: u.role, employeeId: u.employee_id, siteIds: u.site_ids || [], status: u.status })),
+    employees: employees.rows.map(r => r.data),
+    customers: customers.rows.map(r => r.data),
+    sites: sites.rows.map(r => r.data),
+    shifts: shifts.rows.map(r => r.data),
+    absences: absences.rows.map(r => r.data),
+    requests: requests.rows.map(r => r.data),
+    coverages: coverages.rows.map(r => r.data),
+    changeLog: changeLog.rows.map(r => r.data),
+    changeSeen: Object.fromEntries(changeSeen.rows.map(r => [r.employee_id, r.seen_at.toISOString()])),
+    lastDispatchAt: m.last_dispatch_at ? m.last_dispatch_at.toISOString() : '',
+    highlightsClearedAt: m.highlights_cleared_at ? m.highlights_cleared_at.toISOString() : '',
+    scheduleArchives: versions.rows.map(v => ({
+      id: `ver-${v.id}`, version: v.version, siteId: v.site_id, siteName: v.site_name,
+      month: v.month, monthLabel: v.month_label, createdAt: v.created_at.toISOString(),
+      createdBy: v.created_by, recipients: v.recipients, shiftCount: v.shift_count,
+      storage: 'server', snapshot: v.snapshot
+    })),
+    company,
+    published: true,
+    activeUserId: null,
+    _version: m.version
+  };
+}
+
+function activeCoverages(state, userId, today = isoDate(new Date())) {
+  return (state.coverages || []).filter(c => c.userId === userId && c.from <= today && today <= c.to);
+}
+
+function scopeFor(state, user, today = isoDate(new Date())) {
+  const full = ['management', 'admin', 'dispatcher'].includes(user.role);
+  if (full) return { full: true, siteIds: null, employeeIds: null };
+  if (user.role === 'employee') {
+    const own = state.employees.find(e => e.id === user.employeeId);
+    return { full: false, siteIds: [], employeeIds: own ? [own.id] : [] };
+  }
+  const siteIds = [...new Set([...(user.siteIds || []), ...activeCoverages(state, user.id, today).map(c => c.siteId)])];
+  const employeeIds = (state.employees || []).filter(e =>
+    (e.sites || []).some(id => siteIds.includes(id)) ||
+    (e.tempAssignments || []).some(t => siteIds.includes(t.siteId)) ||
+    (state.shifts || []).some(s => s.employeeId === e.id && siteIds.includes(s.siteId))
+  ).map(e => e.id);
+  return { full: false, siteIds, employeeIds };
+}
+
+function filterStateForUser(fullState, user) {
+  const state = { ...fullState, company: stripSecrets(fullState.company) };
+  state.activeUserId = user.id;
+  const fullRole = ['management', 'admin', 'dispatcher'].includes(user.role);
+  state.users = fullRole ? (fullState.users || []) : [{ id: user.id, name: user.name, email: user.email, role: user.role, employeeId: user.employeeId, siteIds: user.siteIds || [], status: 'Aktiv' }];
+  if (fullRole) return state;
+
+  const scope = scopeFor(fullState, user);
+  if (user.role === 'employee') {
+    state.employees = state.employees.filter(e => e.id === user.employeeId);
+    state.shifts = state.shifts.filter(s => s.employeeId === user.employeeId);
+    state.absences = state.absences.filter(a => a.employeeId === user.employeeId);
+    state.requests = state.requests.filter(r => r.employeeId === user.employeeId);
+    const ownSiteIds = [...new Set(state.shifts.map(s => s.siteId))];
+    state.sites = state.sites.filter(s => ownSiteIds.includes(s.id));
+    state.customers = state.customers.filter(c => state.sites.some(s => s.customerId === c.id));
+    state.changeLog = [];
+    state.scheduleArchives = [];
+    state.coverages = [];
+    state.changeSeen = user.employeeId && state.changeSeen[user.employeeId] ? { [user.employeeId]: state.changeSeen[user.employeeId] } : {};
+    return state;
+  }
+
+  state.sites = state.sites.filter(s => scope.siteIds.includes(s.id));
+  state.employees = state.employees.filter(e => scope.employeeIds.includes(e.id));
+  state.shifts = state.shifts.filter(s => scope.siteIds.includes(s.siteId));
+  state.absences = state.absences.filter(a => scope.employeeIds.includes(a.employeeId));
+  state.requests = state.requests.filter(r => scope.employeeIds.includes(r.employeeId));
+  state.changeLog = state.changeLog.filter(c => (c.siteId && scope.siteIds.includes(c.siteId)) || (c.employeeId && scope.employeeIds.includes(c.employeeId)));
+  state.scheduleArchives = state.scheduleArchives.filter(a => scope.siteIds.includes(a.siteId));
+  state.coverages = state.coverages.filter(c => c.userId === user.id);
+  state.changeSeen = Object.fromEntries(Object.entries(state.changeSeen).filter(([id]) => scope.employeeIds.includes(id)));
+  state.customers = state.customers.filter(c => state.sites.some(s => s.customerId === c.id));
+  return state;
+}
+
+async function replaceTable(client, table, rows, mapper) {
+  await client.query(`DELETE FROM ${table}`);
+  for (const row of rows) await client.query(mapper.sql, mapper.params(row));
+}
+
+async function applyStatePatch(pool, user, incoming, baseVersion) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const metaRes = await client.query('SELECT version FROM meta WHERE id = 1 FOR UPDATE');
+    const currentVersion = metaRes.rows[0]?.version || 1;
+    if (Number(baseVersion) !== Number(currentVersion)) {
+      await client.query('ROLLBACK');
+      return { conflict: true, version: currentVersion };
+    }
+    const current = await readState(pool); // outside transaction read is okay for scope; writes below are transactional
+    const scope = scopeFor(current, user);
+    const full = ['management', 'admin', 'dispatcher'].includes(user.role);
+    if (!full && user.role !== 'site_lead' && user.role !== 'employee') {
+      await client.query('ROLLBACK');
+      return { forbidden: true };
+    }
+
+    const incomingState = incoming || {};
+    if (user.role === 'employee') {
+      const existingOwn = new Map(current.requests.filter(r => r.employeeId === user.employeeId).map(r => [r.id, r]));
+      const ownById = new Map(existingOwn);
+      for (const r of incomingState.requests || []) {
+        if (r.employeeId !== user.employeeId) continue;
+        if (existingOwn.has(r.id)) continue;
+        const id = String(r.id || '').slice(0, 100);
+        if (!id) continue;
+        const request = {
+          id,
+          employeeId: r.employeeId,
+          type: String(r.type || 'Urlaub').slice(0, 30),
+          from: String(r.from || '').slice(0, 10),
+          to: String(r.to || r.from || '').slice(0, 10),
+          note: String(r.note || '').slice(0, 1000),
+          status: 'offen',
+          createdAt: nowIso(),
+          decidedBy: null,
+          decidedAt: null
+        };
+        if (/^\d{4}-\d{2}-\d{2}$/.test(request.from) &&
+            /^\d{4}-\d{2}-\d{2}$/.test(request.to) &&
+            request.from <= request.to) {
+          ownById.set(id, request);
+        }
+      }
+      const own = [...ownById.values()];
+      await client.query('DELETE FROM requests WHERE employee_id = $1', [user.employeeId]);
+      for (const r of own) await client.query(
+        'INSERT INTO requests (id, employee_id, status, data) VALUES ($1,$2,$3,$4)',
+        [r.id, r.employeeId, r.status || 'offen', r]
+      );
+      if (incomingState.changeSeen && user.employeeId && incomingState.changeSeen[user.employeeId]) {
+        await client.query(
+          'INSERT INTO change_seen (employee_id, seen_at) VALUES ($1,$2) ON CONFLICT (employee_id) DO UPDATE SET seen_at = EXCLUDED.seen_at',
+          [user.employeeId, incomingState.changeSeen[user.employeeId]]
+        );
+      }
+    } else if (user.role === 'site_lead') {
+      const allowedEmployees = new Set(scope.employeeIds);
+      const allowedSites = new Set(scope.siteIds);
+      const shifts = (incomingState.shifts || []).filter(s => allowedSites.has(s.siteId) && (!s.employeeId || allowedEmployees.has(s.employeeId)));
+      const absences = (incomingState.absences || []).filter(a => allowedEmployees.has(a.employeeId));
+      const existingRequests = new Map(current.requests.map(r => [r.id, r]));
+      const requests = (incomingState.requests || [])
+        .filter(r => allowedEmployees.has(r.employeeId))
+        .map(r => {
+          const existing = existingRequests.get(r.id);
+          if (existing) return existing;
+          if (!r.from || !r.to) return null;
+          return {
+            id: r.id,
+            employeeId: r.employeeId,
+            type: String(r.type || 'Urlaub').slice(0, 30),
+            from: String(r.from).slice(0, 10),
+            to: String(r.to).slice(0, 10),
+            note: String(r.note || '').slice(0, 1000),
+            status: 'offen',
+            createdAt: nowIso(),
+            decidedBy: null,
+            decidedAt: null
+          };
+        })
+        .filter(Boolean);
+      const oldShifts = current.shifts.filter(s => allowedSites.has(s.siteId)).map(s => s.id);
+      const oldAbs = current.absences.filter(a => allowedEmployees.has(a.employeeId)).map(a => a.id);
+      const oldReq = current.requests.filter(r => allowedEmployees.has(r.employeeId)).map(r => r.id);
+      if (oldShifts.length) await client.query('DELETE FROM shifts WHERE id = ANY($1)', [oldShifts]);
+      if (oldAbs.length) await client.query('DELETE FROM absences WHERE id = ANY($1)', [oldAbs]);
+      if (oldReq.length) await client.query('DELETE FROM requests WHERE id = ANY($1)', [oldReq]);
+      for (const s of shifts) await client.query('INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7)', [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s]);
+      for (const a of absences) await client.query('INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', [a.id, a.employeeId, a.date, a]);
+      for (const r of requests) await client.query('INSERT INTO requests (id, employee_id, status, data) VALUES ($1,$2,$3,$4)', [r.id, r.employeeId, r.status || 'offen', r]);
+      const logs = (incomingState.changeLog || []).filter(c => allowedSites.has(c.siteId) || allowedEmployees.has(c.employeeId));
+      for (const c of logs) {
+        const safeLog = {
+          ...c,
+          at: nowIso(),
+          byName: user.name,
+          byRole: user.role,
+          reason: String(c.reason || '').slice(0, 1000)
+        };
+        await client.query(
+          'INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING',
+          [c.id, safeLog.at, c.employeeId || null, c.siteId || null, safeLog]
+        );
+      }
+    } else {
+      // Full business scope. Company settings only for management/admin; users never through this endpoint.
+      await replaceTable(client, 'employees', incomingState.employees || [], { sql: 'INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)', params: e => [e.id, e.number || '', e] });
+      await replaceTable(client, 'customers', incomingState.customers || [], { sql: 'INSERT INTO customers (id, data) VALUES ($1,$2)', params: c => [c.id, c] });
+      await replaceTable(client, 'sites', incomingState.sites || [], { sql: 'INSERT INTO sites (id, customer_id, data) VALUES ($1,$2,$3)', params: s => [s.id, s.customerId || null, s] });
+      await replaceTable(client, 'shifts', incomingState.shifts || [], { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7)', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] });
+      await replaceTable(client, 'absences', incomingState.absences || [], { sql: 'INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', params: a => [a.id, a.employeeId, a.date, a] });
+      {
+        const existingRequests = new Map(current.requests.map(r => [r.id, r]));
+        const safeRequests = (incomingState.requests || []).map(r => {
+          const existing = existingRequests.get(r.id);
+          if (existing) return existing;
+          if (!r.employeeId || !r.from || !r.to) return null;
+          return {
+            id: r.id,
+            employeeId: r.employeeId,
+            type: String(r.type || 'Urlaub').slice(0, 30),
+            from: String(r.from).slice(0, 10),
+            to: String(r.to).slice(0, 10),
+            note: String(r.note || '').slice(0, 1000),
+            status: 'offen',
+            createdAt: nowIso(),
+            decidedBy: null,
+            decidedAt: null
+          };
+        }).filter(r => r && /^\d{4}-\d{2}-\d{2}$/.test(r.from) && /^\d{4}-\d{2}-\d{2}$/.test(r.to) && r.from <= r.to);
+        await replaceTable(client, 'requests', safeRequests, { sql: 'INSERT INTO requests (id, employee_id, status, data) VALUES ($1,$2,$3,$4)', params: r => [r.id, r.employeeId, r.status || 'offen', r] });
+      }
+      for (const c of incomingState.changeLog || []) {
+        const safeLog = {
+          ...c,
+          at: nowIso(),
+          byName: user.name,
+          byRole: user.role,
+          reason: String(c.reason || '').slice(0, 1000)
+        };
+        await client.query(
+          'INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING',
+          [c.id, safeLog.at, c.employeeId || null, c.siteId || null, safeLog]
+        );
+      }
+      if (user.role === 'admin' || user.role === 'management') {
+        const incomingUsers = Array.isArray(incomingState.users) ? incomingState.users : [];
+        for (const u of incomingUsers) {
+          if (!u.id || !u.email || !u.role) continue;
+          const existing = await client.query('SELECT password_hash FROM users WHERE id = $1', [u.id]);
+          const pass = String(u.password || '');
+          const passwordHash = pass ? hashPassword(pass) : (existing.rows[0]?.password_hash || hashPassword(crypto.randomBytes(24).toString('hex')));
+          await client.query(
+            `INSERT INTO users (id,email,name,role,password_hash,employee_id,site_ids,status)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+             ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name,role=EXCLUDED.role,password_hash=EXCLUDED.password_hash,employee_id=EXCLUDED.employee_id,site_ids=EXCLUDED.site_ids,status=EXCLUDED.status`,
+            [u.id, u.email, u.name || u.email, u.role, passwordHash, u.employeeId || null, JSON.stringify(u.siteIds || []), u.status || 'Aktiv']
+          );
+          if (pass) await client.query('DELETE FROM sessions WHERE user_id=$1', [u.id]);
+        }
+        const keep = incomingUsers.map(u => u.id).filter(Boolean);
+        if (keep.length) await client.query('DELETE FROM users WHERE id <> ALL($1) AND id <> $2', [keep, user.id]);
+        const adminCount = await client.query("SELECT count(*)::int AS n FROM users WHERE role='admin' AND status='Aktiv'");
+        if (adminCount.rows[0].n < 1) {
+          await client.query('ROLLBACK');
+          return { validation: 'Mindestens ein aktiver Administrator muss erhalten bleiben.' };
+        }
+        await client.query('DELETE FROM coverages');
+        for (const c of incomingState.coverages || []) await client.query('INSERT INTO coverages (id, user_id, site_id, from_date, to_date, data) VALUES ($1,$2,$3,$4,$5,$6)', [c.id, c.userId, c.siteId, c.from, c.to, c]);
+        if (incomingState.company) await client.query('INSERT INTO settings (id, data) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data', [stripSecrets(incomingState.company)]);
+        if (incomingState.lastDispatchAt !== undefined || incomingState.highlightsClearedAt !== undefined) {
+          await client.query('UPDATE meta SET last_dispatch_at = $1, highlights_cleared_at = $2 WHERE id = 1', [incomingState.lastDispatchAt || null, incomingState.highlightsClearedAt || null]);
+        }
+      }
+    }
+
+    const updated = await client.query('UPDATE meta SET version = version + 1 WHERE id = 1 RETURNING version');
+    await client.query('COMMIT');
+    return { version: updated.rows[0].version };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = { readState, filterStateForUser, applyStatePatch, scopeFor, stripSecrets, nowIso };

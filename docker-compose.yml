@@ -1,0 +1,84 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: wachtwerk
+      POSTGRES_USER: wachtwerk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD fehlt}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wachtwerk -d wachtwerk"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - backend
+    restart: unless-stopped
+
+  app:
+    build: .
+    environment:
+      NODE_ENV: development
+      PORT: 8080
+      DATABASE_URL: postgres://wachtwerk:${POSTGRES_PASSWORD}@db:5432/wachtwerk
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?ADMIN_EMAIL fehlt}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD fehlt}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrator}
+      TEST_DATA_PASSWORD: ${TEST_DATA_PASSWORD:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-dienstplan@example.invalid}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Wachtwerk}
+      SEED_TEST_DATA: ${SEED_TEST_DATA:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      SESSION_HOURS: ${SESSION_HOURS:-8}
+      SETTINGS_SECRET: ${SETTINGS_SECRET:?SETTINGS_SECRET fehlt}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-8095}:8080"
+    networks:
+      - default
+      - backend
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    profiles: ["test"]
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks:
+      - default
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["public"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+    networks:
+      - default
+      - backend
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+
+networks:
+  backend:
+    internal: true

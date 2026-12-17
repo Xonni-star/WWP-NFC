@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101c2c"><title>Wachtwerk · Einsatzsteuerung</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="app.css?v=5">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="#dashboard"><span class="brand-mark">W</span><span><b>Wachtwerk</b><small>Security Operations</small></span></a>
+      <div class="workspace-label">UNTERNEHMEN</div><div class="company"><span class="company-icon">◈</span><span><b>Unternehmen</b><small>Disposition</small></span><span class="chevron">⌄</span></div>
+      <nav class="nav" aria-label="Hauptnavigation">
+        <div class="nav-caption">ARBEITSBEREICH</div>
+        <button class="nav-item nav-staff-only active" data-view="dashboard"><span>▦</span> Überblick</button>
+        <button class="nav-item nav-staff-only" data-view="schedule"><span>▤</span> Dienstplanung <i class="nav-badge" id="open-count">0</i></button>
+        <div class="nav-caption">MEIN BEREICH</div>
+        <button class="nav-item nav-employee-only" data-view="me"><span>♙</span> Mein Dienstplan</button>
+        <button class="nav-item nav-employee-only" data-view="time-tracking"><span>◷</span> Meine Zeiterfassung</button>
+        <div class="nav-caption nav-staff-only">VERWALTUNG</div>
+        <button class="nav-item nav-staff-only" data-view="employees"><span>♙</span> Mitarbeiter</button>
+        <button class="nav-item nav-staff-only" data-view="sites"><span>⌂</span> Kunden & Objekte</button>
+        <button class="nav-item nav-staff-only" data-view="users"><span>♧</span> Benutzer & Rechte</button>
+        <button class="nav-item nav-staff-only" data-view="settings"><span>⚙</span> Einstellungen</button>
+        <button class="nav-item nav-staff-only" data-view="absences"><span>▦</span> Abwesenheiten</button>
+        <button class="nav-item nav-staff-only" data-view="time-tracking"><span>◷</span> Zeiterfassung</button>
+        <div class="nav-caption">AUSWERTUNG</div>
+        <button class="nav-item nav-staff-only" data-view="reports"><span>▥</span> Berichte</button>
+      </nav>
+      <div class="sidebar-bottom"><div class="help-card"><span class="help-icon">?</span><b>Fragen zur Disposition?</b><p>Dein Teamleitfaden und die wichtigsten Abläufe.</p><button id="guide-btn" data-action="guide-btn">Leitfaden ansehen <span>↗</span></button></div><div class="user-card"><div class="avatar avatar-navy">WW</div><div><b>Benutzer</b><small>Angemeldet</small></div><button class="dots" data-action="profile-menu" aria-label="Profilmenü">···</button></div></div>
+    </aside>
+    <main class="main-area">
+      <header class="topbar"><button class="mobile-menu" id="mobile-menu" aria-label="Menü öffnen">☰</button><div class="breadcrumbs"><span>Unternehmen</span><b>/</b><strong id="crumb">Überblick</strong></div><div class="top-actions"><span class="today-label" id="today-label"></span><button class="icon-btn" id="notification-btn" data-action="notification-btn" aria-label="Benachrichtigungen">♧<i></i></button><div class="avatar avatar-small">WW</div></div></header>
+      <section id="page" class="page" tabindex="-1"></section>
+      <footer class="legal-footer" aria-label="Rechtliche Informationen">
+        <span class="legal-copy">© 2026 Wachtwerk</span>
+        <nav class="legal-links">
+          <button data-action="open-legal" data-doc="impressum-hersteller">Impressum Hersteller</button>
+          <button data-action="open-legal" data-doc="datenschutz-hersteller">Datenschutz Hersteller</button>
+          <button data-action="open-legal" data-doc="impressum-unternehmen">Impressum</button>
+          <button data-action="open-legal" data-doc="datenschutz-unternehmen">Datenschutz</button>
+        </nav>
+      </footer>
+    </main>
+  </div>
+  <div id="modal-root"></div><div id="toast-root" aria-live="polite"></div>
+  <script src="legal-content.js?v=6"></script>
+  <script src="main-app.js?v=11"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#081626">
+  <title>Wachtwerk Pro · Anmeldung</title>
+  <link rel="stylesheet" href="/styles.css?v=3">
+</head>
+<body>
+  <main class="shell">
+    <section class="brand">
+      <div class="logo">W</div>
+      <div>
+        <h1>Wachtwerk <span>Pro</span></h1>
+        <p>Dienstplanung für Sicherheitsdienste</p>
+      </div>
+    </section>
+
+    <section class="card" id="login-view">
+      <h2>Anmelden</h2>
+      <p class="muted">Lokales Konto mit Pflicht-TOTP.</p>
+      <form id="login-form">
+        <label>E-Mail<input id="email" type="email" autocomplete="username" required></label>
+        <label>Passwort<input id="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit" class="primary">Anmelden</button>
+        <p class="error" id="login-error" role="alert"></p>
+      </form>
+    </section>
+
+    <section class="card hidden" id="setup-view">
+      <h2>TOTP einrichten</h2>
+      <p class="muted">Einmalig in der Authenticator-App hinterlegen. Danach ist der Code bei jeder Anmeldung nötig.</p>
+      <img id="totp-qr" class="qr" alt="TOTP QR-Code">
+      <div class="secret" id="totp-secret"></div>
+      <a id="totp-uri" class="link" href="#" target="_blank" rel="noopener">otpauth-Link öffnen</a>
+      <form id="setup-form">
+        <label>6-stelliger Code<input id="setup-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+        <button type="submit" class="primary">Aktivieren</button>
+        <p class="error" id="setup-error" role="alert"></p>
+      </form>
+    </section>
+
+    <section class="card hidden" id="verify-view">
+      <h2>Bestätigung</h2>
+      <p class="muted">Code aus der Authenticator-App eingeben.</p>
+      <form id="verify-form">
+        <label>6-stelliger Code<input id="verify-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+        <button type="submit" class="primary">Bestätigen</button>
+        <p class="error" id="verify-error" role="alert"></p>
+      </form>
+    </section>
+
+    <section class="card hidden" id="dashboard-view">
+      <div class="row">
+        <div>
+          <h2 id="welcome">Willkommen</h2>
+          <p class="muted" id="role"></p>
+        </div>
+        <button id="logout" class="ghost">Abmelden</button>
+      </div>
+      <div class="notice">
+        <strong>Anmeldung erfolgreich.</strong>
+        Sie werden zur Dienstplanung weitergeleitet.
+      </div>
+    </section>
+  </main>
+  <script src="/login.js?v=3"></script>
+</body>
+</html>

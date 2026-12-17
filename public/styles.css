@@ -1,0 +1,97 @@
+@font-face {
+  font-family: 'Inter';
+  src: url('/fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --navy: #081626;
+  --navy-2: #10263e;
+  --blue: #2563eb;
+  --blue-2: #1d4ed8;
+  --surface: #f4f7fb;
+  --text: #10243a;
+  --muted: #5b6b80;
+  --border: #d8e2ee;
+  --red: #b42318;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(900px 500px at 15% -10%, #173653 0%, transparent 60%),
+    radial-gradient(700px 500px at 100% 100%, #1d4ed826 0%, transparent 55%),
+    var(--navy);
+  color: var(--text);
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-feature-settings: 'cv02','cv03','cv04','cv11';
+}
+
+.shell {
+  width: min(920px, calc(100% - 32px));
+  margin: 0 auto;
+  padding: 56px 0 48px;
+}
+
+.brand { display: flex; align-items: center; gap: 14px; color: #fff; margin-bottom: 28px; }
+.logo {
+  width: 52px; height: 52px; border-radius: 14px;
+  display: grid; place-items: center;
+  background: linear-gradient(145deg, #3b82f6, #1d4ed8);
+  font-weight: 800; font-size: 26px; color: #fff;
+  box-shadow: 0 8px 24px #1d4ed855;
+}
+.brand h1 { margin: 0; font-size: 26px; letter-spacing: -.03em; }
+.brand h1 span { color: #93c5fd; font-weight: 600; }
+.brand p { margin: 3px 0 0; color: #a9bdd4; font-size: 13px; }
+
+.card {
+  background: #fff;
+  border-radius: 18px;
+  padding: 28px;
+  box-shadow: 0 20px 50px #020b1855;
+  border: 1px solid #ffffff1a;
+  max-width: 520px;
+}
+.card h2 { margin: 0 0 4px; font-size: 22px; letter-spacing: -.02em; }
+.muted { color: var(--muted); font-size: 14px; margin: 0 0 18px; line-height: 1.5; }
+.hidden { display: none !important; }
+
+form { display: grid; gap: 14px; }
+label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: #334155; }
+input {
+  width: 100%; border: 1px solid var(--border); border-radius: 10px;
+  padding: 11px 12px; font: inherit; font-size: 14px; color: var(--text);
+  background: #fff; outline: none;
+}
+input:focus { border-color: #93b4f4; box-shadow: 0 0 0 3px #dbeafe; }
+button {
+  border: 0; border-radius: 10px; padding: 11px 16px;
+  font: inherit; font-weight: 600; font-size: 14px; cursor: pointer;
+}
+button.primary { background: var(--blue); color: #fff; }
+button.primary:hover { background: var(--blue-2); }
+button.ghost { background: #eef3fa; color: var(--text); }
+.error { color: var(--red); font-size: 13px; min-height: 16px; margin: 0; }
+.secret {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--surface); border: 1px dashed #b9cbe4; border-radius: 10px;
+  padding: 12px; font-size: 15px; letter-spacing: .08em; word-break: break-all; margin-bottom: 8px;
+}
+.link { display: inline-block; font-size: 12px; color: var(--blue-2); margin-bottom: 16px; word-break: break-all; }
+.row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.notice {
+  margin-top: 18px; padding: 14px 16px; border-radius: 12px;
+  background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; font-size: 14px; line-height: 1.55;
+}
+@media (max-width: 560px) {
+  .shell { padding-top: 32px; }
+  .card { padding: 22px 18px; }
+  .brand h1 { font-size: 22px; }
+}
+
+.qr{width:180px;height:180px;display:none;margin:0 auto 12px;border-radius:10px;background:#fff}
