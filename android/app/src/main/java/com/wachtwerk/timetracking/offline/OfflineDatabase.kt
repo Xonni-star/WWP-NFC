@@ -33,14 +33,23 @@ interface PendingOperationDao {
     @Update
     suspend fun update(operation: PendingOperation)
 
-    @Query("SELECT * FROM pending_operations WHERE status IN ('pending','conflict') ORDER BY createdAt")
+    @Query("SELECT * FROM pending_operations WHERE status = 'pending' ORDER BY createdAt")
     suspend fun pending(): List<PendingOperation>
+
+    @Query("SELECT * FROM pending_operations WHERE status = 'conflict' ORDER BY createdAt")
+    suspend fun conflicts(): List<PendingOperation>
 
     @Query("DELETE FROM pending_operations WHERE operationId = :operationId")
     suspend fun delete(operationId: String)
 
-    @Query("SELECT COUNT(*) FROM pending_operations WHERE status IN ('pending','conflict')")
-    suspend fun count(): Int
+    @Query("DELETE FROM pending_operations WHERE status = 'confirmed'")
+    suspend fun deleteConfirmed()
+
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'pending'")
+    suspend fun pendingCount(): Int
+
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'conflict'")
+    suspend fun conflictCount(): Int
 }
 
 @Database(entities = [PendingOperation::class], version = 2, exportSchema = false)

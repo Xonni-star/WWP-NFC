@@ -135,10 +135,14 @@ class MainActivity : AppCompatActivity() {
                 findViewById<TextView>(R.id.deviceStatusText).text =
                     "Geräte status: ${device?.optString("status") ?: "unbekannt"}"
                 val localPending = withContext(Dispatchers.IO) {
-                    SyncQueue.count(this@MainActivity)
+                    SyncQueue.pendingCount(this@MainActivity)
+                }
+                val localConflicts = withContext(Dispatchers.IO) {
+                    SyncQueue.conflictCount(this@MainActivity)
                 }
                 findViewById<TextView>(R.id.syncText).text =
-                    "Sync: $localPending wartend"
+                    if (localConflicts > 0) "Sync: $localPending wartend · $localConflicts Konflikt"
+                    else "Sync: $localPending wartend"
                 if (sync?.optString("status") == "server_connected") {
                     findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
                 }

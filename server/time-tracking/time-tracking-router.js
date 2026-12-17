@@ -126,14 +126,42 @@ function scopedSiteAndEmployeeIds(fullState, session) {
   };
 }
 
-function clientTimeParts(value) {
-  const date = new Date(value);
+const TIMEZONE = process.env.TIMEZONE || 'Europe/Berlin';
+
+function zonedParts(value, timeZone = TIMEZONE) {
+  const date = value instanceof Date ? value : new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date);
+  const get = (type) => Number(parts.find((part) => part.type === type)?.value);
+  let hour = get('hour');
+  if (hour === 24) hour = 0; // some ICU builds emit 24 for midnight
+  const day = `${get('year')}-${String(get('month')).padStart(2, '0')}-${String(get('day')).padStart(2, '0')}`;
   return {
-    date: date.toISOString(),
-    day: date.toISOString().slice(0, 10),
-    minute: date.getUTCHours() * 60 + date.getUTCMinutes()
+    date: day,
+    day,
+    minute: hour * 60 + get('minute'),
+    seconds: get('second'),
+    iso: date.toISOString()
   };
+}
+
+function zonedTimeParts(value, timeZone = TIMEZONE) {
+  return zonedParts(value, timeZone);
+}
+
+function publicDevice(row) {
+  if (!row) return row;
+  const { registration_secret_enc, ...device } = row;
+  return device;
 }
 
 function timeToMinute(value) {
@@ -157,11 +185,37 @@ function shiftContainsTime(shift, client) {
   return false;
 }
 
-function summarizeEvents(events, shifts = []) {
+function shiftDateForEvent(event, shifts, timeZone) {
+  const local = zonedParts(event.effective_time || event.server_time, timeZone);
+  if (!local) return null;
+  const match = (shifts || []).find((shift) =>
+    shift.employeeId === event.employee_id &&
+    shiftContainsTime(
+      {
+        date: shift.date,
+        start_time: shift.start_time ?? shift.start,
+        end_time: shift.end_time ?? shift.end
+      },
+      local
+    )
+  );
+  return match ? match.date : local.date;
+}
+
+function summarizeEvents(events, shifts = [], timeZone = TIMEZONE) {
+  const normalizedShifts = (shifts || []).map((shift) => ({
+    ...shift,
+    start_time: shift.start_time ?? shift.start,
+    end_time: shift.end_time ?? shift.end
+  }));
   const groups = new Map();
   for (const event of events) {
     const time = event.effective_time || event.server_time;
-    const date = new Date(time).toISOString().slice(0, 10);
+    const local = zonedParts(time, timeZone);
+    if (!local) continue;
+    // Night shifts belong to the shift's start date, not to the UTC/local date
+    // of every individual event (a 22:00–06:00 shift spans two calendar dates).
+    const date = shiftDateForEvent(event, normalizedShifts, timeZone) || local.date;
     const key = `${event.employee_id}|${date}`;
     if (!groups.has(key)) groups.set(key, { employeeId: event.employee_id, date, events: [] });
     groups.get(key).events.push(event);
@@ -189,9 +243,9 @@ function summarizeEvents(events, shifts = []) {
     const workedMinutes = checkIn && checkOut
       ? Math.max(0, Math.round((new Date(checkOut.effective_time || checkOut.server_time).getTime() - new Date(checkIn.effective_time || checkIn.server_time).getTime()) / 60000) - breakMinutes)
       : 0;
-    const plannedMinutes = shifts
+    const plannedMinutes = normalizedShifts
       .filter(shift => shift.employeeId === group.employeeId && shift.date === group.date)
-      .reduce((sum, shift) => sum + timeRangeMinutes(shift.start, shift.end), 0);
+      .reduce((sum, shift) => sum + timeRangeMinutes(shift.start ?? shift.start_time, shift.end ?? shift.end_time), 0);
     summaries.push({
       employeeId: group.employeeId,
       date: group.date,
@@ -240,28 +294,32 @@ async function recordRejectedReceipt(client, body, result) {
 
 async function latestEvent(client, employeeId) {
   const { rows } = await client.query(
-    `SELECT event_type, state_after, server_time
+    `SELECT event_type, state_after, COALESCE(effective_time, server_time) AS effective_time
        FROM time_tracking_events
       WHERE employee_id=$1 AND status='accepted'
-      ORDER BY server_time DESC, created_at DESC
+      ORDER BY COALESCE(effective_time, server_time) DESC, server_time DESC
       LIMIT 1`,
     [employeeId]
   );
   return rows[0] || null;
 }
 
+async function lockEmployee(client, employeeId) {
+  await client.query('SELECT id FROM employees WHERE id=$1 FOR UPDATE', [employeeId]);
+}
+
 async function verifyDeviceToken(client, deviceId, deviceToken, settingsSecret) {
-  if (!deviceToken) return true;
+  if (!deviceToken) return false;
   const { rows } = await client.query(
     'SELECT id, registration_secret_enc FROM time_tracking_devices WHERE id=$1',
     [deviceId]
   );
   if (!rows.length) return false;
   const secret = decryptSecret(rows[0].registration_secret_enc, settingsSecret);
-  return Boolean(secret) && crypto.timingSafeEqual(
-    Buffer.from(secret),
-    Buffer.from(deviceToken)
-  );
+  if (!secret) return false;
+  const expected = Buffer.from(secret);
+  const provided = Buffer.from(deviceToken);
+  return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
 }
 
 function createTimeTrackingRouter(options) {
@@ -317,7 +375,7 @@ function createTimeTrackingRouter(options) {
       const events = await pool.query(eventsSql, params);
       const corrections = await pool.query(correctionsSql, params);
       res.json({
-        devices: devices.rows,
+        devices: devices.rows.map(publicDevice),
         tags: tags.rows,
         events: events.rows,
         corrections: corrections.rows
@@ -346,7 +404,7 @@ function createTimeTrackingRouter(options) {
              FROM time_tracking_devices d
              WHERE d.site_id=ANY($1::text[])
              ORDER BY d.name`, [scope.siteIds]);
-      res.json({ devices: rows });
+      res.json({ devices: rows.map(publicDevice) });
     } catch (error) {
       next(error);
     }
@@ -479,7 +537,7 @@ function createTimeTrackingRouter(options) {
         [id]
       );
       res.json({
-        device,
+        device: publicDevice(device),
         site: siteRes.rows[0] || null,
         activity: eventsRes.rows,
         sync: syncRes.rows,
@@ -739,18 +797,18 @@ function createTimeTrackingRouter(options) {
     return { ok: true, tag };
   }
 
-  async function matchingShiftForNow(client, employeeId, siteId) {
+  async function matchingShiftForNow(client, employeeId, siteId, reference = new Date(), timeZone = TIMEZONE) {
     const now = new Date();
-    const minuteParts = clientTimeParts(now.toISOString());
-    const { rows } = await client.query(
+    const local = zonedParts(reference, timeZone);
+    const { rows } = local ? await client.query(
       `SELECT id,site_id,date,start_time,end_time,employee_id,label
          FROM shifts
         WHERE employee_id=$1 AND site_id=$2
         ORDER BY date,start_time`,
       [employeeId, siteId]
-    );
-    const matching = rows.filter(shift => shiftContainsTime(shift, minuteParts));
-    return { now, minuteParts, shifts: rows, matching };
+    ) : { rows: [] };
+    const matching = local ? rows.filter(shift => shiftContainsTime(shift, local)) : [];
+    return { now, local, shifts: rows, matching };
   }
 
   async function recordTerminalReceipt(client, body, result, deviceId, tagId, employeeId) {
@@ -934,6 +992,15 @@ function createTimeTrackingRouter(options) {
     if (!tagResult.ok) return { httpStatus: tagResult.httpStatus, code: tagResult.code, error: tagResult.error };
     const tag = tagResult.tag;
 
+    // Serialize state transitions per employee: concurrent taps/retries must
+    // not both read the same "latest event" and both be accepted.
+    await lockEmployee(client, tag.employee_id);
+
+    const eventTime = zonedTimeParts(body?.clientTime, TIMEZONE);
+    if (!eventTime) {
+      return { httpStatus: 400, code: 'invalid_client_time', error: 'Ungültige Client-Zeit' };
+    }
+
     if (tag.tag_type === 'secure') {
       const challengeId = safeText(body?.challengeId, 100);
       const proof = safeText(body?.secureProof, 200);
@@ -964,7 +1031,7 @@ function createTimeTrackingRouter(options) {
       );
     }
 
-    const shiftResult = await matchingShiftForNow(client, tag.employee_id, device.site_id);
+    const shiftResult = await matchingShiftForNow(client, tag.employee_id, device.site_id, body.clientTime, TIMEZONE);
     if (!shiftResult.matching.length) {
       return { httpStatus: 422, code: 'no_shift_assignment', error: 'Keine gültige serverseitige Dienstplanzuordnung' };
     }
@@ -982,15 +1049,14 @@ function createTimeTrackingRouter(options) {
     const id = crypto.randomUUID();
     const hash = fingerprint(body);
     const stateAfter = STATE_BY_EVENT[eventType];
-    const serverTime = shiftResult.now.toISOString();
-    const clientTime = clientTimeParts(body?.clientTime);
+    const serverTime = new Date().toISOString();
     await client.query(
       `INSERT INTO time_tracking_events
          (id,operation_id,payload_hash,sequence_no,employee_id,site_id,shift_id,device_id,tag_id,event_type,client_time,server_time,effective_time,state_after,status,source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,'accepted','terminal')`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'accepted','terminal')`,
       [id, operationId, hash, body?.sequenceNo ? Number(body.sequenceNo) : null,
        tag.employee_id, device.site_id, shift.id, device.id, tag.id, eventType,
-       clientTime?.date || serverTime, serverTime, stateAfter]
+       eventTime.iso, serverTime, eventTime.iso, stateAfter]
     );
     await client.query(
       `INSERT INTO time_tracking_sync_receipts
@@ -1023,6 +1089,7 @@ function createTimeTrackingRouter(options) {
       eventType,
       shiftId: shift.id,
       serverTime,
+      effectiveTime: eventTime.iso,
       nextAction: next.nextAction,
       allowedActions: next.allowedActions
     };
@@ -1039,8 +1106,17 @@ function createTimeTrackingRouter(options) {
       };
       const result = await processTerminalEvent(client, body);
       if (result.httpStatus >= 400) {
-        await recordTerminalReceipt(client, body, result, body.deviceId, body.tagId, null);
         await client.query('ROLLBACK');
+        // Write the receipt on a fresh connection: the request transaction is
+        // rolled back, but rejected operations should still be observable.
+        const receiptClient = await pool.connect();
+        try {
+          await recordTerminalReceipt(receiptClient, body, result, body.deviceId, body.tagId, null);
+        } catch (error) {
+          console.error('Rejected receipt could not be stored:', error.message);
+        } finally {
+          receiptClient.release();
+        }
       } else {
         await client.query('COMMIT');
       }
@@ -1116,7 +1192,7 @@ function createTimeTrackingRouter(options) {
     const valid = await verifyDeviceToken(client, deviceId, deviceToken, settingsSecret);
     if (!valid) return { httpStatus: 401, result: { error: 'Gerätetoken ungültig', code: 'invalid_device_token' } };
 
-    const clientTime = clientTimeParts(body?.clientTime);
+    const clientTime = zonedTimeParts(body?.clientTime, TIMEZONE);
     if (!clientTime) return { httpStatus: 400, result: { error: 'Ungültige Client-Zeit', code: 'invalid_client_time' } };
 
     const deviceRes = await client.query(
@@ -1178,6 +1254,7 @@ function createTimeTrackingRouter(options) {
       : (matching.length === 1 ? matching[0] : null);
     if (!shift) return { httpStatus: 422, result: { error: 'Mehrdeutige oder ungültige Dienstplanzuordnung', code: 'shift_assignment_conflict' } };
 
+    await lockEmployee(client, employeeId);
     const previous = await latestEvent(client, employeeId);
     if (!isValidTransition(previous?.state_after || null, eventType)) {
       return { httpStatus: 409, result: { error: 'Zeiterfassungszustand erlaubt diesen Übergang nicht', code: 'invalid_state_transition', state: previous?.state_after || null } };
@@ -1185,13 +1262,17 @@ function createTimeTrackingRouter(options) {
 
     const id = crypto.randomUUID();
     const stateAfter = STATE_BY_EVENT[eventType];
+    const clientInstant = new Date(body.clientTime).toISOString();
+    const serverInstant = new Date().toISOString();
     await client.query(
       `INSERT INTO time_tracking_events
-         (id,operation_id,payload_hash,sequence_no,employee_id,site_id,shift_id,device_id,tag_id,event_type,client_time,server_time,state_after,status,source)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now(),$12,'accepted','android')`,
+         (id,operation_id,payload_hash,sequence_no,employee_id,site_id,shift_id,device_id,tag_id,event_type,client_time,server_time,effective_time,state_after,status,source)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'accepted','android')`,
       [id, operationId, hash, body?.sequenceNo ? Number(body.sequenceNo) : null,
        employeeId, device.site_id, shift.id, deviceId, tagId, eventType,
-       new Date(body.clientTime).toISOString(), stateAfter]
+       // Web: Serverzeit ist maßgeblich. Das Terminal übernimmt die Tap-Zeit
+       // (siehe processTerminalEvent), damit offline Buchungen keine Zeit verlieren.
+       clientInstant, serverInstant, serverInstant, stateAfter]
     );
     await client.query(
       `INSERT INTO time_tracking_sync_receipts
@@ -1309,13 +1390,9 @@ function createTimeTrackingRouter(options) {
         params.push(siteId);
         sql += ` AND site_id=$${params.length}`;
       }
-      if (from) {
-        params.push(`${from}T00:00:00Z`);
-        sql += ` AND server_time>=CAST($${params.length} AS TIMESTAMPTZ)`;
-      }
-      if (to) {
-        params.push(`${to}T23:59:59Z`);
-        sql += ` AND server_time<=CAST($${params.length} AS TIMESTAMPTZ)`;
+      if (from || to) {
+        params.push(TIMEZONE, from || '0000-01-01', to || '9999-12-31');
+        sql += ` AND (COALESCE(effective_time, server_time) AT TIME ZONE $${params.length - 2})::date BETWEEN $${params.length - 1}::date AND $${params.length}::date`;
       }
       sql += ' ORDER BY server_time DESC LIMIT 1000';
       const { rows } = await pool.query(sql, params);
@@ -1328,7 +1405,7 @@ function createTimeTrackingRouter(options) {
   router.post('/corrections', authedMutation, async (req, res, next) => {
     try {
       const eventId = safeText(req.body?.eventId, 100);
-      const requestedTime = clientTimeParts(req.body?.requestedTime);
+      const requestedTime = zonedTimeParts(req.body?.requestedTime, TIMEZONE);
       const reason = safeText(req.body?.reason, 2000);
       if (!eventId || !requestedTime || !reason) return res.status(400).json({ error: 'Event, neue Zeit und Grund sind erforderlich' });
       const eventRes = await pool.query('SELECT * FROM time_tracking_events WHERE id=$1', [eventId]);
@@ -1519,8 +1596,12 @@ function createTimeTrackingRouter(options) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
         return res.status(400).json({ error: 'Gültiger Zeitraum mit from und to ist erforderlich' });
       }
-      let sql = 'SELECT * FROM time_tracking_events WHERE server_time>=CAST($1 AS TIMESTAMPTZ) AND server_time<=CAST($2 AS TIMESTAMPTZ)';
-      const params = [`${from}T00:00:00Z`, `${to}T23:59:59Z`];
+      let sql = `SELECT * FROM time_tracking_events
+                 WHERE COALESCE(
+                   (SELECT s.date FROM shifts s WHERE s.id = time_tracking_events.shift_id),
+                   (COALESCE(time_tracking_events.effective_time, time_tracking_events.server_time) AT TIME ZONE $1)::date
+                 ) BETWEEN $2::date AND $3::date`;
+      const params = [TIMEZONE, from, to];
       if (!scope.full) {
         if (req.session.role === 'employee') {
           params.push(req.session.employee_id);
@@ -1549,9 +1630,8 @@ function createTimeTrackingRouter(options) {
            FROM time_tracking_event_corrections c
            JOIN time_tracking_events e ON e.id=c.event_id
           WHERE c.status='approved'
-            AND c.requested_time>=CAST($1 AS TIMESTAMPTZ)
-            AND c.requested_time<=CAST($2 AS TIMESTAMPTZ)`;
-      const correctionParams = [`${from}T00:00:00Z`, `${to}T23:59:59Z`];
+            AND (c.requested_time AT TIME ZONE $1)::date BETWEEN $2::date AND $3::date`;
+      const correctionParams = [TIMEZONE, from, to];
       if (!scope.full) {
         if (req.session.role === 'employee') {
           correctionParams.push(req.session.employee_id);
@@ -1590,11 +1670,13 @@ function createTimeTrackingRouter(options) {
     try {
       const full = await readState(pool);
       const scope = scopedSiteAndEmployeeIds(full, req.session);
-      const today = new Date().toISOString().slice(0, 10);
+      const today = zonedParts(new Date(), TIMEZONE).date;
       let eventSql = `SELECT * FROM time_tracking_events
-                       WHERE server_time>=CAST($1 AS TIMESTAMPTZ)
-                         AND server_time<=CAST($2 AS TIMESTAMPTZ)`;
-      const eventParams = [`${today}T00:00:00Z`, `${today}T23:59:59Z`];
+                       WHERE COALESCE(
+                         (SELECT s.date FROM shifts s WHERE s.id = time_tracking_events.shift_id),
+                         (COALESCE(effective_time, server_time) AT TIME ZONE $1)::date
+                       ) = $2::date`;
+      const eventParams = [TIMEZONE, today];
       if (!scope.full) {
         if (req.session.role === 'employee') {
           eventParams.push(req.session.employee_id);
@@ -1657,8 +1739,12 @@ function createTimeTrackingRouter(options) {
       const from = safeText(req.query.from || '', 10);
       const to = safeText(req.query.to || '', 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return res.status(400).json({ error: 'Gültiger Zeitraum erforderlich' });
-      let sql = 'SELECT e.*,s.name AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id WHERE e.server_time>=CAST($1 AS TIMESTAMPTZ) AND e.server_time<=CAST($2 AS TIMESTAMPTZ)';
-      const params = [`${from}T00:00:00Z`, `${to}T23:59:59Z`];
+      let sql = `SELECT e.*,s.name AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id
+                 WHERE COALESCE(
+                   (SELECT s2.date FROM shifts s2 WHERE s2.id = e.shift_id),
+                   (COALESCE(e.effective_time, e.server_time) AT TIME ZONE $1)::date
+                 ) BETWEEN $2::date AND $3::date`;
+      const params = [TIMEZONE, from, to];
       if (!scope.full) {
         if (req.session.role === 'employee') {
           params.push(req.session.employee_id);
@@ -1709,8 +1795,12 @@ function createTimeTrackingRouter(options) {
       const from = safeText(req.query.from || '', 10);
       const to = safeText(req.query.to || '', 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return res.status(400).json({ error: 'Gültiger Zeitraum erforderlich' });
-      let sql = 'SELECT e.*,s.name AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id WHERE e.server_time>=CAST($1 AS TIMESTAMPTZ) AND e.server_time<=CAST($2 AS TIMESTAMPTZ)';
-      const params = [`${from}T00:00:00Z`, `${to}T23:59:59Z`];
+      let sql = `SELECT e.*,s.name AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id
+                 WHERE COALESCE(
+                   (SELECT s2.date FROM shifts s2 WHERE s2.id = e.shift_id),
+                   (COALESCE(e.effective_time, e.server_time) AT TIME ZONE $1)::date
+                 ) BETWEEN $2::date AND $3::date`;
+      const params = [TIMEZONE, from, to];
       if (!scope.full) {
         if (req.session.role === 'employee') {
           params.push(req.session.employee_id);
@@ -1757,7 +1847,9 @@ function createTimeTrackingRouter(options) {
     if (!['management', 'admin', 'dispatcher', 'site_lead', 'employee'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
     const clientId = safeText(req.params.clientId, 100);
     if (!clientId) return res.status(400).json({ error: 'Client-ID erforderlich' });
-    res.json({ clientId, pending: [], note: 'Pending-Status wird aus lokalen Android-Operationen und serverseitigen Receipts ermittelt.' });
+    // Es gibt serverseitig keine Client-Identität; Pending-Status lebt auf dem
+    // Terminal. Ein stilles leeres Ergebnis würde die UI falsch anzeigen.
+    res.status(501).json({ error: 'Serverseitiger Sync-Pending-Status ist nicht implementiert', code: 'not_implemented' });
   });
 
   return router;
@@ -1770,8 +1862,13 @@ module.exports = {
   isValidTransition,
   determineTerminalNextAction,
   shiftContainsTime,
+  shiftDateForEvent,
   summarizeEvents,
   timeRangeMinutes,
+  zonedParts,
+  zonedTimeParts,
+  lockEmployee,
+  verifyDeviceToken,
   encryptSecret,
   decryptSecret
 };

@@ -10,6 +10,7 @@ Abwesenheiten, PDF-Matrizen und E-Mail-Versand.
 - Rollen- und Objektbereichsfilter serverseitig
 - PDF-Erzeugung und SMTP-Versand serverseitig
 - Docker Compose mit App, PostgreSQL, Mailpit (Test) und Caddy/TLS
+- Zeitzone für Schichtmatching und Reports (default `Europe/Berlin`, env `TIMEZONE`)
 - Domain und SMTP werden **in der App** eingetragen, nicht in `.env`
 
 ---

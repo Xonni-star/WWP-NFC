@@ -17,6 +17,9 @@ object SyncQueue {
         )
     }
 
-    suspend fun count(context: Context): Int =
-        OfflineDatabase.get(context).pendingOperations().count()
+    suspend fun pendingCount(context: Context): Int =
+        OfflineDatabase.get(context).pendingOperations().pendingCount()
+
+    suspend fun conflictCount(context: Context): Int =
+        OfflineDatabase.get(context).pendingOperations().conflictCount()
 }
