@@ -77,6 +77,10 @@ function scryptVerify(password, stored) {
   }
 }
 
+// Ergibt auch bei nicht existierendem Konto einen scrypt-Verifizierungsaufruf,
+// damit die Antwortzeit keine Kontoexistenz verrät.
+const DUMMY_PASSWORD_HASH=scryptHash('wachtwerk-dummy-password-never-valid');
+
 function parseCookies(req) {
   const out = {};
   for (const part of String(req.headers.cookie || '').split(';')) {
@@ -198,7 +202,10 @@ app.post('/api/auth/login', loginLimiter, async (req, res, next) => {
     if (!email || !password) return res.status(400).json({ error: 'E-Mail und Passwort erforderlich' });
     const { rows } = await pool.query('SELECT * FROM users WHERE lower(email) = $1 AND status = $2', [email, 'Aktiv']);
     const user = rows[0];
-    if (!user || !scryptVerify(password, user.password_hash)) {
+    // Egal ob das Konto existiert: immer einen scrypt-Verifizierungsaufruf,
+    // damit die Antwortzeit keine Kontoexistenz verrät.
+    const passwordOk = scryptVerify(password, user ? user.password_hash : DUMMY_PASSWORD_HASH);
+    if (!user || !passwordOk) {
       return res.status(401).json({ error: 'E-Mail oder Passwort falsch' });
     }
     await pool.query('DELETE FROM sessions WHERE expires_at < now()');
@@ -304,9 +311,8 @@ app.put('/api/admin/settings', requireSession(true), requireCsrf, requireSameOri
       return res.status(400).json({ error: 'Beim Wechsel des SMTP-Benutzers muss das Passwort neu eingegeben werden' });
     }
     if (mailFrom && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mailFrom)) return res.status(400).json({ error: 'Absenderadresse ist ungültig' });
-    if (smtpUser && !body.smtpPass && !body.hasStoredPass) {
-      const current = await getServerSettings(pool, false);
-      if (!current.hasSmtpPass) return res.status(400).json({ error: 'Für den SMTP-Benutzer fehlt das Passwort' });
+    if (smtpUser && !body.smtpPass && !body.clearSmtpPass && !current.hasSmtpPass) {
+      return res.status(400).json({ error: 'Für den SMTP-Benutzer fehlt das Passwort' });
     }
     const settings = await saveServerSettings(pool, {
       publicUrl, smtpHost, smtpPort, smtpSecure: Boolean(body.smtpSecure), smtpUser,

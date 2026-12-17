@@ -28,13 +28,15 @@ Abwesenheiten, PDF-Matrizen und E-Mail-Versand.
 ## Schnellstart lokal (Test)
 
 ```sh
-git clone https://github.com/Xonni-star/Wachtwerk-Pro.git
-cd Wachtwerk-Pro
+git clone https://github.com/Xonni-star/WWP-NFC.git
+cd WWP-NFC
 cp .env.example .env
 ```
 
-In `.env` ein sicheres `ADMIN_PASSWORD` (mindestens 12 Zeichen) und ein
-`SETTINGS_SECRET` eintragen:
+In `.env` ein sicheres `ADMIN_PASSWORD` (mindestens 16 Zeichen) und ein
+`SETTINGS_SECRET` eintragen. Die Vorlage enthält außerdem die Pflichtwerte
+`POSTGRES_PASSWORD` und `ADMIN_EMAIL`; bitte alle `CHANGE_ME`-Platzhalter
+ersetzen (`.env` wird nicht versioniert):
 
 ```sh
 openssl rand -hex 32
@@ -69,8 +71,8 @@ immer das Produktionsprofil unten verwenden.
 ### 2. Projekt holen
 
 ```sh
-git clone https://github.com/Xonni-star/Wachtwerk-Pro.git
-cd Wachtwerk-Pro
+git clone https://github.com/Xonni-star/WWP-NFC.git
+cd WWP-NFC
 ```
 
 ### 3. `.env` erzeugen
@@ -95,6 +97,9 @@ ADMIN_NAME=Administrator
 SEED_TEST_DATA=false
 COOKIE_SECURE=true
 ```
+
+Die Vorlage enthält Platzhalter für alle Pflichtwerte; die drei Zufallswerte und
+`ADMIN_EMAIL` ersetzen.
 
 `DOMAIN` und `SMTP_*` sind **nicht** nötig. Diese Werte werden nach dem ersten
 Login in der App gespeichert.

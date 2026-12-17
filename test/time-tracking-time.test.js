@@ -7,6 +7,8 @@ const path = require('node:path');
 const {
   zonedTimeParts,
   shiftContainsTime,
+  shiftDateForEvent,
+  resolveShiftForTime,
   summarizeEvents,
   verifyDeviceToken,
   lockEmployee,
@@ -53,6 +55,30 @@ test('night shift is summarized once on the shift start date', () => {
   assert.equal(summary[0].workedMinutes, 210);
   assert.equal(summary[0].plannedMinutes, 480);
   assert.equal(summary[0].status, 'closed');
+});
+
+test('shiftContainsTime accepts database Date rows and start/end fallbacks', () => {
+  const shift = { date: new Date('2026-12-08T00:00:00Z'), start: '06:00', end: '14:00' };
+  assert.equal(shiftContainsTime(shift, zonedTimeParts('2026-12-08T05:30:00Z', BERLIN)), true);
+  assert.equal(shiftContainsTime(shift, zonedTimeParts('2026-12-08T13:30:00Z', BERLIN)), false);
+});
+
+test('resolveShiftForTime handles DB dates, night shifts and ambiguity', () => {
+  const shifts = [
+    { id: 'day', employee_id: 'e1', site_id: 'o1', date: new Date('2026-12-08T00:00:00Z'), start_time: '06:00', end_time: '14:00' },
+    { id: 'night', employee_id: 'e1', site_id: 'o1', date: new Date('2026-12-08T00:00:00Z'), start_time: '22:00', end_time: '06:00' }
+  ];
+  // 06:30 local on Dec 8 -> day shift
+  assert.equal(resolveShiftForTime(shifts, 'e1', 'o1', '2026-12-08T05:30:00Z', BERLIN), 'day');
+  // 01:30 local on Dec 9 -> night shift that started on Dec 8
+  assert.equal(resolveShiftForTime(shifts, 'e1', 'o1', '2026-12-09T00:30:00Z', BERLIN), 'night');
+  // 16:00 local on Dec 8 -> outside every shift
+  assert.equal(resolveShiftForTime(shifts, 'e1', 'o1', '2026-12-08T15:00:00Z', BERLIN), null);
+  // Another site -> no match
+  assert.equal(resolveShiftForTime(shifts, 'e1', 'other', '2026-12-08T05:30:00Z', BERLIN), null);
+  // Overlapping shifts -> ambiguous instead of guessing
+  const overlapping = [...shifts, { id: 'late', employee_id: 'e1', site_id: 'o1', date: '2026-12-08', start_time: '12:00', end_time: '20:00' }];
+  assert.equal(resolveShiftForTime(overlapping, 'e1', 'o1', '2026-12-08T11:00:00Z', BERLIN), 'ambiguous');
 });
 
 test('summarizeEvents accepts start_time/end_time shift rows', () => {

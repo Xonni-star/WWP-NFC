@@ -170,15 +170,19 @@ function timeToMinute(value) {
 }
 
 function shiftContainsTime(shift, client) {
-  const shiftStart = timeToMinute(shift.start_time);
-  const shiftEnd = timeToMinute(shift.end_time);
+  const shiftStart = timeToMinute(shift.start_time ?? shift.start);
+  const shiftEnd = timeToMinute(shift.end_time ?? shift.end);
   if (shiftStart === null || shiftEnd === null) return false;
-  if (shift.date === client.day) {
+  // Database rows deliver a Date for the date column; state rows use YYYY-MM-DD.
+  const shiftDay = shift.date instanceof Date
+    ? shift.date.toISOString().slice(0, 10)
+    : String(shift.date || '').slice(0, 10);
+  if (shiftDay === client.day) {
     if (shiftEnd > shiftStart) return client.minute >= shiftStart && client.minute <= shiftEnd;
     if (shiftEnd < shiftStart) return client.minute >= shiftStart;
   }
   if (shiftEnd < shiftStart) {
-    const next = new Date(`${shift.date}T00:00:00Z`);
+    const next = new Date(`${shiftDay}T00:00:00Z`);
     next.setUTCDate(next.getUTCDate() + 1);
     if (next.toISOString().slice(0, 10) === client.day) return client.minute <= shiftEnd;
   }
@@ -200,6 +204,21 @@ function shiftDateForEvent(event, shifts, timeZone) {
     )
   );
   return match ? match.date : local.date;
+}
+
+// Resolve the shift that contains a corrected event time. Returns the shift id,
+// null when the time is outside every shift (the report then falls back to the
+// event's local date), or 'ambiguous' when more than one shift overlaps.
+function resolveShiftForTime(shifts, employeeId, siteId, referenceIso, timeZone = TIMEZONE) {
+  const local = zonedParts(referenceIso, timeZone);
+  if (!local) return 'ambiguous';
+  const matches = (shifts || []).filter((shift) =>
+    String(shift.employee_id ?? shift.employeeId) === String(employeeId) &&
+    String(shift.site_id ?? shift.siteId) === String(siteId) &&
+    shiftContainsTime(shift, local)
+  );
+  if (matches.length === 1) return matches[0].id;
+  return matches.length === 0 ? null : 'ambiguous';
 }
 
 function summarizeEvents(events, shifts = [], timeZone = TIMEZONE) {
@@ -1454,6 +1473,26 @@ function createTimeTrackingRouter(options) {
         if (!scope.siteIds.includes(correction.rows[0].site_id)) return res.status(403).json({ error: 'Korrektur liegt außerhalb des Objektbereichs' });
       }
       if (correction.rows[0].status !== 'pending') return res.status(409).json({ error: 'Korrektur wurde bereits bearbeitet' });
+      const correctionRow = correction.rows[0];
+      let shiftId = null;
+      if (decision === 'approved') {
+        const shiftResult = await pool.query(
+          `SELECT id,employee_id,site_id,date,start_time,end_time
+             FROM shifts
+            WHERE employee_id=$1 AND site_id=$2`,
+          [correctionRow.employee_id, correctionRow.site_id]
+        );
+        shiftId = resolveShiftForTime(
+          shiftResult.rows,
+          correctionRow.employee_id,
+          correctionRow.site_id,
+          correctionRow.requested_time,
+          TIMEZONE
+        );
+        if (shiftId === 'ambiguous') {
+          return res.status(422).json({ error: 'Der neue Zeitpunkt liegt in mehreren Schichten; bitte die Schicht vor der Freigabe prüfen' });
+        }
+      }
       await pool.query(
         `UPDATE time_tracking_event_corrections
            SET status=$2,decided_by=$3,decided_at=now(),updated_at=now()
@@ -1462,8 +1501,8 @@ function createTimeTrackingRouter(options) {
       );
       if (decision === 'approved') {
         await pool.query(
-          'UPDATE time_tracking_events SET effective_time=$2 WHERE id=$1',
-          [correction.rows[0].event_id, correction.rows[0].requested_time]
+          'UPDATE time_tracking_events SET effective_time=$2,shift_id=$3 WHERE id=$1',
+          [correctionRow.event_id, correctionRow.requested_time, shiftId]
         );
       }
       await pool.query(
@@ -1863,6 +1902,7 @@ module.exports = {
   determineTerminalNextAction,
   shiftContainsTime,
   shiftDateForEvent,
+  resolveShiftForTime,
   summarizeEvents,
   timeRangeMinutes,
   zonedParts,
