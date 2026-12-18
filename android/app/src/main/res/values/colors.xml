@@ -29,4 +29,7 @@
 
     <color name="wwp_white">#FFFFFF</color>
     <color name="wwp_black">#000000</color>
+
+    <!-- Launcher icon: sampled from the app artwork, deep navy like the terminal palette -->
+    <color name="ic_launcher_background">#192F44</color>
 </resources>
