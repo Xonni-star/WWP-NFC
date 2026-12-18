@@ -77,6 +77,38 @@ test('terminal next action is derived only from server state', () => {
   });
 });
 
+test('a requested check-in/check-out action is applied only when the server state allows it', () => {
+  assert.deepEqual(determineTerminalNextAction(null, 'check_in'), {
+    nextAction: 'check_in',
+    allowedActions: ['check_in'],
+    state: 'checked_out',
+    requestedAction: 'check_in'
+  });
+  assert.deepEqual(determineTerminalNextAction('checked_in', 'check_out'), {
+    nextAction: 'check_out',
+    allowedActions: ['break_start', 'check_out'],
+    state: 'checked_in',
+    requestedAction: 'check_out'
+  });
+  // Already checked in: a second "Kommen" tap must not be accepted.
+  const repeat = determineTerminalNextAction('checked_in', 'check_in');
+  assert.equal(repeat.nextAction, 'break_start');
+  assert.equal(repeat.requestedAction, null);
+  assert.equal(repeat.requestedRejected, true);
+  // Already checked out: "Gehen" is rejected.
+  const repeatOut = determineTerminalNextAction('checked_out', 'check_out');
+  assert.equal(repeatOut.nextAction, 'check_in');
+  assert.equal(repeatOut.requestedRejected, true);
+});
+
+test('booking rejects a requested action the server state does not allow', () => {
+  const router = fs.readFileSync(path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'), 'utf8');
+  const booking = router.slice(router.indexOf('async function processTerminalEvent'), router.indexOf("router.post('/terminal/events/book'"));
+  assert.match(booking, /determineTerminalNextAction\(previous\?\.state_after \|\| null, requestedAction\)/);
+  assert.match(booking, /requested_action_not_allowed/);
+  assert.match(booking, /invalid_requested_action/);
+});
+
 test('time-tracking fingerprint is stable and payload-sensitive', () => {
   const payload = {
     operationId: 'op-1',

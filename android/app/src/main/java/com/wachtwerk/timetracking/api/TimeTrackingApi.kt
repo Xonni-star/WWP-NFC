@@ -113,8 +113,11 @@ class TimeTrackingApi(context: Context) {
         return terminalMutation("POST", "/api/time-tracking/terminal/nfc/discover", body)
     }
 
-    fun submitTerminalEvent(payload: JSONObject): JSONObject =
-        terminalMutation("POST", "/api/time-tracking/terminal/events/book", payload.toString())
+    fun submitTerminalEvent(payload: JSONObject, requestedAction: String? = null): JSONObject {
+        val body = JSONObject(payload.toString())
+        if (requestedAction != null) body.put("requestedAction", requestedAction)
+        return terminalMutation("POST", "/api/time-tracking/terminal/events/book", body.toString())
+    }
 
     fun syncTerminalBatch(operations: JSONArray): JSONObject {
         val body = JSONObject().put("operations", operations).toString()

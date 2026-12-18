@@ -51,33 +51,42 @@ function isValidTransition(currentState, eventType) {
   return false;
 }
 
-function determineTerminalNextAction(currentState) {
-  if (!currentState) {
+function determineTerminalNextAction(currentState, requestedAction = null) {
+  const base = () => {
+    if (!currentState) {
+      return {
+        nextAction: 'check_in',
+        allowedActions: ['check_in'],
+        state: 'checked_out'
+      };
+    }
+    if (currentState === 'checked_in') {
+      return {
+        nextAction: 'break_start',
+        allowedActions: ['break_start', 'check_out'],
+        state: currentState
+      };
+    }
+    if (currentState === 'on_break') {
+      return {
+        nextAction: 'break_end',
+        allowedActions: ['break_end', 'check_out'],
+        state: currentState
+      };
+    }
     return {
       nextAction: 'check_in',
       allowedActions: ['check_in'],
-      state: 'checked_out'
-    };
-  }
-  if (currentState === 'checked_in') {
-    return {
-      nextAction: 'break_start',
-      allowedActions: ['break_start', 'check_out'],
       state: currentState
     };
-  }
-  if (currentState === 'on_break') {
-    return {
-      nextAction: 'break_end',
-      allowedActions: ['break_end', 'check_out'],
-      state: currentState
-    };
-  }
-  return {
-    nextAction: 'check_in',
-    allowedActions: ['check_in'],
-    state: currentState
   };
+  const action = base();
+  if (!requestedAction) return action;
+  const requested = ['check_in', 'check_out'].includes(requestedAction) ? requestedAction : null;
+  if (requested && action.allowedActions.includes(requested)) {
+    return { ...action, nextAction: requested, requestedAction: requested };
+  }
+  return { ...action, requestedAction: null, requestedRejected: true };
 }
 
 function sha256(value) {
@@ -1591,10 +1600,29 @@ function createTimeTrackingRouter(options) {
     }
     const shift = shiftResult.matching[0];
     const previous = await latestEvent(client, tag.employee_id);
-    const action = determineTerminalNextAction(previous?.state_after || null);
+    const requestedAction = body?.requestedAction ? safeText(body.requestedAction, 20) : null;
+    if (requestedAction && !['check_in', 'check_out'].includes(requestedAction)) {
+      return { httpStatus: 400, code: 'invalid_requested_action', error: 'Unbekannte Aktion. Erlaubt sind Kommen oder Gehen.' };
+    }
+    const action = determineTerminalNextAction(previous?.state_after || null, requestedAction);
+    if (action.requestedRejected) {
+      return {
+        httpStatus: 409,
+        code: 'requested_action_not_allowed',
+        error: requestedAction === 'check_in'
+          ? 'Kommen nicht möglich: Der Mitarbeiter ist bereits eingebucht.'
+          : 'Gehen nicht möglich: Der Mitarbeiter ist nicht eingebucht.',
+        state: previous?.state_after || null,
+        nextAction: action.nextAction,
+        allowedActions: action.allowedActions
+      };
+    }
     const eventType = action.nextAction;
     if (!isValidTransition(previous?.state_after || null, eventType)) {
       return { httpStatus: 409, code: 'invalid_state_transition', error: 'Zeiterfassungszustand erlaubt keinen Serverübergang', state: previous?.state_after || null };
+    }
+    if (requestedAction === 'check_in' && previous?.state_after === 'on_break') {
+      return { httpStatus: 409, code: 'requested_action_not_allowed', error: 'Kommen nicht möglich: Der Mitarbeiter ist in der Pause.', state: previous?.state_after || null };
     }
 
     const id = crypto.randomUUID();

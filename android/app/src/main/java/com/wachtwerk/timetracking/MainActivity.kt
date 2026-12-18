@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var deviceIdentity: com.wachtwerk.timetracking.auth.DeviceIdentity
     private var terminalReady = false
     private var deviceInfoUpdated = false
+    private var pendingRequestedAction: String? = null
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -128,6 +129,42 @@ class MainActivity : AppCompatActivity() {
             findViewById<TextView>(R.id.statusText).text =
                 "Dieses Gerät besitzt kein NFC-Modul."
         }
+
+        findViewById<Button>(R.id.checkInButton).setOnClickListener { selectRequestedAction("check_in") }
+        findViewById<Button>(R.id.checkOutButton).setOnClickListener { selectRequestedAction("check_out") }
+    }
+
+    private fun selectRequestedAction(action: String) {
+        if (!terminalReady) {
+            findViewById<TextView>(R.id.statusText).text =
+                "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
+            return
+        }
+        pendingRequestedAction = if (pendingRequestedAction == action) null else action
+        updateActionSelection()
+    }
+
+    private fun updateActionSelection() {
+        findViewById<TextView>(R.id.pendingActionText).text = when (pendingRequestedAction) {
+            "check_in" -> "Kommen ausgewählt – jetzt Ausweis anhalten."
+            "check_out" -> "Gehen ausgewählt – jetzt Ausweis anhalten."
+            else -> "Kommen oder Gehen wählen; ohne Auswahl wird die nächste Buchung automatisch ermittelt."
+        }
+        val enabled = terminalReady
+        findViewById<Button>(R.id.checkInButton).isEnabled = enabled
+        findViewById<Button>(R.id.checkOutButton).isEnabled = enabled
+        val selected = android.graphics.Color.parseColor("#6656C8")
+        val neutral = android.graphics.Color.parseColor("#E8EAF0")
+        val selectedText = android.graphics.Color.WHITE
+        val neutralText = android.graphics.Color.parseColor("#1F2430")
+        findViewById<Button>(R.id.checkInButton).apply {
+            setBackgroundColor(if (pendingRequestedAction == "check_in") selected else neutral)
+            setTextColor(if (pendingRequestedAction == "check_in") selectedText else neutralText)
+        }
+        findViewById<Button>(R.id.checkOutButton).apply {
+            setBackgroundColor(if (pendingRequestedAction == "check_out") selected else neutral)
+            setTextColor(if (pendingRequestedAction == "check_out") selectedText else neutralText)
+        }
     }
 
     private fun isHttpsUrl(value: String): Boolean {
@@ -179,6 +216,7 @@ class MainActivity : AppCompatActivity() {
                 auth.setSecurityStatus(securityStatus)
                 terminalReady = securityStatus == "active"
                 findViewById<Button>(R.id.nfcArea).isEnabled = terminalReady
+                updateActionSelection()
                 if (terminalReady && deviceIdentity.hasKeyPair() && !deviceInfoUpdated) {
                     withContext(Dispatchers.IO) { TimeTrackingApi(this@MainActivity).updateDeviceInfo() }
                     deviceInfoUpdated = true
@@ -337,13 +375,15 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val receipt = withContext(Dispatchers.IO) {
-                    TimeTrackingApi(this@MainActivity).submitTerminalEvent(payload)
+                    TimeTrackingApi(this@MainActivity).submitTerminalEvent(payload, pendingRequestedAction)
                 }
                 if (receipt.optString("status") == "accepted" ||
                     receipt.optBoolean("duplicate")
                 ) {
                     findViewById<TextView>(R.id.statusText).text =
                         "Serverreceipt bestätigt: ${terminalActionLabel(receipt.optString("eventType"))}"
+                    pendingRequestedAction = null
+                    updateActionSelection()
                     refreshTerminalStatus()
                 } else {
                     findViewById<TextView>(R.id.statusText).text =
@@ -365,6 +405,8 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     findViewById<TextView>(R.id.statusText).text =
                         "Nicht bestätigt: ${error.message}"
+                    pendingRequestedAction = null
+                    updateActionSelection()
                 }
             } catch (error: Exception) {
                 if (tagType == "standard") {

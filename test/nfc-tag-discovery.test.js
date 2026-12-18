@@ -64,6 +64,18 @@ test('the employee list itself shows the NFC badge UID next to each employee', (
   assert.match(employeesPage, /badge\.id/);
 });
 
+test('Android terminal offers explicit Kommen/Gehen selection before scanning', () => {
+  const layout = fs.readFileSync(
+    path.join(repo, 'android', 'app', 'src', 'main', 'res', 'layout', 'activity_main.xml'),
+    'utf8'
+  );
+  assert.match(layout, /android:id="@\+id\/checkInButton"[\s\S]*?android:text="Kommen"/);
+  assert.match(layout, /android:id="@\+id\/checkOutButton"[\s\S]*?android:text="Gehen"/);
+  assert.match(activity, /pendingRequestedAction/);
+  assert.match(activity, /submitTerminalEvent\(payload, pendingRequestedAction\)/);
+  assert.match(api, /requestedAction/);
+});
+
 test('a discovery whose tag is registered under any letter case is never shown as unregistered', () => {
   assert.match(app, /!d\.registered\?'Noch nicht registriert'/);
   assert.match(app, /String\(t\.id\)\.toUpperCase\(\)===String\(d\.tag_id\)\.toUpperCase\(\)/);

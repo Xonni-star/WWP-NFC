@@ -80,6 +80,12 @@ Manuelle Neuanlage von HMAC-Geräten ist deaktiviert (`POST /api/time-tracking/d
 - `unsupported`: keine Attestation-Zertifikatskette verfügbar.
 - `failed` / `verified` sind für zukünftige echte serverseitige Attestation-Prüfung reserviert; diese Implementierung setzt `verified` nicht.
 
+## Kommen/Gehen am Terminal
+
+Das Terminal bietet zwei Schaltflächen **Kommen** und **Gehen**. Die Auswahl ist ein Wunsch, kein Befehl: Der Server prüft beim Scan Dienstplan, aktuellen Mitarbeiterzustand und erlaubten Übergang. Ohne Auswahl ermittelt das Terminal die nächste Buchung automatisch wie bisher. Ist der gewünschte Schritt nicht möglich (z. B. „Kommen“ trotz bereits laufender Schicht oder in der Pause), antwortet der Server mit `requested_action_not_allowed` und das Terminal zeigt den Grund; es wird keine Buchung erzeugt. Nach einer bestätigten Buchung wird die Auswahl zurückgesetzt.
+
+Ereignisse werden wie bisher in `time_tracking_events` mit `source='terminal'`, Gerät, Tag, Schicht, Zustand und Serverzeit dokumentiert; abgelehnte Anfragen erzeugen einen Sync-Receipt mit Fehlercode.
+
 ## NFC-Lesen auf Android 14+
 
 Das Terminal liest Ausweise im **NFC Reader Mode** (`NfcAdapter.enableReaderMode`), nicht per Foreground Dispatch. Foreground Dispatch liefert Tag-Intents über einen `PendingIntent`; Android 14+ blockiert solche Activity-Starts ohne Opt-in (`BAL_BLOCK`), sodass Scans ohne jede Fehlermeldung verloren gingen. Reader Mode übergibt den Tag direkt an die laufende Aktivität. `onNewIntent()` verarbeitet zusätzlich `NDEF_DISCOVERED`, da NDEF-formatierte Tags unter diesem Intent-Typ eintreffen.
@@ -88,7 +94,7 @@ Das Terminal liest Ausweise im **NFC Reader Mode** (`NfcAdapter.enableReaderMode
 
 ### Tatsächlich ausgeführt
 
-- `npm test`: **65 Tests bestanden, 0 fehlgeschlagen**.
+- `npm test`: **68 Tests bestanden, 0 fehlgeschlagen**.
 - `node --check` für `server/index.js`, `server/time-tracking/time-tracking-router.js`, `server/time-tracking/device-security.js` und `public/main-app.js`: alle bestanden.
 - `git diff --check`: bestanden.
 - `node --test test/time-tracking-device-enrollment.test.js`: Enrollment, einmalige Challenges, ausstehender Status, Freigabe/Aktivierung, Sperre/Reaktivierung, terminaler Widerruf, Metadaten-Update, manipulierte Request-Bodys und Einmalverbrauch einer NFC-Challenge bei abgewiesener Buchung geprüft.
