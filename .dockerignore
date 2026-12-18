@@ -1,0 +1,15 @@
+node_modules
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+!.env.production.example
+backups
+test
+docs
+android
+scripts
+README.md
+LICENSE_REMOVAL_REPORT.md
+TEST-REPORT.md

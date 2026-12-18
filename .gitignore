@@ -1,0 +1,20 @@
+# Lokale Secrets
+.env
+.env.local
+.env.*.local
+
+# Abhängigkeiten/Build-Artefakte
+node_modules/
+
+# Backups und Logs
+backups/
+*.log
+npm-debug.log*
+
+# Editor/OS
+.DS_Store
+.idea/
+.vscode/
+
+# Tests/Coverage
+coverage/

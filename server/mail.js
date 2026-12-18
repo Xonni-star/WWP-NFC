@@ -24,9 +24,11 @@ function smtpConfig(settings) {
 
 function mailFrom(settings) {
   const s = settings || {};
-  const address = s.mailFrom || process.env.MAIL_FROM || 'dienstplan@example.invalid';
-  const name = s.mailFromName || process.env.MAIL_FROM_NAME || 'Wachtwerk';
-  return `"${String(name).replace(/"/g, '')}" <${address}>`;
+  const address = String(s.mailFrom || process.env.MAIL_FROM || 'dienstplan@example.invalid').trim();
+  const rawName = String(s.mailFromName || process.env.MAIL_FROM_NAME || 'Wachtwerk');
+  // CR/LF in the display name would allow header injection; strip them and quotes.
+  const name = rawName.replace(/[\r\n]+/g, ' ').replace(/"/g, '').trim().slice(0, 100) || 'Wachtwerk';
+  return `"${name}" <${address}>`;
 }
 
 const timeToMin = (t) => {
@@ -195,4 +197,4 @@ async function sendTestMail(pool, to) {
   return { sent: 1 };
 }
 
-module.exports = { sendMatrices, matrixPdf, recipientsFor, monthMeta, sendTestMail, smtpConfig };
+module.exports = { sendMatrices, matrixPdf, recipientsFor, monthMeta, sendTestMail, smtpConfig, mailFrom };

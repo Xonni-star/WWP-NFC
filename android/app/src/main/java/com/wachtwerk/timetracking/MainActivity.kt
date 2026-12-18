@@ -70,6 +70,13 @@ class MainActivity : AppCompatActivity() {
                     "Server-URL, Geräte-ID und Gerätesekret sind erforderlich."
                 return@setOnClickListener
             }
+            // Das Manifest erlaubt kein Cleartext; HTTPS ist Pflicht, damit
+            // Gerätesekret und Challenge nicht im Klartext übertragen werden.
+            if (!isHttpsUrl(url)) {
+                findViewById<TextView>(R.id.statusText).text =
+                    "Server-URL muss HTTPS verwenden (https://…)."
+                return@setOnClickListener
+            }
             auth.setServerUrl(url)
             auth.setDevice(id, token)
             setupPanel.visibility = View.GONE
@@ -94,6 +101,12 @@ class MainActivity : AppCompatActivity() {
             findViewById<TextView>(R.id.statusText).text =
                 "Dieses Gerät besitzt kein NFC-Modul."
         }
+    }
+
+    private fun isHttpsUrl(value: String): Boolean {
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return false
+        return uri.scheme?.equals("https", ignoreCase = true) == true &&
+            !uri.host.isNullOrBlank()
     }
 
     private fun startTerminal() {
@@ -135,10 +148,14 @@ class MainActivity : AppCompatActivity() {
                 findViewById<TextView>(R.id.deviceStatusText).text =
                     "Geräte status: ${device?.optString("status") ?: "unbekannt"}"
                 val localPending = withContext(Dispatchers.IO) {
-                    SyncQueue.count(this@MainActivity)
+                    SyncQueue.pendingCount(this@MainActivity)
+                }
+                val localConflicts = withContext(Dispatchers.IO) {
+                    SyncQueue.conflictCount(this@MainActivity)
                 }
                 findViewById<TextView>(R.id.syncText).text =
-                    "Sync: $localPending wartend"
+                    if (localConflicts > 0) "Sync: $localPending wartend · $localConflicts Konflikt"
+                    else "Sync: $localPending wartend"
                 if (sync?.optString("status") == "server_connected") {
                     findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
                 }

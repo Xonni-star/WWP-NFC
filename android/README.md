@@ -24,7 +24,7 @@ Das Terminal darf Objekt-ID oder Mitarbeiter-ID nicht frei waehlen. Der Server l
 - kein Mitarbeiterlogin
 - keine manuelle Arbeitszeit-Eingabe
 
-Eine Buchungszusage erscheint erst nach einem HTTP-200/-201-Serverreceipt mit akzeptierter Operation-ID. Lokale Queue-Eintraege sind als `not_confirmed` oder `confirmed` gekennzeichnet.
+Eine Buchungszusage erscheint erst nach einem HTTP-200/-201-Serverreceipt mit akzeptierter Operation-ID. Lokale Queue-Einträge sind `pending` (wird gesendet), `conflict` (deterministisch abgelehnt, wird nicht erneut automatisch gesendet) oder werden nach erfolgter Bestätigung gelöscht. Der Sync-Stand zeigt konfliktige Einträge separat an.
 
 ## Server-APIs
 
