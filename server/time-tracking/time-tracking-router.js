@@ -16,6 +16,7 @@ const {
 } = require('./device-security');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
+const MAX_EARLY_CHECKOUT_MINUTES = 30;
 const STATE_BY_EVENT = {
   check_in: 'checked_in',
   break_start: 'on_break',
@@ -51,33 +52,42 @@ function isValidTransition(currentState, eventType) {
   return false;
 }
 
-function determineTerminalNextAction(currentState) {
-  if (!currentState) {
+function determineTerminalNextAction(currentState, requestedAction = null) {
+  const base = () => {
+    if (!currentState) {
+      return {
+        nextAction: 'check_in',
+        allowedActions: ['check_in'],
+        state: 'checked_out'
+      };
+    }
+    if (currentState === 'checked_in') {
+      return {
+        nextAction: 'break_start',
+        allowedActions: ['break_start', 'check_out'],
+        state: currentState
+      };
+    }
+    if (currentState === 'on_break') {
+      return {
+        nextAction: 'break_end',
+        allowedActions: ['break_end', 'check_out'],
+        state: currentState
+      };
+    }
     return {
       nextAction: 'check_in',
       allowedActions: ['check_in'],
-      state: 'checked_out'
-    };
-  }
-  if (currentState === 'checked_in') {
-    return {
-      nextAction: 'break_start',
-      allowedActions: ['break_start', 'check_out'],
       state: currentState
     };
-  }
-  if (currentState === 'on_break') {
-    return {
-      nextAction: 'break_end',
-      allowedActions: ['break_end', 'check_out'],
-      state: currentState
-    };
-  }
-  return {
-    nextAction: 'check_in',
-    allowedActions: ['check_in'],
-    state: currentState
   };
+  const action = base();
+  if (!requestedAction) return action;
+  const requested = ['check_in', 'check_out'].includes(requestedAction) ? requestedAction : null;
+  if (requested && action.allowedActions.includes(requested)) {
+    return { ...action, nextAction: requested, requestedAction: requested };
+  }
+  return { ...action, requestedAction: null, requestedRejected: true };
 }
 
 function sha256(value) {
@@ -183,6 +193,30 @@ function publicDevice(row) {
 function timeToMinute(value) {
   const match = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(String(value || ''));
   return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+// Minutes between a reference time and the end of the shift it belongs to.
+// Returns 0 at or after the end, and a negative value when the shift cannot
+// be determined. Used to block an early "Gehen" more than 30 minutes early.
+function earlyCheckoutMinutes(shift, referenceIso, timeZone = TIMEZONE) {
+  if (!shift) return null;
+  const reference = zonedParts(referenceIso, timeZone);
+  if (!reference) return null;
+  const start = timeToMinute(shift.start_time ?? shift.start);
+  const end = timeToMinute(shift.end_time ?? shift.end);
+  if (start === null || end === null) return null;
+  const shiftDay = shift.date instanceof Date
+    ? shift.date.toISOString().slice(0, 10)
+    : String(shift.date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(shiftDay)) return null;
+  const dayOffset = Math.round(
+    (new Date(`${reference.day}T00:00:00Z`) - new Date(`${shiftDay}T00:00:00Z`)) / 86400000
+  );
+  if (dayOffset < 0) return null;
+  // Absolute minutes since the shift's start day; overnight shifts end on the next day.
+  const referenceAbs = dayOffset * 1440 + reference.minute;
+  const endAbs = (end <= start ? 1440 : 0) + end;
+  return Math.max(0, endAbs - referenceAbs);
 }
 
 function shiftContainsTime(shift, client) {
@@ -1591,10 +1625,40 @@ function createTimeTrackingRouter(options) {
     }
     const shift = shiftResult.matching[0];
     const previous = await latestEvent(client, tag.employee_id);
-    const action = determineTerminalNextAction(previous?.state_after || null);
+    const requestedAction = body?.requestedAction ? safeText(body.requestedAction, 20) : null;
+    if (requestedAction && !['check_in', 'check_out'].includes(requestedAction)) {
+      return { httpStatus: 400, code: 'invalid_requested_action', error: 'Unbekannte Aktion. Erlaubt sind Kommen oder Gehen.' };
+    }
+    const action = determineTerminalNextAction(previous?.state_after || null, requestedAction);
+    if (action.requestedRejected) {
+      return {
+        httpStatus: 409,
+        code: 'requested_action_not_allowed',
+        error: requestedAction === 'check_in'
+          ? 'Kommen nicht möglich: Der Mitarbeiter ist bereits eingebucht.'
+          : 'Gehen nicht möglich: Der Mitarbeiter ist nicht eingebucht.',
+        state: previous?.state_after || null,
+        nextAction: action.nextAction,
+        allowedActions: action.allowedActions
+      };
+    }
     const eventType = action.nextAction;
     if (!isValidTransition(previous?.state_after || null, eventType)) {
       return { httpStatus: 409, code: 'invalid_state_transition', error: 'Zeiterfassungszustand erlaubt keinen Serverübergang', state: previous?.state_after || null };
+    }
+    if (requestedAction === 'check_in' && previous?.state_after === 'on_break') {
+      return { httpStatus: 409, code: 'requested_action_not_allowed', error: 'Kommen nicht möglich: Der Mitarbeiter ist in der Pause.', state: previous?.state_after || null };
+    }
+    if (requestedAction === 'check_out') {
+      const minutesToEnd = earlyCheckoutMinutes(shift, body.clientTime, TIMEZONE);
+      if (minutesToEnd !== null && minutesToEnd > MAX_EARLY_CHECKOUT_MINUTES) {
+        return {
+          httpStatus: 409,
+          code: 'checkout_too_early',
+          error: `Gehen ist höchstens ${MAX_EARLY_CHECKOUT_MINUTES} Minuten vor Schichtende möglich (noch ${minutesToEnd} Minuten).`,
+          minutesUntilShiftEnd: minutesToEnd
+        };
+      }
     }
 
     const id = crypto.randomUUID();
@@ -2473,6 +2537,7 @@ module.exports = {
   fingerprint,
   isValidTransition,
   determineTerminalNextAction,
+  earlyCheckoutMinutes,
   shiftContainsTime,
   shiftDateForEvent,
   resolveShiftForTime,

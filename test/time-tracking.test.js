@@ -8,12 +8,28 @@ const {
   fingerprint,
   isValidTransition,
   determineTerminalNextAction,
+  earlyCheckoutMinutes,
   shiftContainsTime,
   summarizeEvents,
   timeRangeMinutes,
   encryptSecret,
   decryptSecret
 } = require('../server/time-tracking/time-tracking-router');
+
+test('early check-out is blocked more than 30 minutes before the shift end', () => {
+  const shift = { date: '2026-12-18', start: '06:00', end: '14:00' };
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-18T13:29:00+01:00'), 31);
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-18T13:30:00+01:00'), 30);
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-18T13:45:00+01:00'), 15);
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-18T14:10:00+01:00'), 0);
+});
+
+test('the 30-minute early check-out window also works across midnight', () => {
+  const shift = { date: '2026-12-18', start: '22:00', end: '06:00' };
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-19T05:20:00+01:00'), 40);
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-19T05:40:00+01:00'), 20);
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-19T06:30:00+01:00'), 0);
+});
 
 test('device status is locked in the same transaction that checks a terminal booking', () => {
   const source = fs.readFileSync(
@@ -75,6 +91,40 @@ test('terminal next action is derived only from server state', () => {
     allowedActions: ['break_end', 'check_out'],
     state: 'on_break'
   });
+});
+
+test('a requested check-in/check-out action is applied only when the server state allows it', () => {
+  assert.deepEqual(determineTerminalNextAction(null, 'check_in'), {
+    nextAction: 'check_in',
+    allowedActions: ['check_in'],
+    state: 'checked_out',
+    requestedAction: 'check_in'
+  });
+  assert.deepEqual(determineTerminalNextAction('checked_in', 'check_out'), {
+    nextAction: 'check_out',
+    allowedActions: ['break_start', 'check_out'],
+    state: 'checked_in',
+    requestedAction: 'check_out'
+  });
+  // Already checked in: a second "Kommen" tap must not be accepted.
+  const repeat = determineTerminalNextAction('checked_in', 'check_in');
+  assert.equal(repeat.nextAction, 'break_start');
+  assert.equal(repeat.requestedAction, null);
+  assert.equal(repeat.requestedRejected, true);
+  // Already checked out: "Gehen" is rejected.
+  const repeatOut = determineTerminalNextAction('checked_out', 'check_out');
+  assert.equal(repeatOut.nextAction, 'check_in');
+  assert.equal(repeatOut.requestedRejected, true);
+});
+
+test('booking rejects a requested action the server state does not allow', () => {
+  const router = fs.readFileSync(path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'), 'utf8');
+  const booking = router.slice(router.indexOf('async function processTerminalEvent'), router.indexOf("router.post('/terminal/events/book'"));
+  assert.match(booking, /determineTerminalNextAction\(previous\?\.state_after \|\| null, requestedAction\)/);
+  assert.match(booking, /requested_action_not_allowed/);
+  assert.match(booking, /invalid_requested_action/);
+  assert.match(booking, /MAX_EARLY_CHECKOUT_MINUTES/);
+  assert.match(booking, /checkout_too_early/);
 });
 
 test('time-tracking fingerprint is stable and payload-sensitive', () => {

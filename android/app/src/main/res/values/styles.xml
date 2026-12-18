@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared terminal widget styles. Buttons keep the existing material
+         parent so touch feedback, accessibility and text metrics stay native. -->
+    <style name="WwpChip" parent="android:Widget.TextView">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:paddingTop">5dp</item>
+        <item name="android:paddingBottom">5dp</item>
+        <item name="android:textSize">@dimen/wwp_chip_text_size</item>
+        <item name="android:textColor">@color/wwp_text_muted</item>
+        <item name="android:background">@drawable/bg_chip_neutral</item>
+        <item name="android:maxLines">1</item>
+    </style>
+
+    <style name="WwpSectionLabel" parent="android:Widget.TextView">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">@dimen/wwp_eyebrow_text_size</item>
+        <item name="android:textColor">@color/wwp_text_faint</item>
+        <item name="android:letterSpacing">0.12</item>
+        <item name="android:textAllCaps">true</item>
+    </style>
+
+    <style name="WwpActionButton" parent="Widget.Material3.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">@dimen/wwp_action_height</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:textSize">@dimen/wwp_action_text_size</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/wwp_text</item>
+        <item name="android:background">@drawable/bg_action_neutral</item>
+        <item name="backgroundTint">@null</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:minWidth">0dp</item>
+    </style>
+
+    <style name="WwpActionCheckIn" parent="WwpActionButton">
+        <item name="android:background">@drawable/bg_action_check_in</item>
+    </style>
+
+    <style name="WwpActionCheckOut" parent="WwpActionButton">
+        <item name="android:background">@drawable/bg_action_check_out</item>
+    </style>
+
+    <style name="WwpPrimaryButton" parent="Widget.Material3.Button">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/wwp_white</item>
+        <item name="android:background">@drawable/bg_primary_button</item>
+        <item name="backgroundTint">@null</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+    </style>
+</resources>

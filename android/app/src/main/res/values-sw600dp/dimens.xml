@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Larger terminals: the same layout, scaled for distance readability. -->
+    <dimen name="wwp_page_padding">32dp</dimen>
+    <dimen name="wwp_card_padding">24dp</dimen>
+    <dimen name="wwp_gap">18dp</dimen>
+    <dimen name="wwp_clock_text_size">76sp</dimen>
+    <dimen name="wwp_date_text_size">20sp</dimen>
+    <dimen name="wwp_object_text_size">34sp</dimen>
+    <dimen name="wwp_brand_text_size">20sp</dimen>
+    <dimen name="wwp_eyebrow_text_size">13sp</dimen>
+    <dimen name="wwp_chip_text_size">13sp</dimen>
+    <dimen name="wwp_body_text_size">18sp</dimen>
+    <dimen name="wwp_action_text_size">24sp</dimen>
+    <dimen name="wwp_action_height">96dp</dimen>
+    <dimen name="wwp_nfc_height">300dp</dimen>
+    <dimen name="wwp_nfc_icon_size">76dp</dimen>
+    <dimen name="wwp_feedback_icon_size">38dp</dimen>
+</resources>
