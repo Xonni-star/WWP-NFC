@@ -80,6 +80,16 @@ Manuelle Neuanlage von HMAC-Geräten ist deaktiviert (`POST /api/time-tracking/d
 - `unsupported`: keine Attestation-Zertifikatskette verfügbar.
 - `failed` / `verified` sind für zukünftige echte serverseitige Attestation-Prüfung reserviert; diese Implementierung setzt `verified` nicht.
 
+## Persönliche Zeiterfassungs-Auswertung
+
+Jeder Mitarbeiter hat eine eigene Auswertung in **Mein Bereich → Meine Zeiterfassung**:
+
+- Kennzahlen für den Monat: geleistete Stunden, geplante Stunden und Saldo.
+- Tabelle pro Tag mit **Gekommen**, **Gegangen**, Pause, geleisteten und geplanten Minuten, Saldo und Status (abgeschlossen/läuft/unvollständig).
+- Einzelne Buchungen (Ereignis, Zustand, Objekt, Gerät) darunter.
+
+Die Daten stammen aus `GET /api/time-tracking/reports/monthly?from=&to=` (serverseitig bereits auf den eigenen Mitarbeiter gefiltert) und werden mit `summarizeEvents` aus den serverbestätigten Buchungen erzeugt. Disposition, Objektleitung und Geschäftsführung können dieselbe Ansicht je Mitarbeiter über **Mitarbeiter → Zeiten** öffnen. Monatswechsel lädt die Auswertung neu.
+
 ## Kommen/Gehen am Terminal
 
 Das Terminal bietet zwei Schaltflächen **Kommen** und **Gehen**. Die Auswahl ist ein Wunsch, kein Befehl: Der Server prüft beim Scan Dienstplan, aktuellen Mitarbeiterzustand und erlaubten Übergang. Ohne Auswahl ermittelt das Terminal die nächste Buchung automatisch wie bisher. Ist der gewünschte Schritt nicht möglich (z. B. „Kommen“ trotz bereits laufender Schicht oder in der Pause), antwortet der Server mit `requested_action_not_allowed` und das Terminal zeigt den Grund; es wird keine Buchung erzeugt. Nach einer bestätigten Buchung wird die Auswahl zurückgesetzt.
