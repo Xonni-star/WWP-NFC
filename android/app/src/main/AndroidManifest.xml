@@ -9,6 +9,8 @@
         android:name=".TimeTrackingApplication"
         android:allowBackup="false"
         android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.WachtwerkTimeTracking"
         android:usesCleartextTraffic="false">
         <receiver
