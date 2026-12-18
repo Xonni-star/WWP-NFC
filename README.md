@@ -210,6 +210,7 @@ docker compose --profile test up -d --build
 
 - `docs/PRODUCTION.md` – Go-Live-Checkliste, Sicherheit, DSGVO, Betrieb
 - `docs/DEVICE_IDENTITY_SECURITY.md` – Android-Geräteregistrierung, Freigabe und Signaturen; Key Attestation ist derzeit nicht serverseitig verifiziert
+- `docs/ANDROID_TERMINAL_UI.md` – Terminal-UI, Designsystem, Kiosk-Darstellung und Geräte-Verifikation
 - `.env.production.example` – Vorlage für die Produktionsumgebung
 
 ---

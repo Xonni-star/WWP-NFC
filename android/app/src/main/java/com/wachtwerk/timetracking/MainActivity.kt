@@ -1,16 +1,25 @@
 package com.wachtwerk.timetracking
 
 import android.app.admin.DevicePolicyManager
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -38,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private var terminalReady = false
     private var deviceInfoUpdated = false
     private var pendingRequestedAction: String? = null
+    private var nfcPulse: ObjectAnimator? = null
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -49,9 +59,88 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val animationsEnabled: Boolean
+        get() = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+
+    private fun securityStatusLabel(status: String): String = when (status) {
+        "active" -> "aktiv"
+        "pending" -> "ausstehend"
+        "approved" -> "freigegeben"
+        "blocked" -> "gesperrt"
+        "revoked" -> "widerrufen"
+        else -> status
+    }
+
+    private fun setChip(textView: TextView, text: String, tone: String) {
+        textView.text = text
+        val background = when (tone) {
+            "success" -> R.drawable.bg_chip_success
+            "warning" -> R.drawable.bg_chip_warning
+            "danger" -> R.drawable.bg_chip_danger
+            else -> R.drawable.bg_chip_neutral
+        }
+        val textColor = when (tone) {
+            "success" -> R.color.wwp_success
+            "warning" -> R.color.wwp_warning
+            "danger" -> R.color.wwp_danger
+            else -> R.color.wwp_text_muted
+        }
+        textView.setBackgroundResource(background)
+        textView.setTextColor(getColor(textColor))
+    }
+
+    private fun showFeedback(title: String, detail: String, iconRes: Int, tone: String) {
+        findViewById<TextView>(R.id.feedbackTitle).text = title
+        findViewById<TextView>(R.id.feedbackDetail).text = detail
+        findViewById<ImageView>(R.id.feedbackIcon).setImageResource(iconRes)
+        findViewById<ImageView>(R.id.feedbackIcon).imageTintList =
+            android.content.res.ColorStateList.valueOf(getColor(
+                when (tone) {
+                    "success" -> R.color.wwp_success
+                    "warning" -> R.color.wwp_warning
+                    "danger" -> R.color.wwp_danger
+                    else -> R.color.wwp_accent
+                }
+            ))
+        if (animationsEnabled) {
+            val card = findViewById<View>(R.id.feedbackTitle).parent.parent as View
+            card.alpha = 0f
+            card.animate().alpha(1f).setDuration(220).setInterpolator(DecelerateInterpolator()).start()
+        }
+    }
+
+    private fun startNfcPulse() {
+        stopNfcPulse()
+        if (!animationsEnabled) return
+        val icon = findViewById<ImageView>(R.id.nfcIcon)
+        nfcPulse = ObjectAnimator.ofPropertyValuesHolder(
+            icon,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.06f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.06f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 1f, 0.72f)
+        ).apply {
+            duration = 1600
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+    }
+
+    private fun stopNfcPulse() {
+        nfcPulse?.cancel()
+        nfcPulse = null
+        findViewById<ImageView>(R.id.nfcIcon).apply {
+            scaleX = 1f
+            scaleY = 1f
+            alpha = 1f
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        applyImmersiveMode()
         auth = AuthSession(this)
         deviceIdentity = com.wachtwerk.timetracking.auth.DeviceIdentity(this, auth)
 
@@ -146,25 +235,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateActionSelection() {
         findViewById<TextView>(R.id.pendingActionText).text = when (pendingRequestedAction) {
-            "check_in" -> "Kommen ausgewählt – jetzt Ausweis anhalten."
-            "check_out" -> "Gehen ausgewählt – jetzt Ausweis anhalten."
-            else -> "Kommen oder Gehen wählen; ohne Auswahl wird die nächste Buchung automatisch ermittelt."
+            "check_in" -> getString(R.string.action_hint_check_in)
+            "check_out" -> getString(R.string.action_hint_check_out)
+            else -> getString(R.string.action_hint_auto)
         }
         val enabled = terminalReady
-        findViewById<Button>(R.id.checkInButton).isEnabled = enabled
-        findViewById<Button>(R.id.checkOutButton).isEnabled = enabled
-        val selected = android.graphics.Color.parseColor("#6656C8")
-        val neutral = android.graphics.Color.parseColor("#E8EAF0")
-        val selectedText = android.graphics.Color.WHITE
-        val neutralText = android.graphics.Color.parseColor("#1F2430")
         findViewById<Button>(R.id.checkInButton).apply {
-            setBackgroundColor(if (pendingRequestedAction == "check_in") selected else neutral)
-            setTextColor(if (pendingRequestedAction == "check_in") selectedText else neutralText)
+            isEnabled = enabled
+            isSelected = pendingRequestedAction == "check_in"
         }
         findViewById<Button>(R.id.checkOutButton).apply {
-            setBackgroundColor(if (pendingRequestedAction == "check_out") selected else neutral)
-            setTextColor(if (pendingRequestedAction == "check_out") selectedText else neutralText)
+            isEnabled = enabled
+            isSelected = pendingRequestedAction == "check_out"
         }
+        val tone = when (pendingRequestedAction) {
+            "check_in" -> "success"
+            "check_out" -> "warning"
+            else -> "neutral"
+        }
+        val accent = when (tone) {
+            "success" -> R.color.wwp_success
+            "warning" -> R.color.wwp_orange
+            else -> R.color.wwp_text
+        }
+        findViewById<Button>(R.id.checkInButton).setTextColor(getColor(if (pendingRequestedAction == "check_in") R.color.wwp_success else R.color.wwp_text))
+        findViewById<Button>(R.id.checkOutButton).setTextColor(getColor(if (pendingRequestedAction == "check_out") R.color.wwp_orange else R.color.wwp_text))
+        findViewById<TextView>(R.id.pendingActionText).setTextColor(getColor(accent))
     }
 
     private fun isHttpsUrl(value: String): Boolean {
@@ -176,6 +272,7 @@ class MainActivity : AppCompatActivity() {
     private fun startTerminal() {
         clockHandler.removeCallbacks(clockRunnable)
         clockHandler.post(clockRunnable)
+        startNfcPulse()
         tryLockTask()
         refreshTerminalStatus()
     }
@@ -207,8 +304,8 @@ class MainActivity : AppCompatActivity() {
                 findViewById<TextView>(R.id.objectName).text =
                     site?.optString("name")?.ifBlank { "Objekt nicht verfügbar" }
                         ?: "Objekt nicht verfügbar"
-                findViewById<TextView>(R.id.connectionText).text =
-                    "Verbindung: ${if (result.optString("connection") == "online") "online" else "offline"}"
+                val serverOnline = result.optString("connection") == "online"
+                setChip(findViewById(R.id.connectionText), if (serverOnline) "Server: online" else "Server: offline", if (serverOnline) "success" else "danger")
                 val securityStatus = device?.optString("securityStatus")
                     ?.takeIf { it.isNotBlank() && it != "null" }
                     ?: device?.optString("activationStatus")
@@ -221,17 +318,32 @@ class MainActivity : AppCompatActivity() {
                     withContext(Dispatchers.IO) { TimeTrackingApi(this@MainActivity).updateDeviceInfo() }
                     deviceInfoUpdated = true
                 }
-                findViewById<TextView>(R.id.deviceStatusText).text =
-                    "Gerätestatus: $securityStatus"
+                setChip(
+                    findViewById(R.id.deviceStatusText),
+                    "Gerät: ${securityStatusLabel(securityStatus)}",
+                    when (securityStatus) {
+                        "active" -> "success"
+                        "pending", "approved" -> "warning"
+                        "blocked", "revoked" -> "danger"
+                        else -> "neutral"
+                    }
+                )
                 val localPending = withContext(Dispatchers.IO) {
                     SyncQueue.pendingCount(this@MainActivity)
                 }
                 val localConflicts = withContext(Dispatchers.IO) {
                     SyncQueue.conflictCount(this@MainActivity)
                 }
-                findViewById<TextView>(R.id.syncText).text =
-                    if (localConflicts > 0) "Sync: $localPending wartend · $localConflicts Konflikt"
-                    else "Sync: $localPending wartend"
+                setChip(
+                    findViewById(R.id.syncText),
+                    if (localConflicts > 0) "Sync: $localPending · $localConflicts Konf."
+                    else "Sync: $localPending wartend",
+                    when {
+                        localConflicts > 0 -> "danger"
+                        localPending > 0 -> "warning"
+                        else -> "success"
+                    }
+                )
                 when (securityStatus) {
                     "active" -> if (sync?.optString("status") == "server_connected") {
                         findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
@@ -243,7 +355,7 @@ class MainActivity : AppCompatActivity() {
                     else -> findViewById<TextView>(R.id.statusText).text = "Gerätestatus konnte nicht bestätigt werden."
                 }
             } catch (error: Exception) {
-                findViewById<TextView>(R.id.connectionText).text = "Verbindung: offline"
+                setChip(findViewById(R.id.connectionText), "Server: offline", "danger")
                 if (error is TimeTrackingApi.ApiException && error.httpStatus in 401..403) {
                     val status = when (error.errorCode) {
                         "device_pending" -> "pending"
@@ -255,7 +367,16 @@ class MainActivity : AppCompatActivity() {
                     auth.setSecurityStatus(status)
                     terminalReady = false
                     findViewById<Button>(R.id.nfcArea).isEnabled = false
-                    findViewById<TextView>(R.id.deviceStatusText).text = "Gerätestatus: $status"
+                    setChip(
+                        findViewById(R.id.deviceStatusText),
+                        "Gerät: ${securityStatusLabel(status)}",
+                        when (status) {
+                            "blocked", "revoked" -> "danger"
+                            "pending", "approved" -> "warning"
+                            else -> "neutral"
+                        }
+                    )
+                    updateActionSelection()
                     findViewById<TextView>(R.id.statusText).text = when (status) {
                         "revoked" -> "Dieses Gerät wurde dauerhaft widerrufen."
                         "blocked" -> "Dieses Gerät wurde gesperrt."
@@ -265,12 +386,32 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     terminalReady = auth.securityStatus() == "active"
                     findViewById<Button>(R.id.nfcArea).isEnabled = terminalReady
+                    updateActionSelection()
                     findViewById<TextView>(R.id.statusText).text =
                         if (terminalReady) "Server nicht erreichbar; Buchungen bleiben unbestätigt und werden bei Verbindung erneut geprüft."
                         else "Server nicht erreichbar oder Gerät noch nicht freigegeben."
                 }
             }
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveMode()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveMode() {
+        // Full-screen kiosk presentation; the existing lock-task/device-owner
+        // handling stays untouched.
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -308,6 +449,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         clockHandler.removeCallbacks(clockRunnable)
+        stopNfcPulse()
         super.onDestroy()
     }
 
@@ -350,6 +492,7 @@ class MainActivity : AppCompatActivity() {
                 val nextAction = resolved.optString("nextAction")
                 findViewById<TextView>(R.id.statusText).text =
                     "Servervorgang: ${terminalActionLabel(nextAction)}..."
+                findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.feedback_title_processing)
 
                 if (tagType == "secure") {
                     val challenge = withContext(Dispatchers.IO) {
@@ -380,14 +523,28 @@ class MainActivity : AppCompatActivity() {
                 if (receipt.optString("status") == "accepted" ||
                     receipt.optBoolean("duplicate")
                 ) {
+                    val eventType = receipt.optString("eventType")
                     findViewById<TextView>(R.id.statusText).text =
-                        "Serverreceipt bestätigt: ${terminalActionLabel(receipt.optString("eventType"))}"
+                        "Serverreceipt bestätigt: ${terminalActionLabel(eventType)}"
+                    showFeedback(
+                        getString(R.string.feedback_title_success),
+                        "${terminalActionLabel(eventType)} · ${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} · ${findViewById<TextView>(R.id.objectName).text}",
+                        R.drawable.ic_feedback_success,
+                        "success"
+                    )
+                    findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
                     pendingRequestedAction = null
                     updateActionSelection()
                     refreshTerminalStatus()
                 } else {
                     findViewById<TextView>(R.id.statusText).text =
                         "Keine Serverbestätigung erhalten."
+                    showFeedback(
+                        getString(R.string.feedback_title_error),
+                        "Keine Serverbestätigung erhalten. Bitte erneut versuchen.",
+                        R.drawable.ic_feedback_error,
+                        "danger"
+                    )
                 }
             } catch (error: TimeTrackingApi.ApiException) {
                 if (error.errorCode == "tag_not_found" || error.errorCode == "tag_employee_required" ||
@@ -396,15 +553,34 @@ class MainActivity : AppCompatActivity() {
                     findViewById<TextView>(R.id.statusText).text =
                         if (discoveryLogged) "NFC-Ausweis erkannt. Die UID liegt im Scan-Log der Verwaltung."
                         else "NFC-Ausweis erkannt, Scan-Log momentan nicht erreichbar."
+                    showFeedback(
+                        "Ausweis erkannt",
+                        if (discoveryLogged) "UID im Scan-Log der Verwaltung gespeichert."
+                        else "Scan-Log momentan nicht erreichbar.",
+                        R.drawable.ic_feedback_processing,
+                        "neutral"
+                    )
                 } else if (tagType == "standard" && error.httpStatus >= 500) {
                     withContext(Dispatchers.IO) {
                         SyncQueue.enqueue(this@MainActivity, operationId, payload)
                     }
                     findViewById<TextView>(R.id.statusText).text =
                         "Offline gespeichert – noch kein Serverreceipt."
+                    showFeedback(
+                        getString(R.string.feedback_title_offline),
+                        getString(R.string.feedback_detail_offline),
+                        R.drawable.ic_feedback_offline,
+                        "warning"
+                    )
                 } else {
                     findViewById<TextView>(R.id.statusText).text =
                         "Nicht bestätigt: ${error.message}"
+                    showFeedback(
+                        getString(R.string.feedback_title_error),
+                        error.message ?: "Buchung nicht möglich.",
+                        R.drawable.ic_feedback_error,
+                        "danger"
+                    )
                     if (error.errorCode == "checkout_too_early") {
                         // Server refused an early "Gehen": keep the selection so the
                         // employee can scan again once the shift end is near.

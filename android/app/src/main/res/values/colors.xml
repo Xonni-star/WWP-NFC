@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Premium industrial terminal palette: deep navy surfaces, quiet borders,
+         a violet NFC accent and semantic booking colours. -->
+    <color name="wwp_bg">#0A1120</color>
+    <color name="wwp_surface">#121C30</color>
+    <color name="wwp_surface_high">#182642</color>
+    <color name="wwp_surface_soft">#0E1728</color>
+    <color name="wwp_stroke">#273A5C</color>
+    <color name="wwp_stroke_soft">#1D2C47</color>
+
+    <color name="wwp_text">#F5F8FF</color>
+    <color name="wwp_text_muted">#A8B6D2</color>
+    <color name="wwp_text_faint">#7486A6</color>
+
+    <color name="wwp_accent">#8B7BFF</color>
+    <color name="wwp_accent_strong">#6D5BEA</color>
+    <color name="wwp_accent_soft">#241F4A</color>
+
+    <color name="wwp_success">#3DDC97</color>
+    <color name="wwp_success_soft">#0F2E27</color>
+    <color name="wwp_warning">#F7C948</color>
+    <color name="wwp_warning_soft">#33280D</color>
+    <color name="wwp_danger">#FF7A7A</color>
+    <color name="wwp_danger_soft">#341419</color>
+    <color name="wwp_orange">#FF9F5A</color>
+    <color name="wwp_orange_soft">#33200F</color>
+    <color name="wwp_neutral_soft">#1A2740</color>
+
+    <color name="wwp_white">#FFFFFF</color>
+    <color name="wwp_black">#000000</color>
+</resources>

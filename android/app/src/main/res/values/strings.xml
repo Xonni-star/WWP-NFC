@@ -1,4 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Wachtwerk Zeiterfassung</string>
+    <string name="terminal_brand">Wachtwerk Pro</string>
+    <string name="terminal_eyebrow">ZEITERFASSUNGSTERMINAL</string>
+    <string name="terminal_object_fallback">Objekt wird geladen…</string>
+    <string name="terminal_clock_placeholder">--:--:--</string>
+    <string name="terminal_date_placeholder">Datum</string>
+
+    <string name="chip_server_label">Server</string>
+    <string name="chip_device_label">Gerät</string>
+    <string name="chip_sync_label">Sync</string>
+    <string name="chip_online">online</string>
+    <string name="chip_offline">offline</string>
+    <string name="chip_pending">ausstehend</string>
+    <string name="chip_waiting">%1$d wartend</string>
+    <string name="chip_conflicts">%1$d Konflikte</string>
+    <string name="chip_unknown">unbekannt</string>
+
+    <string name="nfc_title">Ausweis bitte vorhalten</string>
+    <string name="nfc_subtitle">Bereit zur Zeiterfassung</string>
+    <string name="nfc_hold_hint">Karte an die Rückseite des Geräts halten</string>
+
+    <string name="action_check_in">Kommen</string>
+    <string name="action_check_out">Gehen</string>
+    <string name="action_hint_auto">Ohne Auswahl entscheidet das System, ob Kommen oder Gehen gebucht wird.</string>
+    <string name="action_hint_check_in">Kommen ausgewählt – jetzt Ausweis vorhalten.</string>
+    <string name="action_hint_check_out">Gehen ausgewählt – jetzt Ausweis vorhalten.</string>
+
+    <string name="status_ready">Bereit für NFC-Ausweis.</string>
+    <string name="status_locked">Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten.</string>
+    <string name="status_setup_hint">Server-URL eintragen und Gerät registrieren.</string>
+
+    <string name="feedback_title_idle">Bereit</string>
+    <string name="feedback_detail_idle">Ausweis vorhalten, um eine Buchung auszulösen.</string>
+    <string name="feedback_title_success">Buchung bestätigt</string>
+    <string name="feedback_title_error">Buchung nicht möglich</string>
+    <string name="feedback_title_offline">Offline gespeichert</string>
+    <string name="feedback_detail_offline">Die Buchung wird bei Verbindung erneut geprüft.</string>
+    <string name="feedback_title_processing">Ausweis erkannt…</string>
+
+    <string name="setup_title">Gerät registrieren</string>
+    <string name="setup_explainer">Die App erstellt eine dauerhafte Geräte-ID und einen nicht exportierbaren Schlüssel im Android Keystore. Eine Mitarbeiteranmeldung ist nicht erforderlich. Nach der Registrierung muss die Verwaltung das Terminal freigeben.</string>
+    <string name="setup_server_hint">HTTPS-Server-URL</string>
+    <string name="setup_device_id_placeholder">Geräte-ID wird bei Registrierung erzeugt.</string>
+    <string name="setup_register">Sicher registrieren</string>
+
+    <string name="cd_nfc_ready">NFC-Lesefeld, bereit</string>
+    <string name="cd_nfc_pulse">NFC-Lesefeld, Suche nach Ausweis</string>
+    <string name="cd_action_check_in">Kommen buchen</string>
+    <string name="cd_action_check_out">Gehen buchen</string>
 </resources>

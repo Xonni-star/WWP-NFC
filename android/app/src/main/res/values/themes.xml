@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.WachtwerkTimeTracking" parent="Theme.Material3.Light.NoActionBar"/>
+    <style name="Theme.WachtwerkTimeTracking" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/wwp_bg</item>
+        <item name="android:statusBarColor">@color/wwp_bg</item>
+        <item name="android:navigationBarColor">@color/wwp_bg</item>
+        <item name="android:colorBackground">@color/wwp_bg</item>
+        <item name="colorSurface">@color/wwp_surface</item>
+        <item name="colorOnSurface">@color/wwp_text</item>
+        <item name="colorPrimary">@color/wwp_accent</item>
+        <item name="colorOnPrimary">@color/wwp_white</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 </resources>

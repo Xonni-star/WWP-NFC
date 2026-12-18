@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="wwp_page_padding">20dp</dimen>
+    <dimen name="wwp_card_radius">20dp</dimen>
+    <dimen name="wwp_card_padding">18dp</dimen>
+    <dimen name="wwp_gap">14dp</dimen>
+    <dimen name="wwp_clock_text_size">54sp</dimen>
+    <dimen name="wwp_date_text_size">16sp</dimen>
+    <dimen name="wwp_object_text_size">26sp</dimen>
+    <dimen name="wwp_brand_text_size">16sp</dimen>
+    <dimen name="wwp_eyebrow_text_size">11sp</dimen>
+    <dimen name="wwp_chip_text_size">11sp</dimen>
+    <dimen name="wwp_body_text_size">15sp</dimen>
+    <dimen name="wwp_action_text_size">20sp</dimen>
+    <dimen name="wwp_action_height">76dp</dimen>
+    <dimen name="wwp_nfc_height">210dp</dimen>
+    <dimen name="wwp_nfc_icon_size">56dp</dimen>
+    <dimen name="wwp_feedback_icon_size">30dp</dimen>
+</resources>

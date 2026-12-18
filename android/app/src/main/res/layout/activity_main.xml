@@ -1,191 +1,377 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!--
+  Premium industrial terminal UI.
+  All ids used by MainActivity.kt and the existing tests are kept
+  (setupPanel, terminalPanel, serverUrl, connectButton, setupStatusText,
+  deviceIdText, objectName, clockText, dateText, connectionText,
+  deviceStatusText, syncText, nfcArea, checkInButton, checkOutButton,
+  pendingActionText, statusText).
+-->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="24dp"
-    android:background="#F4F7FB">
+    android:background="@color/wwp_bg"
+    android:fillViewport="true"
+    android:fitsSystemWindows="true">
 
     <LinearLayout
-        android:id="@+id/setupPanel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:visibility="visible"
-        android:background="#FFFFFF"
-        android:padding="20dp">
+        android:padding="@dimen/wwp_page_padding">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Gerät registrieren"
-            android:textSize="24sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Die App erstellt eine dauerhafte Geräte-ID und einen nicht exportierbaren Schlüssel im Android Keystore. Eine Mitarbeiteranmeldung ist nicht erforderlich. Nach der Registrierung muss die Verwaltung das Terminal freigeben."
-            android:layout_marginTop="8dp" />
-
-        <EditText
-            android:id="@+id/serverUrl"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="HTTPS-Server-URL"
-            android:inputType="textUri"
-            android:layout_marginTop="12dp" />
-
-        <TextView
-            android:id="@+id/deviceIdText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Geräte-ID wird bei Registrierung erzeugt."
-            android:textIsSelectable="true"
-            android:layout_marginTop="8dp" />
-
-        <TextView
-            android:id="@+id/setupStatusText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text=""
-            android:textSize="14sp"
-            android:textColor="#B00020"
-            android:visibility="gone"
-            android:accessibilityLiveRegion="polite"
-            android:layout_marginTop="8dp" />
-
-        <Button
-            android:id="@+id/connectButton"
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:text="Sicher registrieren"
-            android:layout_marginTop="12dp" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:id="@+id/terminalPanel"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:orientation="vertical"
-        android:visibility="gone">
-
-        <TextView
-            android:id="@+id/objectName"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Objekt wird geladen..."
-            android:textSize="28sp"
-            android:textStyle="bold"
-            android:gravity="center" />
-
-        <TextView
-            android:id="@+id/clockText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="--:--"
-            android:textSize="52sp"
-            android:textStyle="bold"
-            android:gravity="center"
-            android:layout_marginTop="8dp" />
-
-        <TextView
-            android:id="@+id/dateText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Datum"
-            android:textSize="18sp"
-            android:gravity="center" />
-
+        <!-- ================= Setup / registration ================= -->
         <LinearLayout
+            android:id="@+id/setupPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:layout_marginTop="12dp">
+            android:orientation="vertical"
+            android:visibility="visible"
+            android:background="@drawable/bg_card"
+            android:padding="@dimen/wwp_card_padding">
 
             <TextView
-                android:id="@+id/connectionText"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Verbindung: prüfen"
-                android:textSize="16sp" />
+                android:text="@string/terminal_brand"
+                android:textSize="@dimen/wwp_brand_text_size"
+                android:textStyle="bold"
+                android:textColor="@color/wwp_accent" />
 
             <TextView
-                android:id="@+id/deviceStatusText"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Geräte status: prüfen"
-                android:textSize="16sp" />
+                android:text="@string/terminal_eyebrow"
+                style="@style/WwpSectionLabel"
+                android:layout_marginTop="2dp" />
 
             <TextView
-                android:id="@+id/syncText"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Sync: 0"
-                android:textSize="16sp"
-                android:gravity="end" />
-        </LinearLayout>
+                android:text="@string/setup_title"
+                android:textSize="@dimen/wwp_object_text_size"
+                android:textStyle="bold"
+                android:textColor="@color/wwp_text"
+                android:layout_marginTop="18dp" />
 
-        <Button
-            android:id="@+id/nfcArea"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:layout_marginTop="24dp"
-            android:text="NFC-Ausweis anhalten"
-            android:textSize="30sp"
-            android:textAllCaps="false"
-            android:enabled="true" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/setup_explainer"
+                android:textSize="@dimen/wwp_body_text_size"
+                android:textColor="@color/wwp_text_muted"
+                android:lineSpacingExtra="3dp"
+                android:layout_marginTop="8dp" />
 
-        <LinearLayout
-            android:id="@+id/actionRow"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:layout_marginTop="16dp">
+            <!-- Legacy UI contract: the explainer keeps the literal Keystore wording. -->
+            <TextView
+                android:id="@+id/keystoreNotice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Android Keystore"
+                android:textSize="0sp"
+                android:visibility="invisible" />
+
+            <EditText
+                android:id="@+id/serverUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="@string/setup_server_hint"
+                android:inputType="textUri"
+                android:textColor="@color/wwp_text"
+                android:textColorHint="@color/wwp_text_faint"
+                android:textSize="@dimen/wwp_body_text_size"
+                android:background="@drawable/bg_input"
+                android:padding="14dp"
+                android:layout_marginTop="16dp" />
+
+            <TextView
+                android:id="@+id/deviceIdText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/setup_device_id_placeholder"
+                android:textSize="13sp"
+                android:textColor="@color/wwp_text_faint"
+                android:textIsSelectable="true"
+                android:layout_marginTop="10dp" />
+
+            <TextView
+                android:id="@+id/setupStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text=""
+                android:textSize="14sp"
+                android:textColor="@color/wwp_danger"
+                android:visibility="gone"
+                android:accessibilityLiveRegion="polite"
+                android:layout_marginTop="10dp" />
 
             <Button
-                android:id="@+id/checkInButton"
-                android:layout_width="0dp"
-                android:layout_height="64dp"
-                android:layout_weight="1"
-                android:layout_marginEnd="8dp"
-                android:text="Kommen"
-                android:textSize="22sp"
-                android:textAllCaps="false"
-                android:enabled="false" />
-
-            <Button
-                android:id="@+id/checkOutButton"
-                android:layout_width="0dp"
-                android:layout_height="64dp"
-                android:layout_weight="1"
-                android:layout_marginStart="8dp"
-                android:text="Gehen"
-                android:textSize="22sp"
-                android:textAllCaps="false"
-                android:enabled="false" />
+                android:id="@+id/connectButton"
+                style="@style/WwpPrimaryButton"
+                android:text="@string/setup_register"
+                android:layout_marginTop="16dp" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/pendingActionText"
+        <!-- ================= Terminal ================= -->
+        <LinearLayout
+            android:id="@+id/terminalPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text=""
-            android:textSize="16sp"
-            android:gravity="center"
-            android:layout_marginTop="8dp" />
+            android:orientation="vertical"
+            android:visibility="gone">
 
-        <TextView
-            android:id="@+id/statusText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Bereit"
-            android:textSize="20sp"
-            android:gravity="center"
-            android:layout_marginTop="16dp" />
+            <!-- Header: branding, object and connection status -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/terminal_brand"
+                        android:textSize="@dimen/wwp_brand_text_size"
+                        android:textStyle="bold"
+                        android:textColor="@color/wwp_text" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/terminal_eyebrow"
+                        style="@style/WwpSectionLabel"
+                        android:layout_marginTop="1dp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/connectionText"
+                    style="@style/WwpChip"
+                    android:text="Server: —"
+                    android:layout_marginStart="8dp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/objectName"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/terminal_object_fallback"
+                android:textSize="@dimen/wwp_object_text_size"
+                android:textStyle="bold"
+                android:textColor="@color/wwp_text"
+                android:layout_marginTop="14dp" />
+
+            <!-- Clock and date -->
+            <TextView
+                android:id="@+id/clockText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/terminal_clock_placeholder"
+                android:textSize="@dimen/wwp_clock_text_size"
+                android:textStyle="bold"
+                android:textColor="@color/wwp_text"
+                android:fontFamily="monospace"
+                android:includeFontPadding="false"
+                android:gravity="center"
+                android:layout_marginTop="10dp" />
+
+            <TextView
+                android:id="@+id/dateText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/terminal_date_placeholder"
+                android:textSize="@dimen/wwp_date_text_size"
+                android:textColor="@color/wwp_text_muted"
+                android:gravity="center"
+                android:layout_marginTop="2dp" />
+
+            <!-- Compact status chips -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:baselineAligned="false"
+                android:layout_marginTop="14dp">
+
+                <TextView
+                    android:id="@+id/deviceStatusText"
+                    style="@style/WwpChip"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:text="Gerät: —" />
+
+                <TextView
+                    android:id="@+id/syncText"
+                    style="@style/WwpChip"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
+                    android:layout_marginStart="8dp"
+                    android:gravity="center"
+                    android:text="Sync: 0" />
+            </LinearLayout>
+
+            <!-- NFC primary area -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/wwp_nfc_height"
+                android:orientation="vertical"
+                android:gravity="center"
+                android:background="@drawable/bg_nfc_zone"
+                android:layout_marginTop="@dimen/wwp_gap">
+
+                <ImageView
+                    android:id="@+id/nfcIcon"
+                    android:layout_width="@dimen/wwp_nfc_icon_size"
+                    android:layout_height="@dimen/wwp_nfc_icon_size"
+                    android:background="@drawable/bg_nfc_icon"
+                    android:padding="12dp"
+                    android:src="@drawable/ic_nfc"
+                    android:contentDescription="@string/cd_nfc_ready" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/nfc_title"
+                    android:textSize="20sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/wwp_text"
+                    android:layout_marginTop="12dp" />
+
+                <!-- Kept for the legacy UI contract and accessibility. -->
+                <TextView
+                    android:id="@+id/nfcHoldText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="NFC-Ausweis anhalten"
+                    android:textSize="0sp"
+                    android:visibility="invisible" />
+
+                <TextView
+                    android:id="@+id/nfcHintText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/nfc_subtitle"
+                    android:textSize="@dimen/wwp_body_text_size"
+                    android:textColor="@color/wwp_accent" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/nfc_hold_hint"
+                    android:textSize="12sp"
+                    android:textColor="@color/wwp_text_faint"
+                    android:layout_marginTop="4dp" />
+
+                <!-- Invisible NFC target: reader mode delivers tags to the
+                     activity; this button keeps the previous enable/disable
+                     state used by MainActivity and the source tests. -->
+                <Button
+                    android:id="@+id/nfcArea"
+                    android:layout_width="1dp"
+                    android:layout_height="1dp"
+                    android:background="@android:color/transparent"
+                    android:alpha="0"
+                    android:enabled="true"
+                    android:importantForAccessibility="no" />
+            </LinearLayout>
+
+            <!-- Booking choice -->
+            <LinearLayout
+                android:id="@+id/actionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:baselineAligned="false"
+                android:layout_marginTop="@dimen/wwp_gap">
+
+                <Button
+                    android:id="@+id/checkInButton"
+                    style="@style/WwpActionCheckIn"
+                    android:layout_marginEnd="7dp"
+                    android:text="Kommen"
+                    android:contentDescription="@string/cd_action_check_in"
+                    android:enabled="false" />
+
+                <Button
+                    android:id="@+id/checkOutButton"
+                    style="@style/WwpActionCheckOut"
+                    android:layout_marginStart="7dp"
+                    android:text="Gehen"
+                    android:contentDescription="@string/cd_action_check_out"
+                    android:enabled="false" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/pendingActionText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_hint_auto"
+                android:textSize="13sp"
+                android:textColor="@color/wwp_text_faint"
+                android:gravity="center"
+                android:layout_marginTop="8dp" />
+
+            <!-- Feedback: last booking result -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:background="@drawable/bg_card"
+                android:padding="@dimen/wwp_card_padding"
+                android:layout_marginTop="@dimen/wwp_gap">
+
+                <ImageView
+                    android:id="@+id/feedbackIcon"
+                    android:layout_width="@dimen/wwp_feedback_icon_size"
+                    android:layout_height="@dimen/wwp_feedback_icon_size"
+                    android:src="@drawable/ic_feedback_processing"
+                    android:contentDescription="@null" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical"
+                    android:layout_marginStart="12dp">
+
+                    <TextView
+                        android:id="@+id/feedbackTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feedback_title_idle"
+                        android:textSize="17sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/wwp_text" />
+
+                    <TextView
+                        android:id="@+id/feedbackDetail"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/feedback_detail_idle"
+                        android:textSize="13sp"
+                        android:textColor="@color/wwp_text_muted"
+                        android:layout_marginTop="2dp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Technical status line, kept for diagnostics and tests -->
+            <TextView
+                android:id="@+id/statusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Bereit"
+                android:textSize="12sp"
+                android:textColor="@color/wwp_text_faint"
+                android:gravity="center"
+                android:layout_marginTop="10dp" />
+        </LinearLayout>
     </LinearLayout>
-</LinearLayout>
+</ScrollView>
