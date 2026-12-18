@@ -114,9 +114,29 @@ function filterStateForUser(fullState, user) {
   return state;
 }
 
-async function replaceTable(client, table, rows, mapper) {
-  await client.query(`DELETE FROM ${table}`);
+async function replaceTable(client, table, rows, mapper, protectedIds = []) {
+  if (protectedIds.length) {
+    await client.query(`DELETE FROM ${table} WHERE id <> ALL($1)`, [protectedIds]);
+  } else {
+    await client.query(`DELETE FROM ${table}`);
+  }
   for (const row of rows) await client.query(mapper.sql, mapper.params(row));
+}
+
+// Rows referenced by time tracking (terminals, badges, events, accounts) use
+// ON DELETE RESTRICT. Upsert incoming rows and delete only ids that are gone
+// from the incoming state and no longer referenced.
+async function syncReferencedTable(client, table, rows, mapper) {
+  for (const row of rows) await client.query(mapper.sql, mapper.params(row));
+  const ids = rows.map((row) => row.id);
+  const candidates = await client.query(`SELECT id FROM ${table}`);
+  for (const { id } of candidates.rows) {
+    if (!ids.includes(id)) {
+      await client.query(`DELETE FROM ${table} WHERE id=$1`, [id]).catch((error) => {
+        if (error.code !== '23503') throw error;
+      });
+    }
+  }
 }
 
 async function applyStatePatch(pool, user, incoming, baseVersion) {
@@ -227,9 +247,19 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
       }
     } else {
       // Full business scope. Company settings only for management/admin; users never through this endpoint.
-      await replaceTable(client, 'employees', incomingState.employees || [], { sql: 'INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)', params: e => [e.id, e.number || '', e] });
-      await replaceTable(client, 'customers', incomingState.customers || [], { sql: 'INSERT INTO customers (id, data) VALUES ($1,$2)', params: c => [c.id, c] });
-      await replaceTable(client, 'sites', incomingState.sites || [], { sql: 'INSERT INTO sites (id, customer_id, data) VALUES ($1,$2,$3)', params: s => [s.id, s.customerId || null, s] });
+      {
+        // Terminals, tags, events and time accounts reference employees/sites
+        // with ON DELETE RESTRICT: upsert in place, never delete referenced rows.
+        await syncReferencedTable(
+          client, 'employees', incomingState.employees || [],
+          { sql: 'INSERT INTO employees (id, number, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET number=EXCLUDED.number, data=EXCLUDED.data', params: employee => [employee.id, employee.number || '', employee] }
+        );
+        await replaceTable(client, 'customers', incomingState.customers || [], { sql: 'INSERT INTO customers (id, data) VALUES ($1,$2)', params: c => [c.id, c] });
+        await syncReferencedTable(
+          client, 'sites', incomingState.sites || [],
+          { sql: 'INSERT INTO sites (id, customer_id, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET customer_id=EXCLUDED.customer_id, data=EXCLUDED.data', params: site => [site.id, site.customerId || null, site] }
+        );
+      }
       await replaceTable(client, 'shifts', incomingState.shifts || [], { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7)', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] });
       await replaceTable(client, 'absences', incomingState.absences || [], { sql: 'INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', params: a => [a.id, a.employeeId, a.date, a] });
       {
