@@ -405,8 +405,14 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     findViewById<TextView>(R.id.statusText).text =
                         "Nicht bestätigt: ${error.message}"
-                    pendingRequestedAction = null
-                    updateActionSelection()
+                    if (error.errorCode == "checkout_too_early") {
+                        // Server refused an early "Gehen": keep the selection so the
+                        // employee can scan again once the shift end is near.
+                        updateActionSelection()
+                    } else {
+                        pendingRequestedAction = null
+                        updateActionSelection()
+                    }
                 }
             } catch (error: Exception) {
                 if (tagType == "standard") {

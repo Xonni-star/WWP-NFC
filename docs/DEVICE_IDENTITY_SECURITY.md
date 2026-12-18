@@ -84,6 +84,8 @@ Manuelle Neuanlage von HMAC-Geräten ist deaktiviert (`POST /api/time-tracking/d
 
 Das Terminal bietet zwei Schaltflächen **Kommen** und **Gehen**. Die Auswahl ist ein Wunsch, kein Befehl: Der Server prüft beim Scan Dienstplan, aktuellen Mitarbeiterzustand und erlaubten Übergang. Ohne Auswahl ermittelt das Terminal die nächste Buchung automatisch wie bisher. Ist der gewünschte Schritt nicht möglich (z. B. „Kommen“ trotz bereits laufender Schicht oder in der Pause), antwortet der Server mit `requested_action_not_allowed` und das Terminal zeigt den Grund; es wird keine Buchung erzeugt. Nach einer bestätigten Buchung wird die Auswahl zurückgesetzt.
 
+**Frühestes Gehen:** Ein „Gehen“ wird nur bis **30 Minuten vor dem regulären Schichtende** akzeptiert. Früher antwortet der Server mit `checkout_too_early` samt verbleibender Minuten und legt keine Buchung an; die Auswahl bleibt erhalten, damit direkt bei Schichtende erneut gescannt werden kann. Die Grenze wird mit `MAX_EARLY_CHECKOUT_MINUTES = 30` in `server/time-tracking/time-tracking-router.js` festgelegt und gilt auch für Nachtschichten über Mitternacht.
+
 Ereignisse werden wie bisher in `time_tracking_events` mit `source='terminal'`, Gerät, Tag, Schicht, Zustand und Serverzeit dokumentiert; abgelehnte Anfragen erzeugen einen Sync-Receipt mit Fehlercode.
 
 ## NFC-Lesen auf Android 14+
