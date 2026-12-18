@@ -15,6 +15,39 @@ const {
   decryptSecret
 } = require('../server/time-tracking/time-tracking-router');
 
+test('device status is locked in the same transaction that checks a terminal booking', () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'),
+    'utf8'
+  );
+  assert.match(source, /SELECT \* FROM time_tracking_devices WHERE id=\$1 FOR UPDATE/i);
+  const actions = source.slice(
+    source.indexOf("router.post('/devices/:id/action'"),
+    source.indexOf("router.get('/tags'")
+  );
+  assert.match(actions, /SELECT \* FROM time_tracking_devices WHERE id=\$1 FOR UPDATE/i);
+  const terminal = source.slice(
+    source.indexOf('async function processTerminalEvent'),
+    source.indexOf("router.post('/terminal/events/book'")
+  );
+  assert.doesNotMatch(terminal, /pool\.query\(/);
+});
+
+test('terminal challenge replay consumption does not acquire a second pool connection inside an event transaction', () => {
+  const source = fs.readFileSync(
+    path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'),
+    'utf8'
+  );
+  assert.match(source, /prepareSecureTagChallengeForOperation/);
+  assert.match(source, /SAVEPOINT terminal_booking/);
+  assert.match(source, /ROLLBACK TO SAVEPOINT terminal_booking/);
+  const web = source.slice(
+    source.indexOf('async function processEvent'),
+    source.indexOf("router.post('/events/check-in'")
+  );
+  assert.doesNotMatch(web, /pool\.query\(/);
+});
+
 test('time-tracking state machine accepts only valid transitions', () => {
   assert.equal(isValidTransition(null, 'check_in'), true);
   assert.equal(isValidTransition(null, 'check_out'), false);
@@ -157,7 +190,11 @@ test('Android terminal UI contains no personal login fields', () => {
   assert.doesNotMatch(main, /\b(login|password|totp|email)\b/i);
   assert.doesNotMatch(layout, /TOTP|Passwort|E-Mail/i);
   assert.match(layout, /NFC-Ausweis anhalten/);
-  assert.match(layout, /deviceToken/);
+  assert.match(layout, /deviceIdText/);
+  assert.doesNotMatch(layout, /deviceToken|android:id="@\+id\/deviceId"/);
+  assert.match(layout, /Android Keystore/);
+  assert.match(main, /registerDevice\(\)/);
+  assert.match(main, /Freischaltung durch die Verwaltung erforderlich/);
 });
 
 test('central device management exposes real status and actions', () => {
@@ -168,11 +205,15 @@ test('central device management exposes real status and actions', () => {
   assert.match(router, /connection_status/);
   assert.match(router, /last_sync_at/);
   assert.match(router, /\/devices\/:id\/action/);
+  assert.match(router, /\/devices\/enrollment\/challenge/);
+  assert.match(router, /\/terminal\/auth\/challenge/);
+  assert.match(router, /\/terminal\/device\/info/);
+  assert.match(router, /invalid_device_status_transition/);
   assert.match(router, /time_tracking_device_events/);
-  assert.match(ui, /Freischalten/);
+  assert.match(ui, /Freigeben & Objekt/);
   assert.match(ui, /Sperren/);
-  assert.match(ui, /Deaktivieren/);
-  assert.match(ui, /Neu zuordnen/);
+  assert.match(ui, /Widerrufen/);
+  assert.match(ui, /Objekt ändern/);
   assert.match(ui, /Details/);
   assert.match(ui, /Verlauf/);
 });

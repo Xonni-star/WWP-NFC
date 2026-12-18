@@ -97,10 +97,11 @@ test('device token verification rejects missing and malformed tokens', async () 
   const settingsSecret = 'test-settings-secret';
   const encrypted = encryptSecret('device-secret', settingsSecret);
   let queries = 0;
+  let legacyAllowed = true;
   const client = {
     query: async () => {
       queries += 1;
-      return { rows: [{ id: 'd1', registration_secret_enc: encrypted }] };
+      return { rows: [{ id: 'd1', registration_secret_enc: encrypted, legacy_auth_allowed: legacyAllowed }] };
     }
   };
 
@@ -112,6 +113,10 @@ test('device token verification rejects missing and malformed tokens', async () 
 
   assert.equal(await verifyDeviceToken(client, 'd1', 'device-secret', settingsSecret), true);
   assert.equal(queries, 2);
+
+  legacyAllowed = false;
+  assert.equal(await verifyDeviceToken(client, 'd1', 'device-secret', settingsSecret), false);
+  assert.equal(queries, 3, 'devices without the explicit legacy-compatibility flag must reject HMAC');
 });
 
 test('lockEmployee takes a row lock before reading the latest event', async () => {

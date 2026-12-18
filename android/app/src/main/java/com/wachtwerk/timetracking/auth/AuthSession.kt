@@ -35,7 +35,33 @@ class AuthSession(context: Context) {
 
     fun deviceId(): String = prefs.getString("device_id", "") ?: ""
 
+    fun ensureDeviceId(): String {
+        val existing = deviceId()
+        if (existing.isNotBlank()) return existing
+        val generated = java.util.UUID.randomUUID().toString()
+        prefs.edit().putString("device_id", generated).apply()
+        return generated
+    }
+
     fun deviceToken(): String = prefs.getString("device_token", "") ?: ""
+
+    fun setAttestationRequested(requested: Boolean) {
+        prefs.edit().putBoolean("attestation_requested", requested).apply()
+    }
+
+    fun attestationRequested(): Boolean = prefs.getBoolean("attestation_requested", false)
+
+    fun enrollmentComplete(): Boolean = prefs.getBoolean("enrollment_complete", false)
+
+    fun setEnrollmentComplete(complete: Boolean) {
+        prefs.edit().putBoolean("enrollment_complete", complete).apply()
+    }
+
+    fun securityStatus(): String = prefs.getString("security_status", "unknown") ?: "unknown"
+
+    fun setSecurityStatus(status: String) {
+        prefs.edit().putString("security_status", status).apply()
+    }
 
     fun setTagType(tagId: String, tagType: String) {
         val existing = prefs.getStringSet("tag_types", emptySet())?.toMutableSet() ?: mutableSetOf()

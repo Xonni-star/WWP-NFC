@@ -4,6 +4,16 @@ const crypto = require('crypto');
 const express = require('express');
 const PDFDocument = require('pdfkit');
 const { readState, scopeFor } = require('../state');
+const rateLimit = require('express-rate-limit');
+const {
+  parseDevicePublicKey,
+  verifyDeviceSignature,
+  normalizeDeviceMetadata,
+  enrollmentProofMessage,
+  secureTagProofMessage,
+  authChallengeMessage,
+  canTransitionDeviceStatus
+} = require('./device-security');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
 const STATE_BY_EVENT = {
@@ -160,7 +170,13 @@ function zonedTimeParts(value, timeZone = TIMEZONE) {
 
 function publicDevice(row) {
   if (!row) return row;
-  const { registration_secret_enc, ...device } = row;
+  const { registration_secret_enc, public_key_pem, attestation_json, ...device } = row;
+  if (device.connection_status !== undefined) {
+    const lastSeen = device.last_seen_at ? new Date(device.last_seen_at).getTime() : NaN;
+    device.connection_status = Number.isFinite(lastSeen) && Date.now() - lastSeen <= 5 * 60 * 1000
+      ? 'online'
+      : 'offline';
+  }
   return device;
 }
 
@@ -330,10 +346,10 @@ async function lockEmployee(client, employeeId) {
 async function verifyDeviceToken(client, deviceId, deviceToken, settingsSecret) {
   if (!deviceToken) return false;
   const { rows } = await client.query(
-    'SELECT id, registration_secret_enc FROM time_tracking_devices WHERE id=$1',
+    'SELECT id, registration_secret_enc, legacy_auth_allowed FROM time_tracking_devices WHERE id=$1',
     [deviceId]
   );
-  if (!rows.length) return false;
+  if (!rows.length || rows[0].legacy_auth_allowed !== true) return false;
   const secret = decryptSecret(rows[0].registration_secret_enc, settingsSecret);
   if (!secret) return false;
   const expected = Buffer.from(secret);
@@ -352,6 +368,283 @@ function createTimeTrackingRouter(options) {
   const router = express.Router();
   const authedRead = [requireSession(true)];
   const authedMutation = [requireSession(true), requireCsrf, requireSameOrigin];
+  const deviceEnrollmentLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 12,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Zu viele Registrierungsanfragen. Bitte später erneut versuchen.' }
+  });
+  const deviceChallengeLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    limit: 120,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Zu viele Geräte-Challenges. Bitte später erneut versuchen.' }
+  });
+
+  let lastDeviceChallengeCleanup = 0;
+  async function cleanupExpiredDeviceChallenges() {
+    const now = Date.now();
+    if (now - lastDeviceChallengeCleanup < 10 * 60 * 1000) return;
+    lastDeviceChallengeCleanup = now;
+    try {
+      await pool.query(
+        `DELETE FROM time_tracking_device_auth_challenges
+          WHERE expires_at < now()-interval '1 hour'`
+      );
+      await pool.query(
+        `DELETE FROM time_tracking_tag_challenges
+          WHERE expires_at < now()-interval '1 hour'`
+      );
+    } catch (error) {
+      lastDeviceChallengeCleanup = 0;
+      throw error;
+    }
+  }
+
+  const requireSecureTransport = (req, res, next) => {
+    if (process.env.NODE_ENV === 'production' && !req.secure) {
+      return res.status(426).json({ error: 'Gerätekommunikation benötigt TLS/HTTPS', code: 'https_required' });
+    }
+    next();
+  };
+
+  router.post('/devices/enrollment/attestation-challenge', requireSecureTransport, deviceEnrollmentLimiter, (req, res) => {
+    const deviceId = safeText(req.body?.deviceId, 100).toLowerCase();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId)) {
+      return res.status(400).json({ error: 'Ungültige Geräte-ID', code: 'invalid_device_id' });
+    }
+    res.json({ challenge: crypto.randomBytes(32).toString('base64url'), expiresInSeconds: 300 });
+  });
+
+  router.post('/devices/enrollment/challenge', requireSecureTransport, deviceEnrollmentLimiter, async (req, res, next) => {
+    try {
+      await cleanupExpiredDeviceChallenges();
+      const deviceId = safeText(req.body?.deviceId, 100).toLowerCase();
+      const publicKeyInput = safeText(req.body?.publicKey, 8192);
+      const metadata = normalizeDeviceMetadata(req.body?.metadata);
+      const attestationChain = Array.isArray(req.body?.attestationChain)
+        ? req.body.attestationChain.slice(0, 8).map((certificate) => safeText(certificate, 16000))
+        : [];
+      if (attestationChain.some((certificate) => !/^[A-Za-z0-9_-]+$/.test(certificate))) {
+        return res.status(400).json({ error: 'Attestierungsdaten ungültig', code: 'invalid_attestation_data' });
+      }
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId)) {
+        return res.status(400).json({ error: 'Ungültige Geräte-ID', code: 'invalid_device_id' });
+      }
+      const publicKey = parseDevicePublicKey(publicKeyInput);
+      if (!publicKey) return res.status(400).json({ error: 'Ungültiger oder nicht unterstützter öffentlicher Schlüssel', code: 'invalid_public_key' });
+      const existing = await pool.query('SELECT id FROM time_tracking_devices WHERE id=$1', [deviceId]);
+      if (existing.rows.length) return res.status(409).json({ error: 'Geräte-ID ist bereits registriert', code: 'device_already_registered' });
+      const challengeId = crypto.randomUUID();
+      const nonce = crypto.randomBytes(32).toString('base64url');
+      const normalizedDer = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+      const pem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+      await pool.query(
+        `INSERT INTO time_tracking_device_auth_challenges
+           (id,device_id,purpose,nonce,public_key_pem,metadata,expires_at,created_at)
+         VALUES ($1,$2,'enrollment',$3,$4,$5::jsonb,now()+interval '5 minutes',now())`,
+        [challengeId, deviceId, nonce, pem, JSON.stringify({ ...metadata, publicKey: normalizedDer, attestationChain })]
+      );
+      res.status(201).json({ challengeId, nonce, expiresInSeconds: 300 });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/devices/enrollment', requireSecureTransport, deviceEnrollmentLimiter, async (req, res, next) => {
+    const client = await pool.connect();
+    try {
+      const deviceId = safeText(req.body?.deviceId, 100).toLowerCase();
+      const challengeId = safeText(req.body?.challengeId, 100);
+      const signature = safeText(req.body?.signature, 2048);
+      if (!deviceId || !challengeId || !signature) {
+        return res.status(400).json({ error: 'Geräte-ID, Challenge und Signatur sind erforderlich', code: 'enrollment_fields_required' });
+      }
+      await client.query('BEGIN');
+      const challenge = await client.query(
+        `SELECT * FROM time_tracking_device_auth_challenges
+          WHERE id=$1 AND device_id=$2 AND purpose='enrollment'
+            AND consumed_at IS NULL AND expires_at>now()
+          FOR UPDATE`,
+        [challengeId, deviceId]
+      );
+      if (!challenge.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Registrierungs-Challenge abgelaufen oder bereits verwendet', code: 'enrollment_challenge_invalid' });
+      }
+      const row = challenge.rows[0];
+      const metadata = row.metadata || {};
+      const publicKey = parseDevicePublicKey(row.public_key_pem);
+      const canonicalPublicKey = publicKey?.export({ type: 'spki', format: 'der' }).toString('base64url') || '';
+      const message = enrollmentProofMessage({
+        deviceId,
+        challengeId,
+        nonce: row.nonce,
+        publicKey: canonicalPublicKey,
+        metadata
+      });
+      if (!publicKey || !verifyDeviceSignature(row.public_key_pem, message, signature)) {
+        await client.query('ROLLBACK');
+        return res.status(401).json({ error: 'Registrierungssignatur ungültig', code: 'enrollment_signature_invalid' });
+      }
+      const existing = await client.query('SELECT id FROM time_tracking_devices WHERE id=$1', [deviceId]);
+      if (existing.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Geräte-ID ist bereits registriert', code: 'device_already_registered' });
+      }
+      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+      const deviceName = [metadata.manufacturer, metadata.model].filter(Boolean).join(' ').slice(0, 200) || 'Android-Terminal';
+      const appVersion = metadata.appVersion || null;
+      const attestationChain = Array.isArray(metadata.attestationChain) ? metadata.attestationChain : [];
+      const attestationStatus = attestationChain.length ? 'unverified' : 'unsupported';
+      const attestation = JSON.stringify(attestationChain.length
+        ? { status: 'unverified', certificates: attestationChain }
+        : { status: 'unsupported', certificates: [] });
+      await client.query(
+        `INSERT INTO time_tracking_devices
+           (id,name,site_id,status,registration_secret_enc,app_version,activation_status,security_status,
+            public_key_pem,android_id,manufacturer,model,android_version,security_patch,key_security_level,
+            attestation_status,attestation_json,registered_at,created_at,updated_at)
+         VALUES ($1,$2,NULL,'suspended',NULL,$3,'pending','pending',$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,now(),now(),now())`,
+        [deviceId, deviceName, appVersion, publicKeyPem, metadata.androidId, metadata.manufacturer,
+         metadata.model, metadata.androidVersion, metadata.securityPatch, metadata.keySecurityLevel,
+         attestationStatus, attestation]
+      );
+      await client.query(
+        `UPDATE time_tracking_device_auth_challenges SET consumed_at=now() WHERE id=$1`,
+        [challengeId]
+      );
+      await client.query(
+        `INSERT INTO time_tracking_device_events
+           (id,device_id,actor_id,action,detail,created_at)
+         VALUES ($1,$2,NULL,'registered',$3::jsonb,now())`,
+        [crypto.randomUUID(), deviceId, JSON.stringify({ securityStatus: 'pending', attestationStatus, metadata })]
+      );
+      await client.query('COMMIT');
+      res.status(201).json({ device: { id: deviceId, name: deviceName, siteId: null, status: 'pending', securityStatus: 'pending', attestationStatus } });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client.release();
+    }
+  });
+
+  router.post('/terminal/auth/challenge', requireSecureTransport, deviceChallengeLimiter, async (req, res, next) => {
+    try {
+      await cleanupExpiredDeviceChallenges();
+      const deviceId = safeText(req.get('x-device-id'), 100).toLowerCase();
+      const method = safeText(req.body?.method, 10).toUpperCase();
+      const requestPath = safeText(req.body?.path, 300);
+      const bodyHash = safeText(req.body?.bodyHash, 64).toLowerCase();
+      const allowedTargets = new Set([
+        'GET /api/time-tracking/terminal/status',
+        'POST /api/time-tracking/terminal/resolve',
+        'POST /api/time-tracking/terminal/device/info',
+        'POST /api/time-tracking/terminal/nfc/challenge',
+        'POST /api/time-tracking/terminal/nfc/discover',
+        'POST /api/time-tracking/terminal/events/book',
+        'POST /api/time-tracking/terminal/sync/batch'
+      ]);
+      if (!deviceId || !allowedTargets.has(`${method} ${requestPath}`) || !/^[a-f0-9]{64}$/.test(bodyHash)) {
+        return res.status(400).json({ error: 'Ungültiges Authentifizierungsziel', code: 'invalid_auth_target' });
+      }
+      const result = await pool.query(
+        `SELECT public_key_pem,security_status,status,activation_status
+           FROM time_tracking_devices WHERE id=$1`,
+        [deviceId]
+      );
+      if (!result.rows.length || !result.rows[0].public_key_pem) {
+        return res.status(401).json({ error: 'Gerät nicht kryptografisch registriert', code: 'device_key_not_registered' });
+      }
+      const device = result.rows[0];
+      if (device.security_status === 'revoked' || device.activation_status === 'revoked' || device.status === 'disabled') {
+        return res.status(403).json({ error: 'Dieses Gerät wurde widerrufen', code: 'device_revoked' });
+      }
+      if (device.security_status !== 'active' && `${method} ${requestPath}` !== 'GET /api/time-tracking/terminal/status') {
+        return res.status(403).json({ error: 'Gerät ist noch nicht freigeschaltet', code: `device_${device.security_status || 'pending'}` });
+      }
+      const id = crypto.randomUUID();
+      const nonce = crypto.randomBytes(32).toString('base64url');
+      await pool.query(
+        `INSERT INTO time_tracking_device_auth_challenges
+           (id,device_id,purpose,nonce,request_method,request_path,request_body_hash,expires_at,created_at)
+         VALUES ($1,$2,'request',$3,$4,$5,$6,now()+interval '45 seconds',now())`,
+        [id, deviceId, nonce, method, requestPath, bodyHash]
+      );
+      res.json({ challengeId: id, nonce, expiresInSeconds: 45 });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  const terminalDeviceAuth = async (req, res, next) => {
+    if (process.env.NODE_ENV === 'production' && !req.secure) {
+      return res.status(426).json({ error: 'Gerätekommunikation benötigt TLS/HTTPS', code: 'https_required' });
+    }
+    const deviceId = safeText(req.get('x-device-id'), 100).toLowerCase();
+    const challengeId = safeText(req.get('x-device-challenge'), 100);
+    const signature = safeText(req.get('x-device-signature'), 2048);
+    let client;
+    try {
+      const deviceResult = await pool.query(
+        'SELECT id,public_key_pem,security_status,status,activation_status FROM time_tracking_devices WHERE id=$1',
+        [deviceId]
+      );
+      if (!deviceResult.rows.length || !deviceResult.rows[0].public_key_pem) return next();
+      const device = deviceResult.rows[0];
+      if (device.security_status === 'revoked' || device.activation_status === 'revoked' || device.status === 'disabled') {
+        return res.status(403).json({ error: 'Dieses Gerät wurde widerrufen', code: 'device_revoked' });
+      }
+      const isStatusRead = req.method === 'GET' && req.originalUrl.split('?')[0] === '/api/time-tracking/terminal/status';
+      if (device.security_status !== 'active' && !isStatusRead) {
+        return res.status(403).json({ error: 'Gerät ist noch nicht freigeschaltet', code: `device_${device.security_status || 'pending'}` });
+      }
+      if (!challengeId || !signature) return res.status(401).json({ error: 'Geräte-Challenge und Signatur fehlen', code: 'device_signature_required' });
+      const bodyHash = crypto.createHash('sha256').update(req.rawBody || Buffer.alloc(0)).digest('hex');
+      const requestPath = req.originalUrl.split('?')[0];
+      client = await pool.connect();
+      await client.query('BEGIN');
+      const challengeResult = await client.query(
+        `SELECT * FROM time_tracking_device_auth_challenges
+          WHERE id=$1 AND device_id=$2 AND purpose='request'
+            AND consumed_at IS NULL AND expires_at>now()
+          FOR UPDATE`,
+        [challengeId, deviceId]
+      );
+      if (!challengeResult.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Geräte-Challenge abgelaufen oder bereits verwendet', code: 'device_challenge_invalid' });
+      }
+      const challenge = challengeResult.rows[0];
+      if (challenge.request_method !== req.method || challenge.request_path !== requestPath || challenge.request_body_hash !== bodyHash) {
+        await client.query('ROLLBACK');
+        return res.status(401).json({ error: 'Anfrage stimmt nicht mit Geräte-Challenge überein', code: 'device_request_mismatch' });
+      }
+      const message = authChallengeMessage({
+        challengeId: `${challenge.id}:${challenge.nonce}`,
+        method: req.method,
+        path: requestPath,
+        bodyHash
+      });
+      if (!verifyDeviceSignature(device.public_key_pem, message, signature)) {
+        await client.query('ROLLBACK');
+        return res.status(401).json({ error: 'Gerätesignatur ungültig', code: 'device_signature_invalid' });
+      }
+      await client.query('UPDATE time_tracking_device_auth_challenges SET consumed_at=now() WHERE id=$1', [challengeId]);
+      await client.query('UPDATE time_tracking_devices SET last_authenticated_at=now(),last_seen_at=now(),updated_at=now() WHERE id=$1', [deviceId]);
+      await client.query('COMMIT');
+      req.deviceAuth = { deviceId, securityStatus: device.security_status };
+      next();
+    } catch (error) {
+      if (client) await client.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client?.release();
+    }
+  };
 
   router.get('/bootstrap', requireSession(true), async (req, res, next) => {
     try {
@@ -404,6 +697,27 @@ function createTimeTrackingRouter(options) {
     }
   });
 
+  router.get('/tag-discoveries', authedRead, async (req, res, next) => {
+    try {
+      if (!['management', 'admin'].includes(req.session.role)) {
+        return res.status(403).json({ error: 'Keine Berechtigung für das NFC-Scan-Log' });
+      }
+      const { rows } = await pool.query(
+        `SELECT s.tag_id,s.first_seen_at,s.last_seen_at,s.scan_count,s.last_device_id,s.last_site_id,
+                d.name AS device_name,t.id IS NOT NULL AS registered,t.employee_id,
+                t.status AS tag_status,t.tag_type,t.label AS tag_label
+           FROM time_tracking_tag_discoveries s
+           LEFT JOIN time_tracking_devices d ON d.id=s.last_device_id
+           LEFT JOIN time_tracking_tags t ON upper(t.id)=s.tag_id
+          ORDER BY s.last_seen_at DESC
+          LIMIT 200`
+      );
+      res.json({ discoveries: rows });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get('/devices', authedRead, async (req, res, next) => {
     try {
       if (req.session.role === 'employee') return res.status(403).json({ error: 'Keine Geräteverwaltung für Mitarbeiter' });
@@ -411,12 +725,14 @@ function createTimeTrackingRouter(options) {
       const scope = scopedSiteAndEmployeeIds(full, req.session);
       const { rows } = scope.full
         ? await pool.query(`SELECT d.*,
+             CASE WHEN d.public_key_pem IS NOT NULL THEN 'public_key' WHEN d.legacy_auth_allowed THEN 'legacy_hmac' ELSE 'unusable' END AS authentication_mode,
              CASE WHEN d.last_seen_at >= now()-interval '5 minutes' THEN 'online' ELSE 'offline' END AS connection_status,
              (SELECT max(e.server_time) FROM time_tracking_events e WHERE e.device_id=d.id) AS last_activity_at,
              (SELECT max(r.received_at) FROM time_tracking_sync_receipts r WHERE r.device_id=d.id) AS last_sync_at
              FROM time_tracking_devices d
              ORDER BY d.name`)
         : await pool.query(`SELECT d.*,
+             CASE WHEN d.public_key_pem IS NOT NULL THEN 'public_key' WHEN d.legacy_auth_allowed THEN 'legacy_hmac' ELSE 'unusable' END AS authentication_mode,
              CASE WHEN d.last_seen_at >= now()-interval '5 minutes' THEN 'online' ELSE 'offline' END AS connection_status,
              (SELECT max(e.server_time) FROM time_tracking_events e WHERE e.device_id=d.id) AS last_activity_at,
              (SELECT max(r.received_at) FROM time_tracking_sync_receipts r WHERE r.device_id=d.id) AS last_sync_at
@@ -429,50 +745,23 @@ function createTimeTrackingRouter(options) {
     }
   });
 
-  router.post('/devices', authedMutation, async (req, res, next) => {
-    try {
-      if (!['management', 'admin'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Geräteverwaltungsberechtigung' });
-      const id = safeText(req.body?.id || crypto.randomUUID(), 100);
-      const name = safeText(req.body?.name, 200);
-      const siteId = safeText(req.body?.siteId, 100);
-      const status = ['active', 'suspended', 'disabled'].includes(req.body?.status) ? req.body.status : 'active';
-      if (!name || !siteId) return res.status(400).json({ error: 'Name und Objekt sind erforderlich' });
-      const site = await pool.query('SELECT id FROM sites WHERE id=$1', [siteId]);
-      if (!site.rows.length) return res.status(404).json({ error: 'Objekt nicht gefunden' });
-      const secret = crypto.randomBytes(32).toString('base64url');
-      const encrypted = encryptSecret(secret, settingsSecret);
-      await pool.query(
-        `INSERT INTO time_tracking_devices
-           (id,name,site_id,status,registration_secret_enc,app_version,activation_status,activated_at,activated_by,created_at,updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'active',now(),$7,now(),now())
-         ON CONFLICT (id) DO UPDATE
-           SET name=EXCLUDED.name,site_id=EXCLUDED.site_id,status=EXCLUDED.status,
-               registration_secret_enc=EXCLUDED.registration_secret_enc,
-               app_version=EXCLUDED.app_version,activation_status='active',
-               activated_at=now(),activated_by=EXCLUDED.activated_by,updated_at=now()`,
-        [id, name, siteId, status, encrypted, safeText(req.body?.appVersion, 100), req.session.user_id]
-      );
-      await pool.query(
-        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
-        [req.session.user_id, 'time_tracking_device_registered', { deviceId: id, siteId, status }]
-      );
-      await pool.query(
-        `INSERT INTO time_tracking_device_events
-           (id,device_id,actor_id,action,detail,created_at)
-         VALUES ($1,$2,$3,'activate',$4::jsonb,now())`,
-        [crypto.randomUUID(), id, req.session.user_id,
-         JSON.stringify({ siteId, status, activationStatus: 'active', initialActivation: true })]
-      );
-      res.status(201).json({ device: { id, name, siteId, status }, registrationToken: secret });
-    } catch (error) {
-      next(error);
+  router.post('/devices', authedMutation, (req, res) => {
+    if (!['management', 'admin'].includes(req.session.role)) {
+      return res.status(403).json({ error: 'Keine Geräteverwaltungsberechtigung' });
     }
+    return res.status(410).json({
+      error: 'Manuelle Geräteschlüssel wurden deaktiviert. Neue Android-Terminals müssen sich mit Android Keystore registrieren.',
+      code: 'device_self_enrollment_required'
+    });
   });
 
   router.patch('/devices/:id', authedMutation, async (req, res, next) => {
     try {
       if (!['management', 'admin'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Geräteverwaltungsberechtigung' });
       const id = safeText(req.params.id, 100);
+      if (req.body?.status !== undefined || req.body?.siteId !== undefined) {
+        return res.status(400).json({ error: 'Status und Objektzuordnung müssen über den Geräte-Workflow geändert werden', code: 'device_workflow_required' });
+      }
       const name = req.body?.name === undefined ? null : safeText(req.body.name, 200);
       const siteId = req.body?.siteId === undefined ? null : safeText(req.body.siteId, 100);
       const status = req.body?.status === undefined ? null : req.body.status;
@@ -518,6 +807,7 @@ function createTimeTrackingRouter(options) {
       const scope = scopedSiteAndEmployeeIds(full, req.session);
       const deviceRes = await pool.query(
         `SELECT d.*,
+           CASE WHEN d.public_key_pem IS NOT NULL THEN 'public_key' WHEN d.legacy_auth_allowed THEN 'legacy_hmac' ELSE 'unusable' END AS authentication_mode,
            CASE WHEN d.last_seen_at >= now()-interval '5 minutes' THEN 'online' ELSE 'offline' END AS connection_status,
            (SELECT max(e.server_time) FROM time_tracking_events e WHERE e.device_id=d.id) AS last_activity_at,
            (SELECT max(r.received_at) FROM time_tracking_sync_receipts r WHERE r.device_id=d.id) AS last_sync_at
@@ -593,67 +883,125 @@ function createTimeTrackingRouter(options) {
   });
 
   router.post('/devices/:id/action', authedMutation, async (req, res, next) => {
+    const client = await pool.connect();
     try {
-      if (!['management', 'admin'].includes(req.session.role)) {
+      if (!['management', 'admin', 'site_lead'].includes(req.session.role)) {
         return res.status(403).json({ error: 'Keine Geräteverwaltungsberechtigung' });
       }
       const id = safeText(req.params.id, 100);
       const action = safeText(req.body?.action, 50);
-      const existing = await pool.query('SELECT * FROM time_tracking_devices WHERE id=$1', [id]);
-      if (!existing.rows.length) return res.status(404).json({ error: 'Gerät nicht gefunden' });
+      const scope = ['management', 'admin'].includes(req.session.role)
+        ? { full: true, siteIds: null }
+        : scopedSiteAndEmployeeIds(await readState(pool), req.session);
+      await client.query('BEGIN');
+      const existing = await client.query('SELECT * FROM time_tracking_devices WHERE id=$1 FOR UPDATE', [id]);
+      if (!existing.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Gerät nicht gefunden' });
+      }
       const before = existing.rows[0];
-      let afterStatus = before.status;
-      let activationStatus = before.activation_status;
-      let detail = {};
-      if (action === 'activate') {
-        afterStatus = 'active';
-        activationStatus = 'active';
-        detail = { status: afterStatus, activationStatus };
-      } else if (action === 'suspend') {
-        afterStatus = 'suspended';
-        detail = { status: afterStatus, activationStatus };
-      } else if (action === 'disable') {
-        afterStatus = 'disabled';
-        activationStatus = 'revoked';
-        detail = { status: afterStatus, activationStatus };
+      if (!scope.full && (!before.site_id || !scope.siteIds.includes(before.site_id))) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Gerät liegt außerhalb des Objektbereichs' });
+      }
+      let targetStatus = before.security_status || (before.status === 'suspended' ? 'blocked' : before.status === 'disabled' ? 'revoked' : 'active');
+      let assignedSiteId = before.site_id;
+      if (action === 'approve') {
+        targetStatus = 'approved';
+        assignedSiteId = safeText(req.body?.siteId, 100);
+      } else if (action === 'activate') {
+        targetStatus = 'active';
+      } else if (action === 'suspend' || action === 'block') {
+        targetStatus = 'blocked';
+      } else if (action === 'disable' || action === 'revoke') {
+        targetStatus = 'revoked';
       } else if (action === 'reassign') {
-        const siteId = safeText(req.body?.siteId, 100);
-        const site = await pool.query('SELECT id FROM sites WHERE id=$1', [siteId]);
-        if (!siteId || !site.rows.length) return res.status(404).json({ error: 'Objekt nicht gefunden' });
-        await pool.query(
-          `UPDATE time_tracking_devices
-              SET site_id=$2,updated_at=now()
-            WHERE id=$1`,
-          [id, siteId]
-        );
-        detail = { fromSiteId: before.site_id, toSiteId: siteId };
+        assignedSiteId = safeText(req.body?.siteId, 100);
       } else {
+        await client.query('ROLLBACK');
         return res.status(400).json({ error: 'Ungültige Geräteaktion', code: 'invalid_device_action' });
       }
-      if (action !== 'reassign') {
-        await pool.query(
-          `UPDATE time_tracking_devices
-              SET status=$2,activation_status=$3,
-                  activated_at=CASE WHEN $3='active' THEN COALESCE(activated_at,now()) ELSE activated_at END,
-                  updated_at=now()
-            WHERE id=$1`,
-          [id, afterStatus, activationStatus]
-        );
+
+      if (action === 'approve' || action === 'reassign') {
+        const site = assignedSiteId
+          ? await client.query('SELECT id FROM sites WHERE id=$1', [assignedSiteId])
+          : { rows: [] };
+        if (!assignedSiteId || !site.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'Zielobjekt nicht gefunden', code: 'site_not_found' });
+        }
+        if (!scope.full && !scope.siteIds.includes(assignedSiteId)) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Zielobjekt liegt außerhalb des Objektbereichs' });
+        }
       }
+
+      if (action !== 'reassign') {
+        const from = before.security_status || 'active';
+        if (!canTransitionDeviceStatus(from, targetStatus)) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            error: `Statuswechsel ${from} → ${targetStatus} ist nicht zulässig`,
+            code: 'invalid_device_status_transition'
+          });
+        }
+        if (action === 'approve' && from !== 'pending') {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'Nur ausstehende Geräte können freigegeben werden', code: 'device_not_pending' });
+        }
+        if (action === 'activate' && !['approved', 'blocked'].includes(from)) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'Gerät muss zuerst freigegeben sein', code: 'device_approval_required' });
+        }
+        if (action === 'activate' && !before.public_key_pem) {
+          // Legacy devices remain usable for compatibility, but are never upgraded
+          // into key-authenticated devices by a status toggle.
+          targetStatus = 'active';
+        }
+      }
+
+      const legacyStatus = targetStatus === 'active' ? 'active' : targetStatus === 'revoked' ? 'disabled' : 'suspended';
+      const detail = {
+        fromStatus: before.security_status,
+        toStatus: targetStatus,
+        fromSiteId: before.site_id,
+        toSiteId: assignedSiteId,
+        attestationStatus: before.attestation_status || 'not_provided'
+      };
+      await client.query(
+        `UPDATE time_tracking_devices
+            SET site_id=$2,
+                status=$3,
+                activation_status=$4,
+                security_status=$4,
+                activated_at=CASE WHEN $4='active' THEN COALESCE(activated_at,now()) ELSE activated_at END,
+                activated_by=CASE WHEN $4='active' THEN $5 ELSE activated_by END,
+                approved_at=CASE WHEN $4='approved' THEN now() ELSE approved_at END,
+                approved_by=CASE WHEN $4='approved' THEN $5 ELSE approved_by END,
+                revoked_at=CASE WHEN $4='revoked' THEN now() ELSE revoked_at END,
+                revoked_by=CASE WHEN $4='revoked' THEN $5 ELSE revoked_by END,
+                updated_at=now()
+          WHERE id=$1`,
+        [id, assignedSiteId, legacyStatus, targetStatus, req.session.user_id]
+      );
       const eventId = crypto.randomUUID();
-      await pool.query(
+      await client.query(
         `INSERT INTO time_tracking_device_events
            (id,device_id,actor_id,action,detail,created_at)
          VALUES ($1,$2,$3,$4,$5::jsonb,now())`,
         [eventId, id, req.session.user_id, action, JSON.stringify(detail)]
       );
-      await pool.query(
+      await client.query(
         'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
-        [req.session.user_id, `time_tracking_device_${action}`, { deviceId: id, before, detail }]
+        [req.session.user_id, `time_tracking_device_${action}`, { deviceId: id, before: publicDevice(before), detail }]
       );
-      res.json({ ok: true, deviceId: id, action, detail });
+      await client.query('COMMIT');
+      res.json({ ok: true, deviceId: id, action, securityStatus: targetStatus, siteId: assignedSiteId, detail });
     } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
       next(error);
+    } finally {
+      client.release();
     }
   });
 
@@ -674,7 +1022,7 @@ function createTimeTrackingRouter(options) {
   router.post('/tags', authedMutation, async (req, res, next) => {
     try {
       if (!['management', 'admin'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Tag-Verwaltungsberechtigung' });
-      const id = safeText(req.body?.id, 200);
+      const id = safeText(req.body?.id, 200).toUpperCase();
       const tagType = req.body?.tagType;
       const siteId = req.body?.siteId ? safeText(req.body.siteId, 100) : null;
       const employeeId = req.body?.employeeId ? safeText(req.body.employeeId, 100) : null;
@@ -770,25 +1118,33 @@ function createTimeTrackingRouter(options) {
     }
   });
 
-  async function verifyTerminalDevice(client, deviceId, deviceToken) {
-    if (!deviceId || !deviceToken) {
-      return { ok: false, httpStatus: 401, code: 'device_token_required', error: 'Gerätefreischaltung erforderlich' };
-    }
-    const valid = await verifyDeviceToken(client, deviceId, deviceToken, settingsSecret);
-    if (!valid) {
-      return { ok: false, httpStatus: 401, code: 'invalid_device_token', error: 'Gerätetoken ungültig' };
+  async function verifyTerminalDevice(client, deviceId, deviceToken, deviceAuth = null) {
+    if (!deviceId) {
+      return { ok: false, httpStatus: 401, code: 'device_token_required', error: 'Geräteauthentifizierung erforderlich' };
     }
     const { rows } = await client.query(
-      'SELECT * FROM time_tracking_devices WHERE id=$1',
+      'SELECT * FROM time_tracking_devices WHERE id=$1 FOR UPDATE',
       [deviceId]
     );
     if (!rows.length) {
       return { ok: false, httpStatus: 404, code: 'device_not_found', error: 'Gerät nicht gefunden' };
     }
-    if (rows[0].status !== 'active' || rows[0].activation_status !== 'active') {
-      return { ok: false, httpStatus: 403, code: 'device_suspended', error: 'Gerät ist nicht aktiviert oder gesperrt' };
+    const device = rows[0];
+    if (device.public_key_pem) {
+      if (!deviceAuth || deviceAuth.deviceId !== deviceId) {
+        return { ok: false, httpStatus: 401, code: 'device_signature_required', error: 'Kryptografische Geräteauthentifizierung erforderlich' };
+      }
+    } else if (!await verifyDeviceToken(client, deviceId, deviceToken, settingsSecret)) {
+      return { ok: false, httpStatus: 401, code: 'invalid_device_token', error: 'Gerätetoken ungültig' };
     }
-    return { ok: true, device: rows[0] };
+    if (device.security_status === 'revoked' || device.activation_status === 'revoked' || device.status === 'disabled') {
+      return { ok: false, httpStatus: 403, code: 'device_revoked', error: 'Gerät wurde widerrufen' };
+    }
+    if (device.security_status !== 'active' || device.status !== 'active' || device.activation_status !== 'active') {
+      const code = device.security_status === 'pending' ? 'device_pending' : 'device_blocked';
+      return { ok: false, httpStatus: 403, code, error: 'Gerät ist noch nicht freigeschaltet oder gesperrt' };
+    }
+    return { ok: true, device };
   }
 
   async function terminalTagAndShift(client, body, device) {
@@ -816,11 +1172,84 @@ function createTimeTrackingRouter(options) {
     return { ok: true, tag };
   }
 
+  async function preconsumeSecureTagChallenge(client, body, deviceAuth = null, deviceToken = '') {
+    const deviceId = safeText(body?.deviceId, 100);
+    const tagId = safeText(body?.tagId, 200);
+    if (!deviceId || !tagId) return { ok: true, consumed: false };
+    const tagType = await client.query('SELECT tag_type FROM time_tracking_tags WHERE id=$1', [tagId]);
+    if (!tagType.rows.length || tagType.rows[0].tag_type !== 'secure') return { ok: true, consumed: false };
+    const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken, deviceAuth);
+    if (!deviceResult.ok) return deviceResult;
+    const device = deviceResult.device;
+    const tagResult = await terminalTagAndShift(client, { tagId }, device);
+    if (!tagResult.ok) return tagResult;
+
+    const challengeId = safeText(body?.challengeId, 100);
+    const proof = safeText(body?.secureProof, 200);
+    if (!challengeId || !proof) {
+      return { ok: false, httpStatus: 400, code: 'secure_challenge_required', error: 'Sicherer Tag benötigt Challenge und Proof' };
+    }
+    const challengeRes = await client.query(
+      `SELECT * FROM time_tracking_tag_challenges
+        WHERE id=$1 AND device_id=$2 AND tag_id=$3
+          AND consumed_at IS NULL AND expires_at>now()`,
+      [challengeId, deviceId, tagId]
+    );
+    if (!challengeRes.rows.length) {
+      return { ok: false, httpStatus: 409, code: 'challenge_invalid', error: 'Challenge ist ungültig, abgelaufen oder bereits verwendet' };
+    }
+    const challenge = challengeRes.rows[0];
+    const validProof = device.public_key_pem
+      ? verifyDeviceSignature(
+          device.public_key_pem,
+          secureTagProofMessage({ deviceId, tagId, challengeId, nonce: challenge.nonce }),
+          proof
+        )
+      : (() => {
+          const secret = decryptSecret(device.registration_secret_enc, settingsSecret);
+          const expected = secret
+            ? crypto.createHmac('sha256', secret).update(challenge.nonce).digest('base64url')
+            : '';
+          return expected.length === proof.length &&
+            crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(proof));
+        })();
+    if (!validProof) {
+      return { ok: false, httpStatus: 403, code: 'secure_proof_invalid', error: 'Sicherer Tag konnte nicht authentifiziert werden' };
+    }
+    const consumed = await client.query(
+      `UPDATE time_tracking_tag_challenges
+          SET consumed_at=now()
+        WHERE id=$1 AND device_id=$2 AND tag_id=$3
+          AND consumed_at IS NULL AND expires_at>now()
+        RETURNING id`,
+      [challengeId, deviceId, tagId]
+    );
+    if (!consumed.rows.length) {
+      return { ok: false, httpStatus: 409, code: 'challenge_invalid', error: 'Challenge wurde bereits verwendet' };
+    }
+    return { ok: true, consumed: true };
+  }
+
+  async function prepareSecureTagChallengeForOperation(client, body, deviceAuth = null, deviceToken = '') {
+    body._secureChallengeConsumed = false;
+    body._secureChallengeError = null;
+    const operationId = safeText(body?.operationId, 100);
+    if (!operationId) return;
+    const existing = await client.query(
+      'SELECT operation_id FROM time_tracking_sync_receipts WHERE operation_id=$1',
+      [operationId]
+    );
+    if (existing.rows.length) return;
+    const result = await preconsumeSecureTagChallenge(client, body, deviceAuth, deviceToken);
+    if (result.ok) body._secureChallengeConsumed = result.consumed === true;
+    else body._secureChallengeError = result;
+  }
+
   async function matchingShiftForNow(client, employeeId, siteId, reference = new Date(), timeZone = TIMEZONE) {
     const now = new Date();
     const local = zonedParts(reference, timeZone);
     const { rows } = local ? await client.query(
-      `SELECT id,site_id,date,start_time,end_time,employee_id,label
+      `SELECT id,site_id,date,start_time,end_time,employee_id,data->>$$label$$ AS label
          FROM shifts
         WHERE employee_id=$1 AND site_id=$2
         ORDER BY date,start_time`,
@@ -847,13 +1276,42 @@ function createTimeTrackingRouter(options) {
     );
   }
 
-  router.get('/terminal/status', async (req, res, next) => {
+  router.get('/terminal/status', terminalDeviceAuth, async (req, res, next) => {
     try {
       const deviceId = safeText(req.get('x-device-id'), 100);
       const deviceToken = safeText(req.get('x-device-token'), 200);
       const client = await pool.connect();
       try {
-        const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken);
+        const securityState = await client.query(
+          'SELECT id,status,activation_status,security_status,app_version,last_seen_at,public_key_pem FROM time_tracking_devices WHERE id=$1',
+          [deviceId]
+        );
+        if (securityState.rows.length && securityState.rows[0].public_key_pem && securityState.rows[0].security_status !== 'active') {
+          if (!req.deviceAuth || req.deviceAuth.deviceId !== deviceId) {
+            return res.status(401).json({ error: 'Gerätesignatur fehlt oder ist ungültig', code: 'device_signature_required' });
+          }
+          const pendingDevice = securityState.rows[0];
+          const statusMessage = pendingDevice.security_status === 'pending'
+            ? 'Freischaltung durch die Verwaltung erforderlich.'
+            : pendingDevice.security_status === 'blocked'
+              ? 'Dieses Gerät wurde gesperrt.'
+              : 'Gerät ist noch nicht einsatzbereit.';
+          return res.json({
+            ok: true,
+            connection: 'online',
+            device: {
+              id: pendingDevice.id,
+              status: pendingDevice.status,
+              activationStatus: pendingDevice.security_status,
+              securityStatus: pendingDevice.security_status,
+              appVersion: pendingDevice.app_version,
+              lastSeenAt: pendingDevice.last_seen_at
+            },
+            site: null,
+            sync: { status: pendingDevice.security_status, message: statusMessage, pendingCount: null }
+          });
+        }
+        const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken, req.deviceAuth);
         if (!deviceResult.ok) {
           return res.status(deviceResult.httpStatus).json({ error: deviceResult.error, code: deviceResult.code });
         }
@@ -877,6 +1335,7 @@ function createTimeTrackingRouter(options) {
             name: device.name,
             status: device.status,
             activationStatus: device.activation_status,
+            securityStatus: device.security_status || 'active',
             appVersion: device.app_version,
             lastSeenAt: new Date().toISOString()
           },
@@ -897,14 +1356,43 @@ function createTimeTrackingRouter(options) {
     }
   });
 
-  router.post('/terminal/nfc/challenge', async (req, res, next) => {
+  router.post('/terminal/device/info', terminalDeviceAuth, async (req, res, next) => {
+    try {
+      const deviceId = safeText(req.get('x-device-id'), 100).toLowerCase();
+      if (!req.deviceAuth || req.deviceAuth.deviceId !== deviceId) {
+        return res.status(401).json({ error: 'Gerätesignatur fehlt oder ist ungültig', code: 'device_signature_required' });
+      }
+      const metadata = normalizeDeviceMetadata(req.body?.metadata);
+      const { rows } = await pool.query(
+        `UPDATE time_tracking_devices
+            SET android_id=COALESCE($2,android_id),
+                manufacturer=COALESCE($3,manufacturer),
+                model=COALESCE($4,model),
+                android_version=COALESCE($5,android_version),
+                app_version=COALESCE($6,app_version),
+                security_patch=COALESCE($7,security_patch),
+                key_security_level=$8,
+                updated_at=now()
+          WHERE id=$1 AND public_key_pem IS NOT NULL AND security_status='active'
+          RETURNING id,security_status`,
+        [deviceId, metadata.androidId, metadata.manufacturer, metadata.model,
+         metadata.androidVersion, metadata.appVersion, metadata.securityPatch, metadata.keySecurityLevel]
+      );
+      if (!rows.length) return res.status(403).json({ error: 'Geräteinformationen dürfen für dieses Gerät nicht geändert werden', code: 'device_info_update_denied' });
+      res.json({ ok: true, deviceId, securityStatus: rows[0].security_status });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/terminal/nfc/challenge', terminalDeviceAuth, async (req, res, next) => {
     try {
       const deviceId = safeText(req.get('x-device-id'), 100);
       const deviceToken = safeText(req.get('x-device-token'), 200);
       const tagId = safeText(req.body?.tagId, 200);
       const client = await pool.connect();
       try {
-        const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken);
+        const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken, req.deviceAuth);
         if (!deviceResult.ok) return res.status(deviceResult.httpStatus).json({ error: deviceResult.error, code: deviceResult.code });
         const tagResult = await terminalTagAndShift(client, { tagId }, deviceResult.device);
         if (!tagResult.ok) return res.status(tagResult.httpStatus).json({ error: tagResult.error, code: tagResult.code });
@@ -928,15 +1416,80 @@ function createTimeTrackingRouter(options) {
     }
   });
 
-  router.post('/terminal/resolve', async (req, res, next) => {
+  router.post('/terminal/nfc/discover', terminalDeviceAuth, async (req, res, next) => {
+    const deviceId = safeText(req.get('x-device-id'), 100).toLowerCase();
+    const deviceToken = safeText(req.get('x-device-token'), 200);
+    const tagId = safeText(req.body?.tagId, 64).toUpperCase();
+    if (!/^(?:[A-F0-9]{2}){4,32}$/.test(tagId)) {
+      return res.status(400).json({ error: 'NFC-UID muss aus 4 bis 32 Bytes Hexadezimaldaten bestehen', code: 'invalid_tag_uid' });
+    }
+
+    let client;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken, req.deviceAuth);
+      if (!deviceResult.ok) return res.status(deviceResult.httpStatus).json({ error: deviceResult.error, code: deviceResult.code });
+      const device = deviceResult.device;
+      const registered = await client.query(
+        'SELECT id,employee_id,status FROM time_tracking_tags WHERE upper(id)=$1',
+        [tagId]
+      );
+      if (registered.rows.length && registered.rows[0].status !== 'active') {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'NFC-Tag ist gesperrt', code: 'tag_suspended' });
+      }
+      const sighting = await recordTagSighting(client, tagId, device);
+      await client.query(
+        'UPDATE time_tracking_devices SET last_seen_at=now(),updated_at=now() WHERE id=$1',
+        [deviceId]
+      );
+      await client.query('COMMIT');
+      res.json({
+        ok: true,
+        tagId: sighting.tag_id,
+        firstSeenAt: sighting.first_seen_at,
+        lastSeenAt: sighting.last_seen_at,
+        scanCount: sighting.scan_count,
+        registered: Boolean(registered.rows.length),
+        employeeAssigned: Boolean(registered.rows[0]?.employee_id)
+      });
+    } catch (error) {
+      await client?.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client?.release();
+    }
+  });
+
+  async function recordTagSighting(client, tagId, device) {
+    const canonical = safeText(tagId, 64).toUpperCase();
+    if (!/^(?:[A-F0-9]{2}){4,32}$/.test(canonical)) return null;
+    const { rows } = await client.query(
+      `INSERT INTO time_tracking_tag_discoveries
+         (tag_id,first_seen_at,last_seen_at,scan_count,last_device_id,last_site_id)
+       VALUES ($1,now(),now(),1,$2,$3)
+       ON CONFLICT (tag_id) DO UPDATE
+         SET last_seen_at=now(),
+             scan_count=time_tracking_tag_discoveries.scan_count+1,
+             last_device_id=EXCLUDED.last_device_id,
+             last_site_id=EXCLUDED.last_site_id
+       RETURNING tag_id,first_seen_at,last_seen_at,scan_count`,
+      [canonical, device.id, device.site_id]
+    );
+    return rows[0] || null;
+  }
+
+  router.post('/terminal/resolve', terminalDeviceAuth, async (req, res, next) => {
     try {
       const deviceId = safeText(req.get('x-device-id'), 100);
       const deviceToken = safeText(req.get('x-device-token'), 200);
       const tagId = safeText(req.body?.tagId, 200);
       const client = await pool.connect();
       try {
-        const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken);
+        const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken, req.deviceAuth);
         if (!deviceResult.ok) return res.status(deviceResult.httpStatus).json({ error: deviceResult.error, code: deviceResult.code });
+        await recordTagSighting(client, tagId, deviceResult.device);
         const tagResult = await terminalTagAndShift(client, { tagId }, deviceResult.device);
         if (!tagResult.ok) return res.status(tagResult.httpStatus).json({ error: tagResult.error, code: tagResult.code });
         const tag = tagResult.tag;
@@ -976,9 +1529,15 @@ function createTimeTrackingRouter(options) {
     }
   });
 
-  async function processTerminalEvent(client, body) {
+  async function processTerminalEvent(client, body, deviceAuth = null) {
     const operationId = safeText(body?.operationId, 100);
     if (!operationId) return { httpStatus: 400, code: 'operation_required', error: 'Operation-ID ist erforderlich' };
+
+    const deviceId = safeText(body?.deviceId, 100);
+    const deviceToken = safeText(body?.deviceToken, 200);
+    const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken, deviceAuth);
+    if (!deviceResult.ok) return { httpStatus: deviceResult.httpStatus, code: deviceResult.code, error: deviceResult.error };
+    const device = deviceResult.device;
 
     const receipt = await client.query(
       `SELECT operation_id,payload_hash,status,event_id,error_code,error_detail
@@ -1002,11 +1561,6 @@ function createTimeTrackingRouter(options) {
       };
     }
 
-    const deviceId = safeText(body?.deviceId, 100);
-    const deviceToken = safeText(body?.deviceToken, 200);
-    const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken);
-    if (!deviceResult.ok) return { httpStatus: deviceResult.httpStatus, code: deviceResult.code, error: deviceResult.error };
-    const device = deviceResult.device;
     const tagResult = await terminalTagAndShift(client, body, device);
     if (!tagResult.ok) return { httpStatus: tagResult.httpStatus, code: tagResult.code, error: tagResult.error };
     const tag = tagResult.tag;
@@ -1020,34 +1574,12 @@ function createTimeTrackingRouter(options) {
       return { httpStatus: 400, code: 'invalid_client_time', error: 'Ungültige Client-Zeit' };
     }
 
-    if (tag.tag_type === 'secure') {
-      const challengeId = safeText(body?.challengeId, 100);
-      const proof = safeText(body?.secureProof, 200);
-      if (!challengeId || !proof) {
-        return { httpStatus: 400, code: 'secure_challenge_required', error: 'Sicherer Tag benötigt Challenge und Proof' };
-      }
-      const challengeRes = await client.query(
-        `SELECT * FROM time_tracking_tag_challenges
-         WHERE id=$1 AND device_id=$2 AND tag_id=$3
-           AND consumed_at IS NULL AND expires_at>now()
-         FOR UPDATE`,
-        [challengeId, deviceId, tag.id]
-      );
-      if (!challengeRes.rows.length) {
-        return { httpStatus: 409, code: 'challenge_invalid', error: 'Challenge ist ungültig, abgelaufen oder bereits verwendet' };
-      }
-      const secret = decryptSecret(device.registration_secret_enc, settingsSecret);
-      const expected = secret
-        ? crypto.createHmac('sha256', secret).update(challengeRes.rows[0].nonce).digest('base64url')
-        : '';
-      if (expected.length !== proof.length ||
-          !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(proof))) {
-        return { httpStatus: 403, code: 'secure_proof_invalid', error: 'Sicherer Tag konnte nicht authentifiziert werden' };
-      }
-      await client.query(
-        'UPDATE time_tracking_tag_challenges SET consumed_at=now() WHERE id=$1',
-        [challengeId]
-      );
+    if (body?._secureChallengeError) {
+      const error = body._secureChallengeError;
+      return { httpStatus: error.httpStatus, code: error.code, error: error.error };
+    }
+    if (tag.tag_type === 'secure' && body?._secureChallengeConsumed !== true) {
+      return { httpStatus: 409, code: 'challenge_invalid', error: 'Sicherer Tag benötigt eine neu verbrauchte Challenge' };
     }
 
     const shiftResult = await matchingShiftForNow(client, tag.employee_id, device.site_id, body.clientTime, TIMEZONE);
@@ -1114,41 +1646,47 @@ function createTimeTrackingRouter(options) {
     };
   }
 
-  router.post('/terminal/events/book', async (req, res, next) => {
-    const client = await pool.connect();
+  router.post('/terminal/events/book', terminalDeviceAuth, async (req, res, next) => {
+    let client;
+    let body;
     try {
-      await client.query('BEGIN');
-      const body = {
+      body = {
         ...req.body,
         deviceId: safeText(req.get('x-device-id'), 100),
-        deviceToken: safeText(req.get('x-device-token'), 200)
+        deviceToken: safeText(req.get('x-device-token'), 200),
+        _secureChallengeConsumed: false,
+        _secureChallengeError: null
       };
-      const result = await processTerminalEvent(client, body);
+      client = await pool.connect();
+      await client.query('BEGIN');
+      await prepareSecureTagChallengeForOperation(client, body, req.deviceAuth, body.deviceToken);
+      await client.query('SAVEPOINT terminal_booking');
+      const result = await processTerminalEvent(client, body, req.deviceAuth);
       if (result.httpStatus >= 400) {
-        await client.query('ROLLBACK');
-        // Write the receipt on a fresh connection: the request transaction is
-        // rolled back, but rejected operations should still be observable.
-        const receiptClient = await pool.connect();
+        await client.query('ROLLBACK TO SAVEPOINT terminal_booking');
+        await client.query('RELEASE SAVEPOINT terminal_booking');
+        await client.query('COMMIT');
+        // Rejected receipts are persisted independently; a secure-tag challenge
+        // consumed before the savepoint remains one-use even when booking rejects.
         try {
-          await recordTerminalReceipt(receiptClient, body, result, body.deviceId, body.tagId, null);
+          await recordTerminalReceipt(client, body, result, body.deviceId, body.tagId, null);
         } catch (error) {
           console.error('Rejected receipt could not be stored:', error.message);
-        } finally {
-          receiptClient.release();
         }
       } else {
+        await client.query('RELEASE SAVEPOINT terminal_booking');
         await client.query('COMMIT');
       }
       res.status(result.httpStatus).json(result);
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
+      if (client) await client.query('ROLLBACK').catch(() => {});
       next(error);
     } finally {
-      client.release();
+      client?.release();
     }
   });
 
-  router.post('/terminal/sync/batch', async (req, res, next) => {
+  router.post('/terminal/sync/batch', terminalDeviceAuth, async (req, res, next) => {
     const operations = Array.isArray(req.body?.operations) ? req.body.operations : [];
     if (!operations.length) return res.status(400).json({ error: 'Mindestens eine Operation ist erforderlich' });
     if (operations.length > 500) return res.status(413).json({ error: 'Batch enthält zu viele Operationen' });
@@ -1156,15 +1694,25 @@ function createTimeTrackingRouter(options) {
     try {
       await client.query('BEGIN');
       const results = [];
-      for (const operation of operations) {
+      for (let index = 0; index < operations.length; index += 1) {
+        const operation = operations[index];
         const body = {
           ...operation,
           deviceId: safeText(req.get('x-device-id'), 100),
-          deviceToken: safeText(req.get('x-device-token'), 200)
+          deviceToken: safeText(req.get('x-device-token'), 200),
+          _secureChallengeConsumed: false,
+          _secureChallengeError: null
         };
-        const result = await processTerminalEvent(client, body);
+        await prepareSecureTagChallengeForOperation(client, body, req.deviceAuth, body.deviceToken);
+        const savepoint = `terminal_operation_${index}`;
+        await client.query(`SAVEPOINT ${savepoint}`);
+        const result = await processTerminalEvent(client, body, req.deviceAuth);
         if (result.httpStatus >= 400) {
+          await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
           await recordTerminalReceipt(client, body, result, body.deviceId, body.tagId, null);
+        } else {
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
         }
         results.push({
           operationId: safeText(operation.operationId, 100),
@@ -1191,6 +1739,19 @@ function createTimeTrackingRouter(options) {
     const tagId = safeText(body?.tagId, 200);
     const employeeId = req.session.employee_id;
     if (!employeeId) return { httpStatus: 403, result: { error: 'Benutzer ist keinem Mitarbeiterprofil zugeordnet' } };
+    const deviceToken = req.get('x-device-token') || '';
+    if (!deviceToken) return { httpStatus: 401, result: { error: 'Gerätefreischaltung erforderlich', code: 'device_token_required' } };
+    const valid = await verifyDeviceToken(client, deviceId, deviceToken, settingsSecret);
+    if (!valid) return { httpStatus: 401, result: { error: 'Gerätetoken ungültig', code: 'invalid_device_token' } };
+    const deviceRes = await client.query(
+      'SELECT * FROM time_tracking_devices WHERE id=$1 FOR UPDATE',
+      [deviceId]
+    );
+    if (!deviceRes.rows.length) return { httpStatus: 404, result: { error: 'Gerät nicht gefunden', code: 'device_not_found' } };
+    const device = deviceRes.rows[0];
+    if (device.security_status !== 'active' || device.activation_status !== 'active' || device.status !== 'active') {
+      return { httpStatus: 403, result: { error: 'Gerät ist noch nicht freigeschaltet oder gesperrt', code: 'device_blocked' } };
+    }
     const hash = fingerprint(body);
     const receipt = await client.query(
       `SELECT operation_id,payload_hash,status,event_id,error_code,error_detail
@@ -1206,21 +1767,8 @@ function createTimeTrackingRouter(options) {
       return { httpStatus: 200, result: { ok: true, duplicate: true, status: row.status, eventId: row.event_id, errorCode: row.error_code } };
     }
 
-    const deviceToken = req.get('x-device-token') || '';
-    if (!deviceToken) return { httpStatus: 401, result: { error: 'Gerätefreischaltung erforderlich', code: 'device_token_required' } };
-    const valid = await verifyDeviceToken(client, deviceId, deviceToken, settingsSecret);
-    if (!valid) return { httpStatus: 401, result: { error: 'Gerätetoken ungültig', code: 'invalid_device_token' } };
-
     const clientTime = zonedTimeParts(body?.clientTime, TIMEZONE);
     if (!clientTime) return { httpStatus: 400, result: { error: 'Ungültige Client-Zeit', code: 'invalid_client_time' } };
-
-    const deviceRes = await client.query(
-      'SELECT * FROM time_tracking_devices WHERE id=$1',
-      [deviceId]
-    );
-    if (!deviceRes.rows.length) return { httpStatus: 404, result: { error: 'Gerät nicht gefunden', code: 'device_not_found' } };
-    const device = deviceRes.rows[0];
-    if (device.status !== 'active') return { httpStatus: 403, result: { error: 'Gerät ist gesperrt', code: 'device_suspended' } };
 
     const tagRes = await client.query(
       'SELECT * FROM time_tracking_tags WHERE id=$1',
@@ -1232,32 +1780,16 @@ function createTimeTrackingRouter(options) {
     if (tag.employee_id && tag.employee_id !== employeeId) return { httpStatus: 403, result: { error: 'Tag gehört nicht zu diesem Mitarbeiter', code: 'tag_employee_mismatch' } };
     if (tag.site_id && tag.site_id !== device.site_id) return { httpStatus: 409, result: { error: 'Tag und Gerät gehören zu verschiedenen Objekten', code: 'tag_site_mismatch' } };
 
-    if (tag.tag_type === 'secure') {
-      const challengeId = safeText(body?.challengeId, 100);
-      const proof = safeText(body?.secureProof, 200);
-      if (!challengeId || !proof) return { httpStatus: 400, result: { error: 'Sicherer Tag benötigt Challenge und Proof', code: 'secure_challenge_required' } };
-      const challengeRes = await client.query(
-        `SELECT * FROM time_tracking_tag_challenges
-         WHERE id=$1 AND device_id=$2 AND tag_id=$3
-           AND consumed_at IS NULL AND expires_at>now()
-         FOR UPDATE`,
-        [challengeId, deviceId, tagId]
-      );
-      if (!challengeRes.rows.length) return { httpStatus: 409, result: { error: 'Challenge ist ungültig, abgelaufen oder bereits verwendet', code: 'challenge_invalid' } };
-      const secret = decryptSecret(device.registration_secret_enc, settingsSecret);
-      const expected = secret
-        ? crypto.createHmac('sha256', secret).update(challengeRes.rows[0].nonce).digest('base64url')
-        : '';
-      if (expected.length !== proof.length ||
-          !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(proof))) return { httpStatus: 403, result: { error: 'Sicherer Tag konnte nicht authentifiziert werden', code: 'secure_proof_invalid' } };
-      await client.query(
-        'UPDATE time_tracking_tag_challenges SET consumed_at=now() WHERE id=$1',
-        [challengeId]
-      );
+    if (body?._secureChallengeError) {
+      const error = body._secureChallengeError;
+      return { httpStatus: error.httpStatus, result: { error: error.error, code: error.code } };
+    }
+    if (tag.tag_type === 'secure' && body?._secureChallengeConsumed !== true) {
+      return { httpStatus: 409, result: { error: 'Sicherer Tag benötigt eine neu verbrauchte Challenge', code: 'challenge_invalid' } };
     }
 
     const shiftRes = await client.query(
-      `SELECT id,site_id,date,start_time,end_time,employee_id,label
+      `SELECT id,site_id,date,start_time,end_time,employee_id,data->>$$label$$ AS label
          FROM shifts
         WHERE employee_id=$1 AND site_id=$2
         ORDER BY date,start_time`,
@@ -1315,21 +1847,34 @@ function createTimeTrackingRouter(options) {
   }
 
   router.post('/events/check-in', authedMutation, async (req, res, next) => {
-    req.body = { ...req.body, eventType: 'check_in' };
-    const client = await pool.connect();
+    req.body = {
+      ...req.body,
+      eventType: 'check_in',
+      _secureChallengeConsumed: false,
+      _secureChallengeError: null
+    };
+    let client;
     try {
+      client = await pool.connect();
       await client.query('BEGIN');
+      await prepareSecureTagChallengeForOperation(client, req.body, null, req.get('x-device-token') || '');
+      await client.query('SAVEPOINT web_booking');
       const result = await processEvent(client, req, req.body);
       if (result.httpStatus >= 400) {
-        await client.query('ROLLBACK');
-        await recordRejectedReceipt(pool, req.body, result);
-      } else await client.query('COMMIT');
+        await client.query('ROLLBACK TO SAVEPOINT web_booking');
+        await client.query('RELEASE SAVEPOINT web_booking');
+        await client.query('COMMIT');
+        await recordRejectedReceipt(client, req.body, result);
+      } else {
+        await client.query('RELEASE SAVEPOINT web_booking');
+        await client.query('COMMIT');
+      }
       res.status(result.httpStatus).json(result.result);
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
+      if (client) await client.query('ROLLBACK').catch(() => {});
       next(error);
     } finally {
-      client.release();
+      client?.release();
     }
   });
   for (const [path, eventType] of [
@@ -1338,21 +1883,34 @@ function createTimeTrackingRouter(options) {
     ['/events/check-out', 'check_out']
   ]) {
     router.post(path, authedMutation, async (req, res, next) => {
-      req.body = { ...req.body, eventType };
-      const client = await pool.connect();
+      req.body = {
+        ...req.body,
+        eventType,
+        _secureChallengeConsumed: false,
+        _secureChallengeError: null
+      };
+      let client;
       try {
+        client = await pool.connect();
         await client.query('BEGIN');
+        await prepareSecureTagChallengeForOperation(client, req.body, null, req.get('x-device-token') || '');
+        await client.query('SAVEPOINT web_booking');
         const result = await processEvent(client, req, req.body);
         if (result.httpStatus >= 400) {
-          await client.query('ROLLBACK');
-          await recordRejectedReceipt(pool, req.body, result);
-        } else await client.query('COMMIT');
+          await client.query('ROLLBACK TO SAVEPOINT web_booking');
+          await client.query('RELEASE SAVEPOINT web_booking');
+          await client.query('COMMIT');
+          await recordRejectedReceipt(client, req.body, result);
+        } else {
+          await client.query('RELEASE SAVEPOINT web_booking');
+          await client.query('COMMIT');
+        }
         res.status(result.httpStatus).json(result.result);
       } catch (error) {
-        await client.query('ROLLBACK').catch(() => {});
+        if (client) await client.query('ROLLBACK').catch(() => {});
         next(error);
       } finally {
-        client.release();
+        client?.release();
       }
     });
   }
@@ -1365,9 +1923,24 @@ function createTimeTrackingRouter(options) {
     try {
       await client.query('BEGIN');
       const results = [];
-      for (const operation of operations) {
-        const result = await processEvent(client, req, operation);
-        if (result.httpStatus >= 400) await recordRejectedReceipt(client, operation, result);
+      for (let index = 0; index < operations.length; index += 1) {
+        const operation = operations[index];
+        const body = {
+          ...operation,
+          _secureChallengeConsumed: false,
+          _secureChallengeError: null
+        };
+        await prepareSecureTagChallengeForOperation(client, body, null, req.get('x-device-token') || '');
+        const savepoint = `web_operation_${index}`;
+        await client.query(`SAVEPOINT ${savepoint}`);
+        const result = await processEvent(client, req, body);
+        if (result.httpStatus >= 400) {
+          await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+          await recordRejectedReceipt(client, body, result);
+        } else {
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+        }
         results.push({ operationId: safeText(operation.operationId, 100), httpStatus: result.httpStatus, ...result.result });
       }
       await client.query('COMMIT');

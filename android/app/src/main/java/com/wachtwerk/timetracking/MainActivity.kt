@@ -1,6 +1,5 @@
 package com.wachtwerk.timetracking
 
-import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
@@ -35,6 +34,9 @@ import java.util.UUID
 class MainActivity : AppCompatActivity() {
     private var nfcAdapter: NfcAdapter? = null
     private lateinit var auth: AuthSession
+    private lateinit var deviceIdentity: com.wachtwerk.timetracking.auth.DeviceIdentity
+    private var terminalReady = false
+    private var deviceInfoUpdated = false
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -50,43 +52,68 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         auth = AuthSession(this)
+        deviceIdentity = com.wachtwerk.timetracking.auth.DeviceIdentity(this, auth)
 
         val setupPanel = findViewById<LinearLayout>(R.id.setupPanel)
         val terminalPanel = findViewById<LinearLayout>(R.id.terminalPanel)
         val serverUrl = findViewById<EditText>(R.id.serverUrl)
-        val deviceId = findViewById<EditText>(R.id.deviceId)
-        val deviceToken = findViewById<EditText>(R.id.deviceToken)
-
+        val connectButton = findViewById<Button>(R.id.connectButton)
         serverUrl.setText(auth.serverUrl())
-        deviceId.setText(auth.deviceId())
-        deviceToken.setText(auth.deviceToken())
+        findViewById<TextView>(R.id.deviceIdText).text =
+            if (auth.deviceId().isBlank()) "Geräte-ID wird bei Registrierung erzeugt."
+            else "Geräte-ID: ${auth.deviceId()}"
+        findViewById<Button>(R.id.nfcArea).isEnabled = false
 
-        findViewById<Button>(R.id.connectButton).setOnClickListener {
+        connectButton.setOnClickListener {
             val url = serverUrl.text.toString().trim().trimEnd('/')
-            val id = deviceId.text.toString().trim()
-            val token = deviceToken.text.toString().trim()
-            if (url.isBlank() || id.isBlank() || token.isBlank()) {
-                findViewById<TextView>(R.id.statusText).text =
-                    "Server-URL, Geräte-ID und Gerätesekret sind erforderlich."
-                return@setOnClickListener
-            }
-            // Das Manifest erlaubt kein Cleartext; HTTPS ist Pflicht, damit
-            // Gerätesekret und Challenge nicht im Klartext übertragen werden.
             if (!isHttpsUrl(url)) {
-                findViewById<TextView>(R.id.statusText).text =
-                    "Server-URL muss HTTPS verwenden (https://…)."
+                findViewById<TextView>(R.id.setupStatusText).apply {
+                    text = "Server-URL muss HTTPS verwenden (https://…)."
+                    visibility = View.VISIBLE
+                }
                 return@setOnClickListener
             }
             auth.setServerUrl(url)
-            auth.setDevice(id, token)
-            setupPanel.visibility = View.GONE
-            terminalPanel.visibility = View.VISIBLE
-            startTerminal()
+            if (auth.deviceToken().isNotBlank() && auth.deviceId().isNotBlank()) {
+                setupPanel.visibility = View.GONE
+                terminalPanel.visibility = View.VISIBLE
+                startTerminal()
+                return@setOnClickListener
+            }
+            connectButton.isEnabled = false
+            findViewById<TextView>(R.id.setupStatusText).apply {
+                text = "Sichere Geräteidentität wird eingerichtet…"
+                visibility = View.VISIBLE
+            }
+            lifecycleScope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        TimeTrackingApi(this@MainActivity).registerDevice()
+                    }
+                    setupPanel.visibility = View.GONE
+                    terminalPanel.visibility = View.VISIBLE
+                    findViewById<TextView>(R.id.deviceIdText).text =
+                        "Geräte-ID: ${deviceIdentity.deviceId()}"
+                    val device = result.optJSONObject("device")
+                    val securityStatus = device?.optString("securityStatus") ?: "pending"
+                    auth.setSecurityStatus(securityStatus)
+                    findViewById<TextView>(R.id.statusText).text =
+                        if (securityStatus == "active") "Gerät aktiv – Serverstatus wird geladen."
+                        else "Registrierung eingegangen. Freischaltung durch die Verwaltung erforderlich."
+                    startTerminal()
+                } catch (error: Exception) {
+                    connectButton.isEnabled = true
+                    findViewById<TextView>(R.id.setupStatusText).apply {
+                        text = "Registrierung fehlgeschlagen: ${error.message ?: "Verbindung prüfen"}"
+                        visibility = View.VISIBLE
+                    }
+                }
+            }
         }
 
         val configured = auth.serverUrl().isNotBlank() &&
-            auth.deviceId().isNotBlank() &&
-            auth.deviceToken().isNotBlank()
+            ((auth.enrollmentComplete() && deviceIdentity.hasKeyPair()) ||
+                (auth.deviceId().isNotBlank() && auth.deviceToken().isNotBlank()))
         if (configured) {
             setupPanel.visibility = View.GONE
             terminalPanel.visibility = View.VISIBLE
@@ -145,8 +172,19 @@ class MainActivity : AppCompatActivity() {
                         ?: "Objekt nicht verfügbar"
                 findViewById<TextView>(R.id.connectionText).text =
                     "Verbindung: ${if (result.optString("connection") == "online") "online" else "offline"}"
+                val securityStatus = device?.optString("securityStatus")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: device?.optString("activationStatus")
+                    ?: "unknown"
+                auth.setSecurityStatus(securityStatus)
+                terminalReady = securityStatus == "active"
+                findViewById<Button>(R.id.nfcArea).isEnabled = terminalReady
+                if (terminalReady && deviceIdentity.hasKeyPair() && !deviceInfoUpdated) {
+                    withContext(Dispatchers.IO) { TimeTrackingApi(this@MainActivity).updateDeviceInfo() }
+                    deviceInfoUpdated = true
+                }
                 findViewById<TextView>(R.id.deviceStatusText).text =
-                    "Geräte status: ${device?.optString("status") ?: "unbekannt"}"
+                    "Gerätestatus: $securityStatus"
                 val localPending = withContext(Dispatchers.IO) {
                     SyncQueue.pendingCount(this@MainActivity)
                 }
@@ -156,21 +194,53 @@ class MainActivity : AppCompatActivity() {
                 findViewById<TextView>(R.id.syncText).text =
                     if (localConflicts > 0) "Sync: $localPending wartend · $localConflicts Konflikt"
                     else "Sync: $localPending wartend"
-                if (sync?.optString("status") == "server_connected") {
-                    findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
+                when (securityStatus) {
+                    "active" -> if (sync?.optString("status") == "server_connected") {
+                        findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
+                    }
+                    "pending", "approved" -> findViewById<TextView>(R.id.statusText).text =
+                        "Freischaltung durch die Verwaltung erforderlich."
+                    "blocked" -> findViewById<TextView>(R.id.statusText).text = "Dieses Gerät wurde gesperrt."
+                    "revoked" -> findViewById<TextView>(R.id.statusText).text = "Dieses Gerät wurde dauerhaft widerrufen."
+                    else -> findViewById<TextView>(R.id.statusText).text = "Gerätestatus konnte nicht bestätigt werden."
                 }
             } catch (error: Exception) {
                 findViewById<TextView>(R.id.connectionText).text = "Verbindung: offline"
-                findViewById<TextView>(R.id.statusText).text =
-                    "Server nicht erreichbar: ${error.message}"
+                if (error is TimeTrackingApi.ApiException && error.httpStatus in 401..403) {
+                    val status = when (error.errorCode) {
+                        "device_pending" -> "pending"
+                        "device_approved" -> "approved"
+                        "device_revoked" -> "revoked"
+                        "device_blocked", "device_suspended" -> "blocked"
+                        else -> "unknown"
+                    }
+                    auth.setSecurityStatus(status)
+                    terminalReady = false
+                    findViewById<Button>(R.id.nfcArea).isEnabled = false
+                    findViewById<TextView>(R.id.deviceStatusText).text = "Gerätestatus: $status"
+                    findViewById<TextView>(R.id.statusText).text = when (status) {
+                        "revoked" -> "Dieses Gerät wurde dauerhaft widerrufen."
+                        "blocked" -> "Dieses Gerät wurde gesperrt."
+                        "pending", "approved" -> "Freischaltung durch die Verwaltung erforderlich."
+                        else -> "Geräteauthentifizierung fehlgeschlagen."
+                    }
+                } else {
+                    terminalReady = auth.securityStatus() == "active"
+                    findViewById<Button>(R.id.nfcArea).isEnabled = terminalReady
+                    findViewById<TextView>(R.id.statusText).text =
+                        if (terminalReady) "Server nicht erreichbar; Buchungen bleiben unbestätigt und werden bei Verbindung erneut geprüft."
+                        else "Server nicht erreichbar oder Gerät noch nicht freigegeben."
+                }
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (NfcAdapter.ACTION_TAG_DISCOVERED == intent.action ||
-            NfcAdapter.ACTION_TECH_DISCOVERED == intent.action
+            NfcAdapter.ACTION_TECH_DISCOVERED == intent.action ||
+            NfcAdapter.ACTION_NDEF_DISCOVERED == intent.action
         ) {
             val tag = intent.getParcelableExtra<Tag>(NfcAdapter.EXTRA_TAG)
             handleTag(tag)
@@ -179,19 +249,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val intent = Intent(this, javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val pending = PendingIntent.getActivity(
+        // Reader mode delivers tags straight to this activity. The previous
+        // foreground-dispatch PendingIntent is blocked on Android 14+ (BAL) and
+        // silently dropped every scan, so no PendingIntent is used at all.
+        nfcAdapter?.enableReaderMode(
             this,
-            0,
-            intent,
-            PendingIntent.FLAG_MUTABLE
+            { tag -> runOnUiThread { handleTag(tag) } },
+            NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
+                NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V or
+                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
+            null
         )
-        nfcAdapter?.enableForegroundDispatch(this, pending, null, null)
         if (auth.deviceId().isNotBlank()) refreshTerminalStatus()
     }
 
     override fun onPause() {
-        nfcAdapter?.disableForegroundDispatch(this)
+        nfcAdapter?.disableReaderMode(this)
         super.onPause()
     }
 
@@ -201,6 +274,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleTag(tag: Tag?) {
+        if (!terminalReady) {
+            findViewById<TextView>(R.id.statusText).text =
+                "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
+            return
+        }
         val tagId = NfcReader.readTagId(tag)
         if (tagId.isBlank()) {
             findViewById<TextView>(R.id.statusText).text =
@@ -217,6 +295,11 @@ class MainActivity : AppCompatActivity() {
                 .put("deviceId", auth.deviceId())
                 .put("tagId", tagId)
                 .put("clientTime", Instant.now().toString())
+            val discoveryLogged = withContext(Dispatchers.IO) {
+                runCatching {
+                    TimeTrackingApi(this@MainActivity).logNfcDiscovery(tagId)
+                }.isSuccess
+            }
 
             try {
                 val resolved = withContext(Dispatchers.IO) {
@@ -234,11 +317,23 @@ class MainActivity : AppCompatActivity() {
                     val challenge = withContext(Dispatchers.IO) {
                         TimeTrackingApi(this@MainActivity).terminalChallenge(tagId)
                     }
-                    val deviceToken = auth.deviceToken()
-                    if (deviceToken.isBlank()) throw IllegalStateException("Gerätesekret fehlt")
+                    val secureProof = if (deviceIdentity.hasKeyPair()) {
+                        val message = listOf(
+                            "wwp-secure-tag-v1",
+                            auth.deviceId(),
+                            tagId,
+                            challenge.optString("challengeId"),
+                            challenge.optString("nonce")
+                        ).joinToString("\n")
+                        deviceIdentity.sign(message)
+                    } else {
+                        val deviceToken = auth.deviceToken()
+                        if (deviceToken.isBlank()) throw IllegalStateException("Geräteschlüssel fehlt")
+                        SecureTagReader.proof(deviceToken, challenge.optString("nonce"))
+                    }
                     payload
                         .put("challengeId", challenge.optString("challengeId"))
-                        .put("secureProof", SecureTagReader.proof(deviceToken, challenge.optString("nonce")))
+                        .put("secureProof", secureProof)
                 }
 
                 val receipt = withContext(Dispatchers.IO) {
@@ -255,7 +350,13 @@ class MainActivity : AppCompatActivity() {
                         "Keine Serverbestätigung erhalten."
                 }
             } catch (error: TimeTrackingApi.ApiException) {
-                if (tagType == "standard" && error.httpStatus >= 500) {
+                if (error.errorCode == "tag_not_found" || error.errorCode == "tag_employee_required" ||
+                    error.errorCode == "tag_already_assigned" || error.errorCode == "tag_site_mismatch"
+                ) {
+                    findViewById<TextView>(R.id.statusText).text =
+                        if (discoveryLogged) "NFC-Ausweis erkannt. Die UID liegt im Scan-Log der Verwaltung."
+                        else "NFC-Ausweis erkannt, Scan-Log momentan nicht erreichbar."
+                } else if (tagType == "standard" && error.httpStatus >= 500) {
                     withContext(Dispatchers.IO) {
                         SyncQueue.enqueue(this@MainActivity, operationId, payload)
                     }

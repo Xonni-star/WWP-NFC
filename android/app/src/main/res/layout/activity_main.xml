@@ -18,43 +18,48 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Gerät aktivieren"
+            android:text="Gerät registrieren"
             android:textSize="24sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Nur vom Administrator bereitgestellte Aktivierungsdaten eingeben."
+            android:text="Die App erstellt eine dauerhafte Geräte-ID und einen nicht exportierbaren Schlüssel im Android Keystore. Eine Mitarbeiteranmeldung ist nicht erforderlich. Nach der Registrierung muss die Verwaltung das Terminal freigeben."
             android:layout_marginTop="8dp" />
 
         <EditText
             android:id="@+id/serverUrl"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Server-URL"
+            android:hint="HTTPS-Server-URL"
             android:inputType="textUri"
             android:layout_marginTop="12dp" />
 
-        <EditText
-            android:id="@+id/deviceId"
+        <TextView
+            android:id="@+id/deviceIdText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Geräte-ID"
-            android:inputType="text" />
+            android:text="Geräte-ID wird bei Registrierung erzeugt."
+            android:textIsSelectable="true"
+            android:layout_marginTop="8dp" />
 
-        <EditText
-            android:id="@+id/deviceToken"
+        <TextView
+            android:id="@+id/setupStatusText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Einmaliges Gerätesekret"
-            android:inputType="textPassword" />
+            android:text=""
+            android:textSize="14sp"
+            android:textColor="#B00020"
+            android:visibility="gone"
+            android:accessibilityLiveRegion="polite"
+            android:layout_marginTop="8dp" />
 
         <Button
             android:id="@+id/connectButton"
             android:layout_width="match_parent"
             android:layout_height="56dp"
-            android:text="Gerät binden"
+            android:text="Sicher registrieren"
             android:layout_marginTop="12dp" />
     </LinearLayout>
 

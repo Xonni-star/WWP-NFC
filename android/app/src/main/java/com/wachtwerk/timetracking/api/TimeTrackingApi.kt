@@ -1,78 +1,254 @@
 package com.wachtwerk.timetracking.api
 
 import android.content.Context
+import android.util.Base64
 import com.wachtwerk.timetracking.auth.AuthSession
+import com.wachtwerk.timetracking.auth.DeviceIdentity
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
 
 class TimeTrackingApi(context: Context) {
     private val auth = AuthSession(context)
+    private val identity = DeviceIdentity(context, auth)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder().build()
 
-    fun terminalStatus(): JSONObject {
-        val response = terminalMutation("GET", "/api/time-tracking/terminal/status", null)
-        val json = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
-        if (!response.isSuccessful) throw ApiException(response.code, json.optString("error"))
-        return json
+    fun registerDevice(): JSONObject {
+        requireHttps()
+        val deviceId = identity.deviceId()
+        if (!identity.hasKeyPair()) {
+            val attestation = requestJson(
+                "POST",
+                "/api/time-tracking/devices/enrollment/attestation-challenge",
+                JSONObject().put("deviceId", deviceId).toString()
+            )
+            val encodedChallenge = attestation.optString("challenge")
+            val challengeBytes = runCatching {
+                Base64.decode(encodedChallenge, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            }.getOrNull()
+            identity.ensureKeyPair(challengeBytes)
+        }
+
+        val publicKey = identity.publicKeyBase64Url()
+        val metadata = identity.registrationMetadata()
+        val metadataCanonical = canonicalDeviceMetadata(metadata)
+        val attestationChain = JSONArray().apply {
+            identity.attestationChain().forEach { put(it) }
+        }
+        val enrollmentChallenge = try {
+            requestJson(
+                "POST",
+                "/api/time-tracking/devices/enrollment/challenge",
+                JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("publicKey", publicKey)
+                    .put("metadata", metadata)
+                    .put("attestationChain", attestationChain)
+                    .toString()
+            )
+        } catch (error: ApiException) {
+            if (error.httpStatus == 409) {
+                val status = terminalStatus()
+                auth.setEnrollmentComplete(true)
+                return status
+            }
+            throw error
+        }
+        val challengeId = enrollmentChallenge.optString("challengeId")
+        val nonce = enrollmentChallenge.optString("nonce")
+        if (challengeId.isBlank() || nonce.isBlank()) {
+            throw IllegalStateException("Registrierungs-Challenge vom Server ist unvollständig")
+        }
+        val proof = enrollmentProofMessage(deviceId, challengeId, nonce, publicKey, metadataCanonical)
+        val signature = identity.sign(proof)
+        return try {
+            val result = requestJson(
+                "POST",
+                "/api/time-tracking/devices/enrollment",
+                JSONObject()
+                    .put("deviceId", deviceId)
+                    .put("challengeId", challengeId)
+                    .put("signature", signature)
+                    .toString()
+            )
+            auth.setEnrollmentComplete(true)
+            result
+        } catch (error: ApiException) {
+            // A response may be lost after the server commits registration. Verify
+            // the existing key instead of creating a new identity or trusting ID alone.
+            if (error.httpStatus == 409) {
+                val status = terminalStatus()
+                auth.setEnrollmentComplete(true)
+                status
+            } else throw error
+        }
+    }
+
+    fun terminalStatus(): JSONObject = terminalMutation("GET", "/api/time-tracking/terminal/status", null)
+
+    fun updateDeviceInfo(): JSONObject {
+        if (!identity.hasKeyPair()) throw IllegalStateException("Kryptografische Geräteidentität fehlt")
+        val body = JSONObject().put("metadata", identity.registrationMetadata()).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/device/info", body)
     }
 
     fun resolveTag(tagId: String): JSONObject {
-        val body = JSONObject()
-            .put("tagId", tagId)
-            .toString()
-            .toRequestBody(jsonMediaType)
-        val response = terminalMutation("POST", "/api/time-tracking/terminal/resolve", body)
-        val json = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
-        if (!response.isSuccessful) throw ApiException(response.code, json.optString("error"))
-        return json
+        val body = JSONObject().put("tagId", tagId).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/resolve", body)
     }
 
     fun terminalChallenge(tagId: String): JSONObject {
-        val body = JSONObject()
-            .put("tagId", tagId)
-            .toString()
-            .toRequestBody(jsonMediaType)
-        val response = terminalMutation("POST", "/api/time-tracking/terminal/nfc/challenge", body)
-        val json = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
-        if (!response.isSuccessful) throw ApiException(response.code, json.optString("error"))
-        return json
+        val body = JSONObject().put("tagId", tagId).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/nfc/challenge", body)
     }
 
-    fun submitTerminalEvent(payload: JSONObject): JSONObject {
-        val response = terminalMutation(
-            "POST",
-            "/api/time-tracking/terminal/events/book",
-            payload.toString().toRequestBody(jsonMediaType)
-        )
-        val json = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
-        if (!response.isSuccessful) throw ApiException(response.code, json.optString("error"))
-        return json
+    fun logNfcDiscovery(tagId: String): JSONObject {
+        val body = JSONObject().put("tagId", tagId).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/nfc/discover", body)
     }
+
+    fun submitTerminalEvent(payload: JSONObject): JSONObject =
+        terminalMutation("POST", "/api/time-tracking/terminal/events/book", payload.toString())
 
     fun syncTerminalBatch(operations: JSONArray): JSONObject {
-        val body = JSONObject().put("operations", operations).toString().toRequestBody(jsonMediaType)
-        val response = terminalMutation("POST", "/api/time-tracking/terminal/sync/batch", body)
+        val body = JSONObject().put("operations", operations).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/sync/batch", body)
+    }
+
+    private fun terminalMutation(method: String, path: String, bodyText: String?): JSONObject {
+        requireHttps()
+        val deviceId = auth.deviceId()
+        if (deviceId.isBlank()) throw IllegalStateException("Geräte-ID fehlt; Gerät bitte registrieren.")
+        val bodyBytes = bodyText?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+        val headers = linkedMapOf("X-Device-Id" to deviceId)
+        if (identity.hasKeyPair()) {
+            val bodyHash = sha256Hex(bodyBytes)
+            val challengeRequest = JSONObject()
+                .put("method", method)
+                .put("path", path)
+                .put("bodyHash", bodyHash)
+                .toString()
+            val challenge = requestJson(
+                "POST",
+                "/api/time-tracking/terminal/auth/challenge",
+                challengeRequest,
+                mapOf("X-Device-Id" to deviceId)
+            )
+            val challengeId = challenge.optString("challengeId")
+            val nonce = challenge.optString("nonce")
+            if (challengeId.isBlank() || nonce.isBlank()) {
+                throw IllegalStateException("Geräte-Challenge vom Server ist unvollständig")
+            }
+            val message = authChallengeMessage(challengeId, nonce, method, path, bodyHash)
+            headers["X-Device-Challenge"] = challengeId
+            headers["X-Device-Signature"] = identity.sign(message)
+        } else {
+            val token = auth.deviceToken()
+            if (token.isBlank()) throw IllegalStateException("Geräteschlüssel fehlt; bitte Gerät registrieren.")
+            headers["X-Device-Token"] = token
+        }
+        return requestJson(method, path, bodyText, headers)
+    }
+
+    private fun requestJson(
+        method: String,
+        path: String,
+        bodyText: String?,
+        headers: Map<String, String> = emptyMap()
+    ): JSONObject {
+        val builder = Request.Builder().url(auth.serverUrl().trimEnd('/') + path)
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        val request = if (method == "POST") {
+            val body = (bodyText ?: "{}").toByteArray(Charsets.UTF_8).toRequestBody(jsonMediaType)
+            builder.post(body).build()
+        } else {
+            builder.get().build()
+        }
+        val response = client.newCall(request).execute()
         val json = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
-        if (!response.isSuccessful) throw ApiException(response.code, json.optString("error"))
+        if (!response.isSuccessful) {
+            throw ApiException(
+                response.code,
+                json.optString("code").takeIf { it.isNotBlank() },
+                json.optString("error").ifBlank { "HTTP ${response.code}" }
+            )
+        }
         return json
     }
 
-    private fun terminalMutation(method: String, path: String, body: okhttp3.RequestBody?): Response {
-        val builder = Request.Builder()
-            .url(auth.serverUrl() + path)
-        val deviceId = auth.deviceId()
-        val deviceToken = auth.deviceToken()
-        if (deviceId.isNotBlank()) builder.header("X-Device-Id", deviceId)
-        if (deviceToken.isNotBlank()) builder.header("X-Device-Token", deviceToken)
-        val request = if (method == "POST") builder.post(body ?: "{}".toRequestBody(jsonMediaType)).build() else builder.get().build()
-        return client.newCall(request).execute()
+    private fun canonicalDeviceMetadata(metadata: JSONObject): String {
+        val normalized = JSONObject()
+        val bounds = linkedMapOf(
+            "androidId" to 128,
+            "manufacturer" to 100,
+            "model" to 100,
+            "androidVersion" to 40,
+            "appVersion" to 40,
+            "securityPatch" to 20
+        )
+        bounds.forEach { (field, limit) ->
+            val raw = metadata.opt(field)
+            val text = if (raw == null || raw == JSONObject.NULL) "" else raw.toString()
+                .trim()
+                .replace(Regex("[\\u0000-\\u001f\\u007f]"), "")
+                .take(limit)
+            normalized.put(field, text.ifBlank { JSONObject.NULL })
+        }
+        val reported = metadata.optString("keySecurityLevel", "unknown")
+        val level = reported.takeIf { it in setOf("software", "hardware", "strongbox", "unknown") } ?: "unknown"
+        normalized.put("keySecurityLevel", level.lowercase(Locale.ROOT))
+        return normalized.toString()
     }
 
-    class ApiException(val httpStatus: Int, message: String) : Exception(message)
+    private fun enrollmentProofMessage(
+        deviceId: String,
+        challengeId: String,
+        nonce: String,
+        publicKey: String,
+        metadataCanonical: String
+    ): String {
+        val keyHash = sha256Hex(publicKey.toByteArray(Charsets.UTF_8))
+        val metadataHash = sha256Hex(metadataCanonical.toByteArray(Charsets.UTF_8))
+        return listOf(
+            "wwp-device-enrollment-v1",
+            deviceId,
+            challengeId,
+            nonce,
+            "key-sha256:$keyHash",
+            "metadata-sha256:$metadataHash"
+        ).joinToString("\n")
+    }
+
+    private fun authChallengeMessage(
+        challengeId: String,
+        nonce: String,
+        method: String,
+        path: String,
+        bodyHash: String
+    ): String = listOf(
+        "wwp-device-auth-v1",
+        "$challengeId:$nonce",
+        method.uppercase(Locale.ROOT),
+        path,
+        "sha256:$bodyHash"
+    ).joinToString("\n")
+
+    private fun sha256Hex(value: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(value).joinToString("") { "%02x".format(it) }
+
+    private fun requireHttps() {
+        val url = auth.serverUrl()
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        if (uri?.scheme?.equals("https", ignoreCase = true) != true || uri.host.isNullOrBlank()) {
+            throw IllegalStateException("Server-URL muss HTTPS verwenden (https://…).")
+        }
+    }
+
+    class ApiException(val httpStatus: Int, val errorCode: String?, message: String) : Exception(message)
 }
