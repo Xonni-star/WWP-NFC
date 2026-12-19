@@ -429,7 +429,7 @@
     const worked=summary.reduce((n,s)=>n+(s.workedMinutes||0),0);
     const planned=summary.reduce((n,s)=>n+(s.plannedMinutes||0),0);
     const balance=summary.reduce((n,s)=>n+(s.balanceMinutes||0),0);
-    const summaryRows=summary.map(s=>`<tr><td>${fmtDate(dateObj(s.date),{weekday:'short',day:'2-digit',month:'short'})}</td><td>${fmtEventTime(s.checkIn)}</td><td>${fmtEventTime(s.checkOut)}</td><td>${minutesLabel(s.breakMinutes)}</td><td>${minutesLabel(s.workedMinutes)}</td><td>${minutesLabel(s.plannedMinutes)}</td><td>${minutesLabel(s.balanceMinutes)}</td><td>${s.status==='closed'?pill('Abgeschlossen','green'):s.status==='open'?pill('Läuft','orange'):pill('Unvollständig','gray')}</td></tr>`).join('');
+    const summaryRows=summary.map(s=>`<tr><td>${fmtDate(dateObj(s.date),{weekday:'short',day:'2-digit',month:'short'})}</td><td>${(s.siteIds||[]).map(sid=>safe(siteLabel(sid))).join('<br>')||'—'}</td><td>${fmtEventTime(s.checkIn)}</td><td>${fmtEventTime(s.checkOut)}</td><td>${minutesLabel(s.breakMinutes)}</td><td>${minutesLabel(s.workedMinutes)}</td><td>${minutesLabel(s.plannedMinutes)}</td><td>${minutesLabel(s.balanceMinutes)}</td><td>${s.status==='closed'?pill('Abgeschlossen','green'):s.status==='open'?pill('Läuft','orange'):pill('Unvollständig','gray')}</td></tr>`).join('');
     const eventRows=events.slice().reverse().map(ev=>`<tr><td>${fmtChangeTime(ev.server_time)}</td><td>${safe(ev.event_type)}</td><td>${safe(ev.state_after)}</td><td>${safe(ev.site_id||'—')}</td><td>${safe(ev.device_id||'—')}</td></tr>`).join('');
     return `<div class="grid cards-grid me-stats">
       <div class="card"><div class="eyebrow">GELEISTET (MONAT)</div><div class="me-big">${minutesLabel(worked)}</div><p>${summary.length} Tage mit Buchungen</p></div>
@@ -437,7 +437,7 @@
       <div class="card"><div class="eyebrow">SALDO</div><div class="me-big">${minutesLabel(balance)}</div><p>geleistet minus geplant</p></div>
     </div>
     <section class="panel table-panel"><div class="panel-head"><div><h2>Anwesenheiten</h2><p>Kommen, Gehen, Pausen und Stunden pro Tag – ${safe(report.from)} bis ${safe(report.to)}</p></div></div>
-    <div class="data-table-wrap"><table><thead><tr><th>TAG</th><th>GEKOMMEN</th><th>GEGANGEN</th><th>PAUSE</th><th>GELEISTET</th><th>GEPLANT</th><th>SALDO</th><th>STATUS</th></tr></thead><tbody>${summaryRows||'<tr><td colspan="8"><div class="empty-state">Keine Buchungen in diesem Monat.</div></td></tr>'}</tbody></table></div></section>
+    <div class="data-table-wrap"><table><thead><tr><th>TAG</th><th>OBJEKT</th><th>GEKOMMEN</th><th>GEGANGEN</th><th>PAUSE</th><th>GELEISTET</th><th>GEPLANT</th><th>SALDO</th><th>STATUS</th></tr></thead><tbody>${summaryRows||'<tr><td colspan="9"><div class="empty-state">Keine Buchungen in diesem Monat.</div></td></tr>'}</tbody></table></div></section>
     <section class="panel table-panel"><div class="panel-head"><div><h2>Buchungen im Detail</h2><p>Jedes serverbestätigte Ereignis</p></div></div>
     <div class="data-table-wrap"><table><thead><tr><th>ZEIT</th><th>EREIGNIS</th><th>ZUSTAND</th><th>OBJEKT</th><th>GERÄT</th></tr></thead><tbody>${eventRows||'<tr><td colspan="5"><div class="empty-state">Keine Einzelbuchungen.</div></td></tr>'}</tbody></table></div></section>`;
   }
