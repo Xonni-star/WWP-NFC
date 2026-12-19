@@ -33,7 +33,8 @@ test('address lookup goes through the server, not directly to a third party from
 
 test('the server proxies and caches map tiles so the browser is not blocked by the provider', () => {
   assert.match(index, /\/api\/map-tile/);
-  assert.match(index, /basemaps\.cartocdn\.com/);
+  assert.match(index, /a\.tile\.openstreetmap\.fr/);
+  assert.doesNotMatch(index, /basemaps\.cartocdn\.com/);
   const tileRoute = index.slice(index.indexOf("'/api/map-tile"), index.indexOf("'/api/map-tile") + 2500);
   assert.match(tileRoute, /tileCache|Map\(/);
   assert.match(tileRoute, /image\/png|Content-Type/);

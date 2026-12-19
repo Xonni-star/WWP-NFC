@@ -199,7 +199,7 @@ app.get('/api/map-tile/:z/:x/:y', requireSession(true), async (req, res) => {
     return res.send(cached);
   }
   try {
-    const response = await fetch(`https://basemaps.cartocdn.com/light_all/${z}/${x}/${y}.png`, {
+    const response = await fetch(`https://a.tile.openstreetmap.fr/hot/${z}/${x}/${y}.png`, {
       headers: { 'User-Agent': 'Wachtwerk-Admin/1.0 (admin@alfasecuritysoft.com)' },
       signal: AbortSignal.timeout(8000)
     });
