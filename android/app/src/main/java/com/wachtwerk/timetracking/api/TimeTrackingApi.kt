@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import com.wachtwerk.timetracking.auth.AuthSession
 import com.wachtwerk.timetracking.auth.DeviceIdentity
+import com.wachtwerk.timetracking.location.TerminalLocation
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -13,7 +14,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Locale
 
-class TimeTrackingApi(context: Context) {
+class TimeTrackingApi(private val context: Context) {
     private val auth = AuthSession(context)
     private val identity = DeviceIdentity(context, auth)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -116,6 +117,8 @@ class TimeTrackingApi(context: Context) {
     fun submitTerminalEvent(payload: JSONObject, requestedAction: String? = null): JSONObject {
         val body = JSONObject(payload.toString())
         if (requestedAction != null) body.put("requestedAction", requestedAction)
+        // The server checks this position against the device geofence.
+        TerminalLocation.current(context)?.let { body.put("position", it) }
         return terminalMutation("POST", "/api/time-tracking/terminal/events/book", body.toString())
     }
 
