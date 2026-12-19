@@ -662,13 +662,13 @@
     const tiles=[];
     for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
       const x=worldX+dx, y=worldY+dy;
-      tiles.push(`<img class="site-map-tile" src="https://tile.openstreetmap.org/${zoom}/${x}/${y}.png" alt="" style="left:calc(50% + ${dx*tile}px - ${tile/2}px);top:calc(50% + ${dy*tile}px - ${tile/2}px)">`);
+      tiles.push(`<img class="site-map-tile" src="/api/map-tile/${zoom}/${x}/${y}" alt="" style="left:calc(50% + ${dx*tile}px - ${tile/2}px);top:calc(50% + ${dy*tile}px - ${tile/2}px)">`);
     }
     return `<div class="form-field wide"><label>Standort auf der Karte</label>
       <div class="site-map" id="siteMap" data-zoom="${zoom}" role="application" aria-label="Karte: Standort durch Antippen setzen">
         ${tiles.join('')}
         ${hasPos?`<div class="site-map-marker" style="left:50%;top:50%"><span class="site-map-ring" style="width:${Math.max(28,Math.min(240,radius/2))}px;height:${Math.max(28,Math.min(240,radius/2))}px"></span></div>`:''}
-        <span class="site-map-attribution">© OpenStreetMap</span>
+        <span class="site-map-attribution">© OpenStreetMap · CARTO</span>
       </div>
       <div class="form-help">Auf die Karte tippen setzt den Objektstandort. Der Radius kommt aus der Terminal-Einstellung (Geräteverwaltung → Radius); der Ring zeigt ihn hier zur Orientierung.</div>
       <div class="button-row" style="margin-top:6px"><button type="button" class="btn btn-sm" data-action="geocode-site">📍 Aus Adresse ermitteln</button></div>

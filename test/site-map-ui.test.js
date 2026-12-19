@@ -9,7 +9,9 @@ const index = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 
 test('the object form embeds a map to place the geofence', () => {
   assert.match(app, /id="siteMap"/);
   assert.match(app, /function siteMapHTML|siteMapHTML\(/);
-  assert.match(app, /tile\.openstreetmap\.org/);
+  // Tiles come from our own server, never straight from a tile provider.
+  assert.match(app, /\/api\/map-tile\//);
+  assert.doesNotMatch(app, /src="https:\/\/tile\.openstreetmap\.org/);
 });
 
 test('the map shows the configured radius as a circle', () => {
@@ -27,4 +29,12 @@ test('clicking the map sets latitude and longitude of the form', () => {
 test('address lookup goes through the server, not directly to a third party from the browser', () => {
   assert.match(index, /\/api\/geocode/);
   assert.match(index, /nominatim\.openstreetmap\.org/);
+});
+
+test('the server proxies and caches map tiles so the browser is not blocked by the provider', () => {
+  assert.match(index, /\/api\/map-tile/);
+  assert.match(index, /basemaps\.cartocdn\.com/);
+  const tileRoute = index.slice(index.indexOf("'/api/map-tile"), index.indexOf("'/api/map-tile") + 2500);
+  assert.match(tileRoute, /tileCache|Map\(/);
+  assert.match(tileRoute, /image\/png|Content-Type/);
 });

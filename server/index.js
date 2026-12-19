@@ -36,7 +36,7 @@ app.use(helmet({
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", 'data:', 'https://tile.openstreetmap.org'],
+      imgSrc: ["'self'", 'data:'],
       fontSrc: ["'self'"],
       connectSrc: ["'self'"],
       objectSrc: ["'none'"],
@@ -178,6 +178,40 @@ app.get('/api/health', async (_req, res) => {
     res.json({ ok: true, service: 'wachtwerk-pro', version: '2.2.0' });
   } catch (_) {
     res.status(503).json({ ok: false });
+  }
+});
+
+// Map tiles for the site map. Proxied and cached by the server so the browser
+// only talks to this host and the tile provider's usage policy is respected.
+const tileCache = new Map();
+const TILE_CACHE_LIMIT = 400;
+app.get('/api/map-tile/:z/:x/:y', requireSession(true), async (req, res) => {
+  const z = Number(req.params.z), x = Number(req.params.x), y = Number(req.params.y);
+  if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y) ||
+      z < 1 || z > 19 || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) {
+    return res.status(400).json({ error: 'Ungültige Kachelkoordinaten' });
+  }
+  const key = `${z}/${x}/${y}`;
+  const cached = tileCache.get(key);
+  if (cached) {
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(cached);
+  }
+  try {
+    const response = await fetch(`https://basemaps.cartocdn.com/light_all/${z}/${x}/${y}.png`, {
+      headers: { 'User-Agent': 'Wachtwerk-Admin/1.0 (admin@alfasecuritysoft.com)' },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) return res.status(502).json({ error: 'Kartenkachel nicht verfügbar' });
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (tileCache.size >= TILE_CACHE_LIMIT) tileCache.delete(tileCache.keys().next().value);
+    tileCache.set(key, buffer);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buffer);
+  } catch (_) {
+    res.status(502).json({ error: 'Kartenkachel nicht verfügbar' });
   }
 });
 
