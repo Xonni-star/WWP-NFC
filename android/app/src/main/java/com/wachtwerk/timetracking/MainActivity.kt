@@ -387,6 +387,9 @@ class MainActivity : AppCompatActivity() {
                 val localConflicts = withContext(Dispatchers.IO) {
                     SyncQueue.conflictCount(this@MainActivity)
                 }
+                SyncQueue.lastError?.let { reason ->
+                    findViewById<TextView>(R.id.statusText).text = "Serverhinweis: $reason"
+                }
                 setChip(
                     findViewById(R.id.syncText),
                     if (localConflicts > 0) "Sync: $localPending · $localConflicts Konf."
@@ -496,7 +499,12 @@ class MainActivity : AppCompatActivity() {
                 NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
             null
         )
-        if (auth.deviceId().isNotBlank()) refreshTerminalStatus()
+        if (auth.deviceId().isNotBlank()) {
+            // Drain a backlog from an offline phase right away instead of
+            // waiting for the 15-minute periodic worker.
+            com.wachtwerk.timetracking.offline.SyncScheduler.requestImmediateSync(this)
+            refreshTerminalStatus()
+        }
     }
 
     override fun onPause() {
