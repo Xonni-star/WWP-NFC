@@ -189,6 +189,7 @@ tbody tr:hover{background:#f8fbff}
 .matrix.template-matrix .coverage-group td{background:var(--navy-900);color:#eaf2fb;letter-spacing:.02em}
 .matrix.template-matrix .coverage-row td{background:#fcfdff}
 .matrix.template-matrix .coverage-row td:first-child{color:var(--text);background:#fcfdff}
+.matrix.template-matrix .coverage-row td.coverage-cell-open{background:var(--red-soft);color:var(--red);font-weight:700}
 .coverage-shift{color:var(--text)}
 .coverage-time{color:var(--text-muted)}
 .matrix-summary{color:var(--text-muted)}
