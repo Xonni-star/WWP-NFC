@@ -94,6 +94,11 @@
   body.print-matrix table.matrix.template-matrix .matrix-person small{display:none!important}
   body.print-matrix table.matrix.template-matrix .matrix-person{gap:0!important}
   body.print-matrix table.matrix.template-matrix .matrix-person b{font-size:5.5pt!important;line-height:1.15!important}
+  /* Flachere Zeilen: feste Mindesthöhen und großzügige Zellabstände entfallen. */
+  body.print-matrix table.matrix.template-matrix .person-row{height:auto!important}
+  body.print-matrix table.matrix.template-matrix .person-row td{padding:.25mm .2mm!important;height:auto!important;line-height:1.05!important}
+  body.print-matrix table.matrix.template-matrix .coverage-row td{height:auto!important;padding:.25mm .2mm!important;line-height:1.05!important}
+  body.print-matrix table.matrix.template-matrix thead th{padding:.3mm .2mm!important;line-height:1.05!important}
   body.print-matrix #matrix-panel{padding-bottom:1mm!important}
 }
 
