@@ -36,7 +36,7 @@ app.use(helmet({
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", 'data:'],
+      imgSrc: ["'self'", 'data:', 'https://tile.openstreetmap.org'],
       fontSrc: ["'self'"],
       connectSrc: ["'self'"],
       objectSrc: ["'none'"],
@@ -179,6 +179,24 @@ app.get('/api/health', async (_req, res) => {
   } catch (_) {
     res.status(503).json({ ok: false });
   }
+});
+
+// Address lookup for the site map. Proxied through the server so the browser
+// never talks to a third party directly and the user agent policy is kept.
+app.get('/api/geocode', requireSession(true), async (req, res, next) => {
+  try {
+    const query = String(req.query.q || '').trim().slice(0, 200);
+    if (query.length < 3) return res.status(400).json({ error: 'Adresse zu kurz' });
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1&countrycodes=de`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'Wachtwerk-Admin/1.0 (admin@alfasecuritysoft.com)', 'Accept-Language': 'de' },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) return res.status(502).json({ error: 'Adressdienst nicht erreichbar' });
+    const results = await response.json();
+    if (!Array.isArray(results) || !results.length) return res.status(404).json({ error: 'Adresse nicht gefunden' });
+    res.json({ latitude: Number(results[0].lat), longitude: Number(results[0].lon), displayName: results[0].display_name || '' });
+  } catch (err) { next(err); }
 });
 
 // Caddy fragt hier vor der Zertifikatsausstellung, ob die Domain freigegeben ist.
