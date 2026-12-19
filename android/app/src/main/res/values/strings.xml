@@ -23,7 +23,7 @@
 
     <string name="action_check_in">Kommen</string>
     <string name="action_check_out">Gehen</string>
-    <string name="action_hint_auto">Bitte zuerst Kommen, Gehen oder Pause auswählen – der Ausweis bucht dann diese Aktion.</string>
+    <string name="action_hint_auto">Bitte Kommen, Gehen oder Pause wählen.</string>
     <string name="action_hint_check_in">Kommen ausgewählt – jetzt Ausweis vorhalten.</string>
     <string name="action_hint_check_out">Gehen ausgewählt – jetzt Ausweis vorhalten.</string>
     <string name="action_hint_break">Pause ausgewählt – Ausweis vorhalten startet oder beendet die Pause.</string>
