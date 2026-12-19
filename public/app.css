@@ -416,3 +416,18 @@ html.is-site-lead .notice-strip.scope-hint{border-color:#f2d9a8;background:#fff8
 @media print{body.print-matrix .matrix-logo{display:none}}
 .change-dismissed td{opacity:.5}
 .change-panel .table-actions{font-size:.8rem}
+
+/* ---------- Druck der Zeiterfassung ---------- */
+@media print{
+  body.print-time-report .sidebar,body.print-time-report .topbar,body.print-time-report .legal-footer{display:none!important}
+  body.print-time-report .app-shell,body.print-time-report .main-area,body.print-time-report #page{
+    display:block!important;width:100%!important;max-width:none!important;margin:0!important;padding:0!important;background:#fff!important;overflow:visible!important}
+  body.print-time-report .page-heading .btn,body.print-time-report .btn,body.print-time-report .notice-strip,body.print-time-report .toast-root{display:none!important}
+  body.print-time-report .panel,body.print-time-report .card{border:1px solid #cbd5e1!important;box-shadow:none!important;break-inside:avoid}
+  body.print-time-report .data-table-wrap{overflow:visible!important}
+  body.print-time-report table{width:100%!important;font-size:8pt}
+  body.print-time-report th,body.print-time-report td{padding:3px 5px!important;white-space:normal!important}
+  body.print-time-report .me-stats{display:flex!important;gap:8px}
+  body.print-time-report .me-stats .card{flex:1}
+  body.print-time-report .pill{border:1px solid #94a3b8!important}
+}
