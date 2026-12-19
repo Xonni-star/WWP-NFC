@@ -50,7 +50,7 @@
 @media print{
   body.print-matrix{background:#fff!important;color:#111!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   body.print-matrix .sidebar,body.print-matrix .topbar,body.print-matrix #page>.page-heading,
-  body.print-matrix #page>.notice-strip,body.print-matrix #page>.table-panel{display:none!important}
+  body.print-matrix .legal-footer,body.print-matrix #page>.notice-strip,body.print-matrix #page>.table-panel{display:none!important}
   body.print-matrix .app-shell,body.print-matrix .main-area,body.print-matrix #page{
     display:block!important;width:100%!important;max-width:none!important;margin:0!important;padding:0!important;overflow:visible!important;background:#fff!important}
   body.print-matrix #matrix-panel{margin:0!important;padding:0!important;border:0!important;box-shadow:none!important;overflow:visible!important}
