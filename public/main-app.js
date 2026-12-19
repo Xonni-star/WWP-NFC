@@ -668,7 +668,7 @@
       <div class="site-map" id="siteMap" data-zoom="${zoom}" role="application" aria-label="Karte: Standort durch Antippen setzen">
         ${tiles.join('')}
         ${hasPos?`<div class="site-map-marker" style="left:50%;top:50%"><span class="site-map-ring" style="width:${Math.max(28,Math.min(240,radius/2))}px;height:${Math.max(28,Math.min(240,radius/2))}px"></span></div>`:''}
-        <span class="site-map-attribution">© OpenStreetMap · CARTO</span>
+        <span class="site-map-attribution">© OpenStreetMap-Mitwirkende</span>
       </div>
       <div class="form-help">Auf die Karte tippen setzt den Objektstandort. Der Radius kommt aus der Terminal-Einstellung (Geräteverwaltung → Radius); der Ring zeigt ihn hier zur Orientierung.</div>
       <div class="button-row" style="margin-top:6px"><button type="button" class="btn btn-sm" data-action="geocode-site">📍 Aus Adresse ermitteln</button></div>
