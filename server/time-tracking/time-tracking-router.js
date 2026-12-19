@@ -1167,6 +1167,33 @@ function createTimeTrackingRouter(options) {
     }
   });
 
+  router.delete('/tags/:id', authedMutation, async (req, res, next) => {
+    try {
+      if (!['management', 'admin'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Tag-Verwaltungsberechtigung' });
+      const id = safeText(req.params.id, 200);
+      const existing = await pool.query('SELECT id FROM time_tracking_tags WHERE id=$1', [id]);
+      if (!existing.rows.length) return res.status(404).json({ error: 'Tag nicht gefunden' });
+      try {
+        await pool.query('DELETE FROM time_tracking_tags WHERE id=$1', [id]);
+      } catch (error) {
+        if (error.code === '23503') {
+          return res.status(409).json({
+            error: 'Tag wird noch von Buchungen, Challenges oder einem Terminal verwendet und kann nicht gelöscht werden. Bitte stattdessen sperren.',
+            code: 'tag_in_use'
+          });
+        }
+        throw error;
+      }
+      await pool.query(
+        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+        [req.session.user_id, 'time_tracking_tag_deleted', { tagId: id }]
+      );
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.post('/nfc/challenge', authedMutation, async (req, res, next) => {
     try {
       if (!['management', 'admin', 'dispatcher', 'site_lead', 'employee'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });

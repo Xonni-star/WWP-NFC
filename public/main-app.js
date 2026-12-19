@@ -16,7 +16,7 @@
     'request-withdraw','request-approve','request-reject','add-shift-model','remove-shift-model','remove-temp-assignment',
     'add-temp-assignment','remove-logo','clear-smtp-pass','clear-highlights','toggle-change-highlight','ack-changes',
     'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account',
-    'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','new-time-tag','assign-time-tag','register-discovered-tag',
+    'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
     'request-time-correction','approve-time-correction','reject-time-correction'
   ]);
   const isMutatingAction=a=>mutatingActions.has(a);
@@ -503,7 +503,9 @@
     const canManageTags=staff&&['management','admin'].includes(currentRole());
     const tagRows=(tt.tags||[]).map(t=>{
       const assignmentAction=canManageTags?`<button class="btn btn-sm" data-action="assign-time-tag" data-id="${safe(t.id)}">Mitarbeiter zuweisen</button>`:'—';
-      return `<tr><td>${safe(t.id)}</td><td>${t.tag_type==='secure'?pill('Sicherer Tag','blue'):pill('Standard-NFC','orange')}</td><td>${safe(t.label||'—')}</td><td>${safe(t.site_id?siteLabel(t.site_id):'Alle zugeordneten Objekte')}</td><td>${t.employee_id?safe(employeeBy(t.employee_id)?fullName(employeeBy(t.employee_id)):t.employee_id):'Nicht persönlich gebunden'}</td><td>${pill(t.status,t.status==='active'?'green':'gray')}</td><td>${assignmentAction}</td></tr>`;
+      const tagStatusAction=canManageTags?`<button class="btn btn-sm" data-action="toggle-time-tag" data-id="${safe(t.id)}" data-status="${t.status==='active'?'suspended':'active'}">${t.status==='active'?'Sperren':'Entsperren'}</button>`:'';
+      const tagDeleteAction=canManageTags?`<button class="btn btn-sm" data-action="delete-time-tag" data-id="${safe(t.id)}">Löschen</button>`:'';
+      return `<tr><td>${safe(t.id)}</td><td>${t.tag_type==='secure'?pill('Sicherer Tag','blue'):pill('Standard-NFC','orange')}</td><td>${safe(t.label||'—')}</td><td>${safe(t.site_id?siteLabel(t.site_id):'Alle zugeordneten Objekte')}</td><td>${t.employee_id?safe(employeeBy(t.employee_id)?fullName(employeeBy(t.employee_id)):t.employee_id):'Nicht persönlich gebunden'}</td><td>${pill(t.status,t.status==='active'?'green':'gray')}</td><td>${assignmentAction}${tagStatusAction}${tagDeleteAction}</td></tr>`;
     }).join('');
     const tagDiscoveryRows=(tt.tagDiscoveries||[]).map(d=>{
       const storedTag=(tt.tags||[]).find(t=>String(t.id).toUpperCase()===String(d.tag_id).toUpperCase());
@@ -1091,6 +1093,31 @@
           const history=(data.history||[]).map(h=>`<li>${fmtChangeTime(h.created_at)} · ${safe(h.action)} · ${safe(JSON.stringify(h.detail||{}))}</li>`).join('');
           showInfoModal('Geräteverlauf',history?`<ul>${history}</ul>`:'<p>Noch keine Geräteaktionen protokolliert.</p>',true);
         }catch(err){toast(err.message||'Verlauf konnte nicht geladen werden',true);}
+      })();
+      break;
+    }
+    case'toggle-time-tag':{
+      (async()=>{
+        try{
+          const res=await fetch(`/api/time-tracking/tags/${encodeURIComponent(idv)}`,{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({status:el.dataset.status})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Status konnte nicht geändert werden');
+          await refreshTimeTracking();render();
+          toast(el.dataset.status==='suspended'?'NFC-Ausweis gesperrt.':'NFC-Ausweis wieder aktiv.');
+        }catch(err){toast(err.message||'Status konnte nicht geändert werden',true);}
+      })();
+      break;
+    }
+    case'delete-time-tag':{
+      if(!confirm(`NFC-Ausweis ${idv} wirklich löschen?`))break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/time-tracking/tags/${encodeURIComponent(idv)}`,{method:'DELETE',headers:{'X-CSRF-Token':csrfToken}});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'NFC-Ausweis konnte nicht gelöscht werden');
+          await refreshTimeTracking();render();
+          toast('NFC-Ausweis gelöscht.');
+        }catch(err){toast(err.message||'NFC-Ausweis konnte nicht gelöscht werden',true);}
       })();
       break;
     }
