@@ -1204,13 +1204,16 @@
     const newLat=startLat-dy*scale*Math.cos(startLat*Math.PI/180);
     latInput.value=newLat.toFixed(6);
     lonInput.value=newLon.toFixed(6);
-    const modal=map.closest('.modal-body');
-    if(modal){
-      const replacement=document.createElement('div');
-      replacement.innerHTML=siteMapHTML({latitude:latInput.value,longitude:lonInput.value,geofenceRadiusM:150});
-      const fresh=replacement.querySelector('.site-map');
-      if(fresh)map.replaceWith(fresh);
+    // Move only the marker: re-rendering the map would re-centre it under the finger.
+    let marker=map.querySelector('.site-map-marker');
+    if(!marker){
+      marker=document.createElement('div');
+      marker.className='site-map-marker';
+      marker.innerHTML='<span class="site-map-ring" style="width:75px;height:75px"></span>';
+      map.appendChild(marker);
     }
+    marker.style.left=`${e.clientX-rect.left}px`;
+    marker.style.top=`${e.clientY-rect.top}px`;
   });
   document.addEventListener('click',e=>{const nav=e.target.closest('[data-nav],.nav-item');if(nav){navigate(nav.dataset.nav||nav.dataset.view);return;}const target=e.target.closest('[data-action]');if(!target)return;if(target.dataset.action==='backdrop-close'&&e.target!==target)return;action(target);});
   document.addEventListener('submit',async e=>{
