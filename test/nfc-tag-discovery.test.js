@@ -76,6 +76,21 @@ test('Android terminal offers explicit Kommen/Gehen selection before scanning', 
   assert.match(api, /requestedAction/);
 });
 
+test('the terminal offers a Pause button and never books without an explicit choice', () => {
+  const layout = fs.readFileSync(
+    path.join(repo, 'android', 'app', 'src', 'main', 'res', 'layout', 'activity_main.xml'),
+    'utf8'
+  );
+  assert.match(layout, /android:id="@\+id\/pauseButton"[\s\S]*?android:text="Pause"/);
+  const scanHandler = activity.slice(activity.indexOf('private fun handleTag'), activity.indexOf('private fun terminalActionLabel'));
+  // The scan must abort before submitting when no action was selected.
+  const guard = scanHandler.indexOf('pendingRequestedAction == null');
+  const submit = scanHandler.indexOf('submitTerminalEvent');
+  assert.ok(guard >= 0, 'handleTag must check for a missing selection');
+  assert.ok(guard < submit, 'the guard must run before the booking is submitted');
+  assert.match(scanHandler, /Bitte zuerst/);
+});
+
 test('a discovery whose tag is registered under any letter case is never shown as unregistered', () => {
   assert.match(app, /!d\.registered\?'Noch nicht registriert'/);
   assert.match(app, /String\(t\.id\)\.toUpperCase\(\)===String\(d\.tag_id\)\.toUpperCase\(\)/);

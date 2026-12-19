@@ -231,6 +231,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.checkInButton).setOnClickListener { selectRequestedAction("check_in") }
         findViewById<Button>(R.id.checkOutButton).setOnClickListener { selectRequestedAction("check_out") }
+        findViewById<Button>(R.id.pauseButton).setOnClickListener { selectRequestedAction("break") }
     }
 
     private fun playStartSequence() {
@@ -282,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.pendingActionText).text = when (pendingRequestedAction) {
             "check_in" -> getString(R.string.action_hint_check_in)
             "check_out" -> getString(R.string.action_hint_check_out)
+            "break" -> getString(R.string.action_hint_break)
             else -> getString(R.string.action_hint_auto)
         }
         val enabled = terminalReady
@@ -293,9 +295,14 @@ class MainActivity : AppCompatActivity() {
             isEnabled = enabled
             isSelected = pendingRequestedAction == "check_out"
         }
+        findViewById<Button>(R.id.pauseButton).apply {
+            isEnabled = enabled
+            isSelected = pendingRequestedAction == "break"
+        }
         val tone = when (pendingRequestedAction) {
             "check_in" -> "success"
             "check_out" -> "warning"
+            "break" -> "neutral"
             else -> "neutral"
         }
         val accent = when (tone) {
@@ -305,6 +312,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.checkInButton).setTextColor(getColor(if (pendingRequestedAction == "check_in") R.color.wwp_success else R.color.wwp_text))
         findViewById<Button>(R.id.checkOutButton).setTextColor(getColor(if (pendingRequestedAction == "check_out") R.color.wwp_orange else R.color.wwp_text))
+        findViewById<Button>(R.id.pauseButton).setTextColor(getColor(if (pendingRequestedAction == "break") R.color.wwp_accent else R.color.wwp_text))
         findViewById<TextView>(R.id.pendingActionText).setTextColor(getColor(accent))
     }
 
@@ -506,6 +514,19 @@ class MainActivity : AppCompatActivity() {
         if (!terminalReady) {
             findViewById<TextView>(R.id.statusText).text =
                 "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
+            return
+        }
+        // The terminal only books an explicit choice: never let the system
+        // decide between Kommen, Gehen and Pause on its own.
+        if (pendingRequestedAction == null) {
+            findViewById<TextView>(R.id.statusText).text =
+                "Bitte zuerst Kommen, Gehen oder Pause auswählen."
+            showFeedback(
+                "Keine Buchungsart gewählt",
+                "Bitte zuerst Kommen, Gehen oder Pause auswählen.",
+                R.drawable.ic_feedback_processing,
+                "warning"
+            )
             return
         }
         val tagId = NfcReader.readTagId(tag)

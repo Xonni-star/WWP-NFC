@@ -11,7 +11,7 @@
     <dimen name="wwp_eyebrow_text_size">13sp</dimen>
     <dimen name="wwp_chip_text_size">13sp</dimen>
     <dimen name="wwp_body_text_size">18sp</dimen>
-    <dimen name="wwp_action_text_size">24sp</dimen>
+    <dimen name="wwp_action_text_size">18sp</dimen>
     <dimen name="wwp_action_height">96dp</dimen>
     <dimen name="wwp_nfc_height">300dp</dimen>
     <dimen name="wwp_nfc_icon_size">76dp</dimen>

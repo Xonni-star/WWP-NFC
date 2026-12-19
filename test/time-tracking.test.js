@@ -130,6 +130,26 @@ test('booking rejects a requested action the server state does not allow', () =>
   assert.match(booking, /duplicate_scan/);
 });
 
+test('the pause button requests break start or end depending on the server state', () => {
+  // Server state decides which break event is valid; the button only asks for it.
+  assert.deepEqual(determineTerminalNextAction('checked_in', 'break'), {
+    nextAction: 'break_start',
+    allowedActions: ['break_start', 'check_out'],
+    state: 'checked_in',
+    requestedAction: 'break_start'
+  });
+  assert.deepEqual(determineTerminalNextAction('on_break', 'break'), {
+    nextAction: 'break_end',
+    allowedActions: ['break_end', 'check_out'],
+    state: 'on_break',
+    requestedAction: 'break_end'
+  });
+  // Pause while not checked in is rejected.
+  const rejected = determineTerminalNextAction('checked_out', 'break');
+  assert.equal(rejected.requestedRejected, true);
+  assert.equal(rejected.requestedAction, null);
+});
+
 test('a repeated tap within the debounce window is not booked twice', () => {
   assert.equal(
     isDuplicateTap({ event_type: 'check_in', effective_time: '2026-12-19T08:00:00Z' }, 'check_in', '2026-12-19T08:00:04Z'),

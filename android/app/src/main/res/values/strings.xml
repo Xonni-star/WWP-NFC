@@ -23,9 +23,10 @@
 
     <string name="action_check_in">Kommen</string>
     <string name="action_check_out">Gehen</string>
-    <string name="action_hint_auto">Ohne Auswahl entscheidet das System, ob Kommen oder Gehen gebucht wird.</string>
+    <string name="action_hint_auto">Bitte zuerst Kommen, Gehen oder Pause auswählen – der Ausweis bucht dann diese Aktion.</string>
     <string name="action_hint_check_in">Kommen ausgewählt – jetzt Ausweis vorhalten.</string>
     <string name="action_hint_check_out">Gehen ausgewählt – jetzt Ausweis vorhalten.</string>
+    <string name="action_hint_break">Pause ausgewählt – Ausweis vorhalten startet oder beendet die Pause.</string>
 
     <string name="status_ready">Bereit für NFC-Ausweis.</string>
     <string name="status_locked">Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten.</string>
@@ -49,6 +50,7 @@
     <string name="cd_nfc_pulse">NFC-Lesefeld, Suche nach Ausweis</string>
     <string name="cd_action_check_in">Kommen buchen</string>
     <string name="cd_action_check_out">Gehen buchen</string>
+    <string name="cd_action_pause">Pause beginnen oder beenden</string>
 
     <string name="splash_wordmark">WWP-NFC</string>
     <string name="splash_subtitle">Mobile NFC-Zeiterfassung</string>
