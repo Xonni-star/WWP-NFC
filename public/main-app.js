@@ -1013,8 +1013,11 @@
       break;
     }
     case'print-employee-timesheet':{
-      const [from,to]=monthRange();
-      location.href=`/api/time-tracking/reports/export.pdf?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&employeeId=${encodeURIComponent(idv)}`;
+      const {from,to}=monthRange();
+      const url=`/api/time-tracking/reports/export.pdf?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&employeeId=${encodeURIComponent(idv)}`;
+      const opened=window.open(url,'_blank');
+      if(!opened)toast('Der Browser hat das neue Fenster blockiert. Bitte Pop-ups für diese Seite erlauben.',true);
+      else toast('Stundenzettel wird geöffnet – dort drucken oder speichern.');
       break;
     }
     case'print-time-report':{
