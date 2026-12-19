@@ -50,6 +50,13 @@ interface PendingOperationDao {
 
     @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'conflict'")
     suspend fun conflictCount(): Int
+
+    // Rejected operations are kept briefly for the terminal log, then pruned.
+    @Query("DELETE FROM pending_operations WHERE status = 'conflict' AND createdAt < :cutoff")
+    suspend fun deleteOldConflicts(cutoff: Long)
+
+    @Query("DELETE FROM pending_operations WHERE status = 'conflict'")
+    suspend fun deleteConflicts()
 }
 
 @Database(entities = [PendingOperation::class], version = 2, exportSchema = false)

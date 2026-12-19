@@ -4,6 +4,16 @@ import android.content.Context
 import org.json.JSONObject
 
 object SyncQueue {
+    // Last rejection from the server, shown on the terminal (not persisted:
+    // the queue entry itself is the source of truth).
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    fun recordLastError(message: String?) {
+        lastError = message?.takeIf { it.isNotBlank() }
+    }
+
     suspend fun enqueue(context: Context, operationId: String, payload: JSONObject) {
         OfflineDatabase.get(context).pendingOperations().insert(
             PendingOperation(
