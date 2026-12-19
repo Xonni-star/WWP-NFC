@@ -46,7 +46,7 @@
 .matrix.template-matrix .coverage-group td{position:static!important;background:#eef2f8;color:#2f3d55;font-size:9px;font-weight:800;text-align:left;padding:5px 10px!important;letter-spacing:.2px}
 
 /* Einheitliches Druck-Layout (A4 quer) */
-@page{size:11in 8.5in;margin:6mm}
+@page{size:A4 landscape;margin:8mm}
 @media print{
   body.print-matrix{background:#fff!important;color:#111!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   body.print-matrix .sidebar,body.print-matrix .topbar,body.print-matrix #page>.page-heading,
