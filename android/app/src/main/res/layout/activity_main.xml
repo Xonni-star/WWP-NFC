@@ -248,10 +248,10 @@
 
             <ImageView
                 android:id="@+id/nfcIcon"
-                android:layout_width="@dimen/wwp_nfc_icon_size"
-                android:layout_height="@dimen/wwp_nfc_icon_size"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
                 android:background="@drawable/bg_nfc_icon"
-                android:padding="12dp"
+                android:padding="8dp"
                 android:src="@drawable/ic_nfc"
                 android:contentDescription="@string/cd_nfc_ready" />
 
@@ -259,10 +259,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/nfc_title"
-                android:textSize="20sp"
+                android:textSize="18sp"
                 android:textStyle="bold"
                 android:textColor="@color/wwp_text"
-                android:layout_marginTop="10dp" />
+                android:layout_marginTop="6dp" />
 
             <!-- Kept for the legacy UI contract and accessibility. -->
             <TextView
@@ -278,16 +278,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/nfc_subtitle"
-                android:textSize="@dimen/wwp_body_text_size"
+                android:textSize="13sp"
                 android:textColor="@color/wwp_accent" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/nfc_hold_hint"
-                android:textSize="12sp"
-                android:textColor="@color/wwp_text_faint"
-                android:layout_marginTop="4dp" />
 
             <!-- Invisible NFC target: reader mode delivers tags to the
                  activity; this button keeps the previous enable/disable
