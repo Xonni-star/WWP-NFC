@@ -4,7 +4,7 @@
     <dimen name="wwp_card_radius">20dp</dimen>
     <dimen name="wwp_card_padding">18dp</dimen>
     <dimen name="wwp_gap">14dp</dimen>
-    <dimen name="wwp_clock_text_size">54sp</dimen>
+    <dimen name="wwp_clock_text_size">46sp</dimen>
     <dimen name="wwp_date_text_size">16sp</dimen>
     <dimen name="wwp_object_text_size">26sp</dimen>
     <dimen name="wwp_brand_text_size">16sp</dimen>
