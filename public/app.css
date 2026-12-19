@@ -447,11 +447,3 @@ html.is-site-lead .notice-strip.scope-hint{border-color:#f2d9a8;background:#fff8
   .data-table-wrap{max-height:420px;overflow:auto}
   .change-panel .data-table-wrap{max-height:300px}
 }
-
-/* ---------- Objektkarte (Standortprüfung) ---------- */
-.site-map{position:relative;height:260px;border-radius:10px;overflow:hidden;border:1px solid var(--line);background:#e8eef5;cursor:crosshair}
-.site-map-tile{position:absolute;width:256px;height:256px;user-select:none;pointer-events:none}
-.site-map-marker{position:absolute;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--blue);border:3px solid #fff;box-shadow:0 2px 8px #0006;z-index:2}
-.site-map-ring{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:#4778ea22;border:2px solid #4778eacc;pointer-events:none}
-.site-map-attribution{position:absolute;right:4px;bottom:2px;font-size:8px;color:#43516a;background:#ffffffcc;padding:1px 4px;border-radius:3px;z-index:3}
-@media(max-width:620px){.site-map{height:200px}}

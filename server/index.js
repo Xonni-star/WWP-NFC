@@ -181,58 +181,6 @@ app.get('/api/health', async (_req, res) => {
   }
 });
 
-// Map tiles for the site map. Proxied and cached by the server so the browser
-// only talks to this host and the tile provider's usage policy is respected.
-const tileCache = new Map();
-const TILE_CACHE_LIMIT = 400;
-app.get('/api/map-tile/:z/:x/:y', requireSession(true), async (req, res) => {
-  const z = Number(req.params.z), x = Number(req.params.x), y = Number(req.params.y);
-  if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y) ||
-      z < 1 || z > 19 || x < 0 || y < 0 || x >= 2 ** z || y >= 2 ** z) {
-    return res.status(400).json({ error: 'Ungültige Kachelkoordinaten' });
-  }
-  const key = `${z}/${x}/${y}`;
-  const cached = tileCache.get(key);
-  if (cached) {
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    return res.send(cached);
-  }
-  try {
-    const response = await fetch(`https://a.tile.openstreetmap.fr/hot/${z}/${x}/${y}.png`, {
-      headers: { 'User-Agent': 'Wachtwerk-Admin/1.0 (admin@alfasecuritysoft.com)' },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (!response.ok) return res.status(502).json({ error: 'Kartenkachel nicht verfügbar' });
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (tileCache.size >= TILE_CACHE_LIMIT) tileCache.delete(tileCache.keys().next().value);
-    tileCache.set(key, buffer);
-    res.setHeader('Content-Type', 'image/png');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(buffer);
-  } catch (_) {
-    res.status(502).json({ error: 'Kartenkachel nicht verfügbar' });
-  }
-});
-
-// Address lookup for the site map. Proxied through the server so the browser
-// never talks to a third party directly and the user agent policy is kept.
-app.get('/api/geocode', requireSession(true), async (req, res, next) => {
-  try {
-    const query = String(req.query.q || '').trim().slice(0, 200);
-    if (query.length < 3) return res.status(400).json({ error: 'Adresse zu kurz' });
-    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1&countrycodes=de`;
-    const response = await fetch(url, {
-      headers: { 'User-Agent': 'Wachtwerk-Admin/1.0 (admin@alfasecuritysoft.com)', 'Accept-Language': 'de' },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (!response.ok) return res.status(502).json({ error: 'Adressdienst nicht erreichbar' });
-    const results = await response.json();
-    if (!Array.isArray(results) || !results.length) return res.status(404).json({ error: 'Adresse nicht gefunden' });
-    res.json({ latitude: Number(results[0].lat), longitude: Number(results[0].lon), displayName: results[0].display_name || '' });
-  } catch (err) { next(err); }
-});
-
 // Caddy fragt hier vor der Zertifikatsausstellung, ob die Domain freigegeben ist.
 // Die Domain wird vom Benutzer in den Einstellungen eingetragen; ohne Eintrag
 // werden keine TLS-Zertifikate ausgestellt.

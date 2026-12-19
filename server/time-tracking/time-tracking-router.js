@@ -99,43 +99,6 @@ function determineTerminalNextAction(currentState, requestedAction = null) {
   return { ...action, requestedAction: null, requestedRejected: true };
 }
 
-// Distance between two WGS-84 points in metres (haversine).
-function distanceMeters(lat1, lon1, lat2, lon2) {
-  const toRad = (value) => (Number(value) * Math.PI) / 180;
-  const earthRadius = 6371000;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return Math.round(2 * earthRadius * Math.asin(Math.min(1, Math.sqrt(a))));
-}
-
-// A terminal may only book while it is physically at its object. The radius is
-// configured per device; without a radius the check stays off so existing
-// terminals keep working until an admin sets one.
-async function checkTerminalGeofence(client, device, position) {
-  const radius = Number(device?.geofence_radius_m);
-  if (!radius || radius <= 0) return { ok: true, enforced: false };
-  if (!position || !Number.isFinite(Number(position.latitude)) || !Number.isFinite(Number(position.longitude))) {
-    return { ok: false, code: 'location_required', error: 'Standort des Terminals ist erforderlich' };
-  }
-  const site = await client.query('SELECT data->>$latitude$ AS latitude, data->>$longitude$ AS longitude FROM sites WHERE id=$1', [device.site_id]);
-  const siteLat = Number(site.rows[0]?.latitude), siteLon = Number(site.rows[0]?.longitude);
-  if (!Number.isFinite(siteLat) || !Number.isFinite(siteLon)) {
-    return { ok: false, code: 'site_location_missing', error: 'Für das Objekt sind keine Koordinaten hinterlegt' };
-  }
-  const distance = distanceMeters(siteLat, siteLon, position.latitude, position.longitude);
-  if (distance > radius) {
-    return {
-      ok: false,
-      code: 'outside_geofence',
-      error: `Terminal ist außerhalb des Objektbereichs (${distance} m entfernt, erlaubt ${radius} m)`,
-      distance
-    };
-  }
-  return { ok: true, enforced: true, distance };
-}
-
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
@@ -1656,8 +1619,6 @@ function createTimeTrackingRouter(options) {
     const deviceResult = await verifyTerminalDevice(client, deviceId, deviceToken, deviceAuth);
     if (!deviceResult.ok) return { httpStatus: deviceResult.httpStatus, code: deviceResult.code, error: deviceResult.error };
     const device = deviceResult.device;
-    const geofence = await checkTerminalGeofence(client, device, body?.position);
-    if (!geofence.ok) return { httpStatus: geofence.code === 'outside_geofence' ? 403 : 422, code: geofence.code, error: geofence.error, distance: geofence.distance };
 
     const receipt = await client.query(
       `SELECT operation_id,payload_hash,status,event_id,error_code,error_detail
@@ -2670,7 +2631,6 @@ module.exports = {
   determineTerminalNextAction,
   earlyCheckoutMinutes,
   isDuplicateTap,
-  distanceMeters,
   shiftContainsTime,
   shiftDateForEvent,
   resolveShiftForTime,
