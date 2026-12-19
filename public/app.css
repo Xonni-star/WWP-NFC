@@ -193,6 +193,8 @@ tbody tr:hover{background:#f8fbff}
 .coverage-time{color:var(--text-muted)}
 .matrix-summary{color:var(--text-muted)}
 .matrix-summary b{color:var(--text)}
+.matrix-summary.understaffed{background:var(--red-soft);color:var(--red);border-top-color:var(--red)}
+.matrix-summary.understaffed b{color:var(--red)}
 
 /* Objekt-/Personenkarten */
 .object-icon,.mini-icon{background:var(--blue-50);color:var(--blue-700);border-radius:10px}
