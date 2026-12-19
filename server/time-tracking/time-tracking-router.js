@@ -157,6 +157,13 @@ function scopedSiteAndEmployeeIds(fullState, session) {
 
 const TIMEZONE = process.env.TIMEZONE || 'Europe/Berlin';
 
+function formatTime(iso) {
+  if (!iso) return '–';
+  const parts = zonedParts(iso, TIMEZONE);
+  if (!parts) return '–';
+  return `${String(Math.floor(parts.minute / 60)).padStart(2, '0')}:${String(parts.minute % 60).padStart(2, '0')}`;
+}
+
 function zonedParts(value, timeZone = TIMEZONE) {
   const date = value instanceof Date ? value : new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
@@ -2533,19 +2540,36 @@ function createTimeTrackingRouter(options) {
       if (!rows.length) {
         doc.text('Keine serverbestätigten Zeiterfassungsereignisse im gewählten Zeitraum.');
       } else {
-        for (const row of rows) {
-          doc.fontSize(9).text(
-            `${new Date(row.effective_time || row.server_time).toISOString()} · ${row.event_type} · ${row.site_name || row.site_id} · ${row.employee_id} · ${row.state_after}`,
-            { width: 520 }
-          );
+        const employeeNames = new Map((full.employees || []).map(e => [e.id, `${e.first || ''} ${e.last || ''}`.trim() || e.id]));
+        const siteNames = new Map((full.sites || []).map(s => [s.id, s.name]));
+        const summaries = summarizeEvents(rows, full.shifts);
+        const byEmployee = new Map();
+        for (const summary of summaries) {
+          if (!byEmployee.has(summary.employeeId)) byEmployee.set(summary.employeeId, []);
+          byEmployee.get(summary.employeeId).push(summary);
         }
-        doc.moveDown();
-        doc.fontSize(11).text('Soll-/Ist-Zusammenfassung');
-        for (const summary of summarizeEvents(rows, full.shifts)) {
-          doc.fontSize(9).text(
-            `${summary.date} · ${summary.employeeId} · Soll ${summary.plannedMinutes} Min · Ist ${summary.workedMinutes} Min · Pause ${summary.breakMinutes} Min · Saldo ${summary.balanceMinutes} Min · ${summary.status}`
-          );
+        for (const [employeeId, days] of byEmployee) {
+          doc.fontSize(12).fillColor('#111').text(employeeNames.get(employeeId) || employeeId);
+          doc.moveDown(0.2);
+          for (const summary of days) {
+            const objects = (summary.siteIds || []).map(id => siteNames.get(id) || id).join(', ') || '–';
+            doc.fontSize(9).fillColor('#111').text(
+              `${summary.date} · Objekt: ${objects} · Gekommen ${formatTime(summary.checkIn)} · Gegangen ${formatTime(summary.checkOut)}`
+            );
+            doc.fillColor('#555').text(
+              `Pause ${summary.breakMinutes} Min · Geleistet ${summary.workedMinutes} Min · Geplant ${summary.plannedMinutes} Min · Saldo ${summary.balanceMinutes} Min · ${summary.status === 'closed' ? 'abgeschlossen' : summary.status === 'open' ? 'läuft' : 'unvollständig'}`
+            );
+            doc.moveDown(0.15);
+          }
+          doc.moveDown(0.6);
         }
+        const totals = summaries.reduce((acc, s) => ({
+          worked: acc.worked + s.workedMinutes,
+          planned: acc.planned + s.plannedMinutes,
+          balance: acc.balance + s.balanceMinutes
+        }), { worked: 0, planned: 0, balance: 0 });
+        doc.fontSize(11).fillColor('#111').text('Gesamtsumme');
+        doc.fontSize(9).text(`Geleistet ${totals.worked} Min · Geplant ${totals.planned} Min · Saldo ${totals.balance} Min`);
       }
       doc.end();
     } catch (error) {

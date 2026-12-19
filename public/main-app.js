@@ -518,7 +518,7 @@
       const emp=employeeBy(account.employee_id);
       return `<tr><td>${emp?safe(fullName(emp)):safe(account.employee_id)}</td><td>${safe(account.contract_monthly_minutes||0)} Min.</td><td>${safe(account.overtime_balance_minutes||0)} Min.</td><td>${safe(account.leave_balance_days||0)} Tage</td><td>${account.as_of_date?safe(account.as_of_date):'—'}</td></tr>`;
     }).join('');
-    const exportActions=`<button class="btn" data-action="export-time-csv">⇩ CSV</button><button class="btn" data-action="export-time-pdf">▣ PDF</button>`;
+    const exportActions=`<button class="btn" data-action="print-time-report">▣ Drucken</button><button class="btn" data-action="export-time-csv">⇩ CSV</button><button class="btn" data-action="export-time-pdf">▣ PDF</button>`;
     const ownActions=isEmployee()?`<button class="btn btn-primary" data-action="request-time-correction">＋ Zeitkorrektur beantragen</button>${exportActions}`:exportActions;
     const managementActions=staff&&['management','admin'].includes(currentRole())?'<button class="btn" data-action="new-time-tag">＋ NFC-Tag</button><button class="btn" data-action="new-time-account">＋ Zeitkonto</button>':'';
     return `${pageTitle('ZEITERFASSUNG','Zeiterfassung','Serverbestätigte Kommen-/Gehen-/Pausenbuchungen, Geräte und Korrekturen.',`${managementActions}${ownActions}`)}
@@ -1010,6 +1010,12 @@
     switch(a){
     case'new-time-account':{
       showModal('Mitarbeiter-Zeitkonto pflegen',`<div class="form-grid"><div class="form-field wide"><label for="f-employeeId">Mitarbeiter *</label><select id="f-employeeId" name="employeeId" required>${scopedEmployees().map(e=>`<option value="${e.id}">${safe(fullName(e))}</option>`).join('')}</select></div>${formField('Vertragliches Monatssoll in Minuten *','contractMonthlyMinutes','','number','required min="0"')}${formField('Überstundensaldo in Minuten','overtimeBalanceMinutes','0','number','')}${formField('Urlaubssaldo in Tagen','leaveBalanceDays','0','number','min="0" step="0.01"')}${formField('Stichtag','asOfDate','','date','')}</div>`,`Zeitkonto speichern`,{type:'time-account'});
+      break;
+    }
+    case'print-time-report':{
+      document.body.classList.add('print-time-report');
+      window.addEventListener('afterprint',()=>document.body.classList.remove('print-time-report'),{once:true});
+      window.print();
       break;
     }
     case'export-time-csv':
