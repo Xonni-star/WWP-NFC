@@ -23,6 +23,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import com.wachtwerk.timetracking.api.TimeTrackingApi
 import com.wachtwerk.timetracking.auth.AuthSession
@@ -138,9 +139,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         applyImmersiveMode()
+        playStartSequence()
         auth = AuthSession(this)
         deviceIdentity = com.wachtwerk.timetracking.auth.DeviceIdentity(this, auth)
 
@@ -215,6 +218,9 @@ class MainActivity : AppCompatActivity() {
             setupPanel.visibility = View.VISIBLE
             findViewById<View>(R.id.setupScroll).visibility = View.VISIBLE
             terminalPanel.visibility = View.GONE
+            // No network round-trip on the setup screen: end the sequence
+            // after the first frame is drawn.
+            findViewById<View>(R.id.splashOverlay).post { hideStartSequence() }
         }
 
         nfcAdapter = NfcAdapter.getDefaultAdapter(this)
@@ -225,6 +231,41 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.checkInButton).setOnClickListener { selectRequestedAction("check_in") }
         findViewById<Button>(R.id.checkOutButton).setOnClickListener { selectRequestedAction("check_out") }
+    }
+
+    private fun playStartSequence() {
+        val overlay = findViewById<View>(R.id.splashOverlay)
+        val logo = findViewById<View>(R.id.splashLogoWrap)
+        val wordmark = findViewById<View>(R.id.splashWordmark)
+        val subtitle = findViewById<View>(R.id.splashSubtitle)
+        val progress = findViewById<View>(R.id.splashProgress)
+        if (!animationsEnabled) return
+        // Phase 1: logo fades in with a gentle scale, then the wordmark and
+        // subtitle follow. The sequence never waits: it is decorative only and
+        // the overlay is removed as soon as the app is ready.
+        logo.alpha = 0f
+        logo.scaleX = 0.92f
+        logo.scaleY = 0.92f
+        wordmark.alpha = 0f
+        subtitle.alpha = 0f
+        progress.alpha = 0f
+        logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(420)
+            .setInterpolator(DecelerateInterpolator()).start()
+        wordmark.animate().alpha(1f).setStartDelay(260).setDuration(320).start()
+        subtitle.animate().alpha(1f).setStartDelay(380).setDuration(320).start()
+        progress.animate().alpha(1f).setStartDelay(520).setDuration(260).start()
+    }
+
+    private fun hideStartSequence() {
+        val overlay = findViewById<View>(R.id.splashOverlay)
+        if (overlay.visibility != View.VISIBLE) return
+        if (!animationsEnabled) {
+            overlay.visibility = View.GONE
+            return
+        }
+        overlay.animate().alpha(0f).setDuration(220).withEndAction {
+            overlay.visibility = View.GONE
+        }.start()
     }
 
     private fun selectRequestedAction(action: String) {
@@ -358,8 +399,12 @@ class MainActivity : AppCompatActivity() {
                     "revoked" -> findViewById<TextView>(R.id.statusText).text = "Dieses Gerät wurde dauerhaft widerrufen."
                     else -> findViewById<TextView>(R.id.statusText).text = "Gerätestatus konnte nicht bestätigt werden."
                 }
+                // First status response is in: the terminal screen is ready.
+                hideStartSequence()
             } catch (error: Exception) {
                 setChip(findViewById(R.id.connectionText), "Server: offline", "danger")
+                // Never leave the start sequence hanging on an error.
+                hideStartSequence()
                 if (error is TimeTrackingApi.ApiException && error.httpStatus in 401..403) {
                     val status = when (error.errorCode) {
                         "device_pending" -> "pending"

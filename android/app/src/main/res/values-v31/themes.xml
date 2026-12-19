@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- System splash (Android 12+): shows the existing launcher logo on the
+     app's navy background while the activity is created. -->
+<resources>
+    <style name="Theme.WachtwerkTimeTracking.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/wwp_bg</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="windowSplashScreenAnimationDuration">300</item>
+        <item name="postSplashScreenTheme">@style/Theme.WachtwerkTimeTracking</item>
+    </style>
+</resources>
