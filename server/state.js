@@ -260,7 +260,7 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
           { sql: 'INSERT INTO sites (id, customer_id, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET customer_id=EXCLUDED.customer_id, data=EXCLUDED.data', params: site => [site.id, site.customerId || null, site] }
         );
       }
-      await replaceTable(client, 'shifts', incomingState.shifts || [], { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7)', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] });
+      await syncReferencedTable(client, 'shifts', incomingState.shifts || [], { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO UPDATE SET site_id=EXCLUDED.site_id, date=EXCLUDED.date, start_time=EXCLUDED.start_time, end_time=EXCLUDED.end_time, employee_id=EXCLUDED.employee_id, data=EXCLUDED.data', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] });
       await replaceTable(client, 'absences', incomingState.absences || [], { sql: 'INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', params: a => [a.id, a.employeeId, a.date, a] });
       {
         const existingRequests = new Map(current.requests.map(r => [r.id, r]));
