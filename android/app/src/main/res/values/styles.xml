@@ -24,12 +24,28 @@
         <item name="android:textAllCaps">true</item>
     </style>
 
+    <style name="TextAppearance.WwpAction" parent="TextAppearance.Material3.LabelLarge">
+        <item name="android:textSize">@dimen/wwp_action_text_size</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/wwp_text</item>
+    </style>
+
     <style name="WwpActionButton" parent="Widget.Material3.Button">
         <item name="android:layout_width">0dp</item>
         <item name="android:layout_height">@dimen/wwp_action_height</item>
         <item name="android:layout_weight">1</item>
+        <item name="android:textAppearance">@style/TextAppearance.WwpAction</item>
         <item name="android:textSize">@dimen/wwp_action_text_size</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">9sp</item>
+        <item name="android:autoSizeMaxTextSize">@dimen/wwp_action_text_size</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
         <item name="android:textAllCaps">false</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">none</item>
+        <item name="android:paddingStart">2dp</item>
+        <item name="android:paddingEnd">2dp</item>
         <item name="android:textColor">@color/wwp_text</item>
         <item name="android:background">@drawable/bg_action_neutral</item>
         <item name="backgroundTint">@null</item>

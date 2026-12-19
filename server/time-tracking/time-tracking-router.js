@@ -87,7 +87,12 @@ function determineTerminalNextAction(currentState, requestedAction = null) {
   };
   const action = base();
   if (!requestedAction) return action;
-  const requested = ['check_in', 'check_out'].includes(requestedAction) ? requestedAction : null;
+  // "break" is a single button: the server state decides whether it starts
+  // or ends the pause, so it maps to the break event that is valid right now.
+  const requested = requestedAction === 'break'
+    ? (action.allowedActions.includes('break_start') ? 'break_start'
+      : action.allowedActions.includes('break_end') ? 'break_end' : null)
+    : (['check_in', 'check_out'].includes(requestedAction) ? requestedAction : null);
   if (requested && action.allowedActions.includes(requested)) {
     return { ...action, nextAction: requested, requestedAction: requested };
   }
@@ -1641,8 +1646,8 @@ function createTimeTrackingRouter(options) {
     const shift = shiftResult.matching[0];
     const previous = await latestEvent(client, tag.employee_id);
     const requestedAction = body?.requestedAction ? safeText(body.requestedAction, 20) : null;
-    if (requestedAction && !['check_in', 'check_out'].includes(requestedAction)) {
-      return { httpStatus: 400, code: 'invalid_requested_action', error: 'Unbekannte Aktion. Erlaubt sind Kommen oder Gehen.' };
+    if (requestedAction && !['check_in', 'check_out', 'break'].includes(requestedAction)) {
+      return { httpStatus: 400, code: 'invalid_requested_action', error: 'Unbekannte Aktion. Erlaubt sind Kommen, Gehen oder Pause.' };
     }
     const action = determineTerminalNextAction(previous?.state_after || null, requestedAction);
     if (action.requestedRejected) {
@@ -1651,7 +1656,9 @@ function createTimeTrackingRouter(options) {
         code: 'requested_action_not_allowed',
         error: requestedAction === 'check_in'
           ? 'Kommen nicht möglich: Der Mitarbeiter ist bereits eingebucht.'
-          : 'Gehen nicht möglich: Der Mitarbeiter ist nicht eingebucht.',
+          : requestedAction === 'break'
+            ? 'Pause nicht möglich: Der Mitarbeiter ist nicht eingebucht.'
+            : 'Gehen nicht möglich: Der Mitarbeiter ist nicht eingebucht.',
         state: previous?.state_after || null,
         nextAction: action.nextAction,
         allowedActions: action.allowedActions
