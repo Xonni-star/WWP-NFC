@@ -16,7 +16,7 @@
     'request-withdraw','request-approve','request-reject','add-shift-model','remove-shift-model','remove-temp-assignment',
     'add-temp-assignment','remove-logo','clear-smtp-pass','clear-highlights','toggle-change-highlight','ack-changes',
     'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account',
-    'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','new-time-tag','assign-time-tag','register-discovered-tag',
+    'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','geofence-time-device','new-time-tag','assign-time-tag','register-discovered-tag',
     'request-time-correction','approve-time-correction','reject-time-correction'
   ]);
   const isMutatingAction=a=>mutatingActions.has(a);
@@ -494,8 +494,9 @@
       else if(canManage&&['approved','blocked'].includes(security))workflow=`<button class="btn btn-sm" data-action="activate-time-device" data-id="${d.id}">Aktivieren</button>`;
       else if(canManage&&security==='active')workflow=`<button class="btn btn-sm" data-action="suspend-time-device" data-id="${d.id}">Sperren</button><button class="btn btn-sm" data-action="disable-time-device" data-id="${d.id}">Widerrufen</button>`;
       const reassign=canManage&&security!=='revoked'?`<button class="btn btn-sm" data-action="reassign-time-device" data-id="${d.id}">Objekt ändern</button>`:'';
+      const geofence=canManage&&security!=='revoked'?`<button class="btn btn-sm" data-action="geofence-time-device" data-id="${d.id}">Radius</button>`:'';
       const actions=`${workflow}${reassign}`;
-      return `<tr><td><strong>${safe(d.name||d.id)}</strong><br><span class="subheading">${safe(d.id)}</span></td><td>${safe(d.site_id?siteLabel(d.site_id):'Noch nicht zugewiesen')}</td><td>${pill(d.connection_status||'offline',d.connection_status==='online'?'green':'gray')}</td><td>${d.last_sync_at?fmtChangeTime(d.last_sync_at):'—'}</td><td>${pill(security,security==='active'?'green':security==='revoked'?'red':security==='blocked'?'orange':'orange')}<br>${pill(d.status,d.status==='active'?'green':d.status==='suspended'?'orange':'gray')}</td><td>${safe(d.app_version||'—')}</td><td>${d.last_activity_at?fmtChangeTime(d.last_activity_at):d.last_seen_at?fmtChangeTime(d.last_seen_at):'—'}</td><td><button class="btn btn-sm" data-action="details-time-device" data-id="${d.id}">Details</button><button class="btn btn-sm" data-action="history-time-device" data-id="${d.id}">Verlauf</button>${actions}</td></tr>`;
+      return `<tr><td><strong>${safe(d.name||d.id)}</strong><br><span class="subheading">${safe(d.id)}</span></td><td>${safe(d.site_id?siteLabel(d.site_id):'Noch nicht zugewiesen')}</td><td>${pill(d.connection_status||'offline',d.connection_status==='online'?'green':'gray')}</td><td>${d.last_sync_at?fmtChangeTime(d.last_sync_at):'—'}</td><td>${pill(security,security==='active'?'green':security==='revoked'?'red':security==='blocked'?'orange':'orange')}<br>${pill(d.status,d.status==='active'?'green':d.status==='suspended'?'orange':'gray')}</td><td>${safe(d.app_version||'—')}</td><td>${d.last_activity_at?fmtChangeTime(d.last_activity_at):d.last_seen_at?fmtChangeTime(d.last_seen_at):'—'}</td><td><button class="btn btn-sm" data-action="details-time-device" data-id="${d.id}">Details</button><button class="btn btn-sm" data-action="history-time-device" data-id="${d.id}">Verlauf</button>${actions}${geofence}</td></tr>`;
     }).join('');
     const canManageTags=staff&&['management','admin'].includes(currentRole());
     const tagRows=(tt.tags||[]).map(t=>{
@@ -652,7 +653,7 @@
   }
   function siteForm(s={}){
     const models=(Array.isArray(s.shiftModels)&&s.shiftModels.length)?s.shiftModels:[{label:'Frühdienst',start:'06:00',end:'14:00',need:1}];
-    showModal(s.id?'Objekt bearbeiten':'Objekt anlegen',`<div class="form-grid">${formField('Objektname *','name',s.name||'','text','required')}<div class="form-field"><label for="f-customerId">Zugehöriger Kunde *</label><select id="f-customerId" name="customerId" required>${state.customers.map(c=>`<option value="${c.id}" ${s.customerId===c.id?'selected':''}>${safe(c.name)}</option>`).join('')}</select></div><div class="form-field wide">${formField('Objektadresse *','address',s.address||'','text','required').replace('<div class="form-field">','').replace(/<\/div>$/,'')}</div>${formField('Objektleitung','lead',s.lead||'')}<div class="form-field wide"><label>Erforderliche Qualifikationen</label>${qualPicker(qualListOf(s),'siteQual')}<div class="form-help">Mehrfachauswahl möglich. Diese Anforderungen gelten als Soll-Profil für die Objektbesetzung; eine automatische Prüfung gegen Mitarbeiterqualifikationen ist derzeit nicht enthalten.</div></div>${formField('Status','status',s.status||'Aktiv')}<div class="form-field wide"><label>Stammdienste / Schichtmodelle *</label><div class="shift-models" id="shift-models">${models.map(shiftModelRow).join('')}</div><button type="button" class="btn btn-sm" data-action="add-shift-model">＋ Schichtmodell hinzufügen</button><div class="form-help">Diese Dienste werden im Dienstplan als Stammdienste angeboten, als Besetzungszeilen geführt und können mit „Stammdienste übernehmen“ für den Monat erzeugt werden. Sonder-/Eventdienste weiterhin über „Dienst anlegen“.</div></div></div>${s.id?`<button type="button" class="btn btn-sm btn-danger-outline" style="margin-top:12px" data-action="delete-site" data-id="${s.id}">Objekt löschen</button>`:''}`,s.id?'Änderungen speichern':'Objekt speichern',{type:'site',id:s.id});
+    showModal(s.id?'Objekt bearbeiten':'Objekt anlegen',`<div class="form-grid">${formField('Objektname *','name',s.name||'','text','required')}<div class="form-field"><label for="f-customerId">Zugehöriger Kunde *</label><select id="f-customerId" name="customerId" required>${state.customers.map(c=>`<option value="${c.id}" ${s.customerId===c.id?'selected':''}>${safe(c.name)}</option>`).join('')}</select></div><div class="form-field wide">${formField('Objektadresse *','address',s.address||'','text','required').replace('<div class="form-field">','').replace(/<\/div>$/,'')}</div>${formField('Objektleitung','lead',s.lead||'')}${formField('Breitengrad (für Standortprüfung)','latitude',s.latitude??'','number','step="any" min="-90" max="90"')}${formField('Längengrad (für Standortprüfung)','longitude',s.longitude??'','number','step="any" min="-180" max="180"')}<div class="form-field wide"><label>Erforderliche Qualifikationen</label>${qualPicker(qualListOf(s),'siteQual')}<div class="form-help">Mehrfachauswahl möglich. Diese Anforderungen gelten als Soll-Profil für die Objektbesetzung; eine automatische Prüfung gegen Mitarbeiterqualifikationen ist derzeit nicht enthalten.</div></div>${formField('Status','status',s.status||'Aktiv')}<div class="form-field wide"><label>Stammdienste / Schichtmodelle *</label><div class="shift-models" id="shift-models">${models.map(shiftModelRow).join('')}</div><button type="button" class="btn btn-sm" data-action="add-shift-model">＋ Schichtmodell hinzufügen</button><div class="form-help">Diese Dienste werden im Dienstplan als Stammdienste angeboten, als Besetzungszeilen geführt und können mit „Stammdienste übernehmen“ für den Monat erzeugt werden. Sonder-/Eventdienste weiterhin über „Dienst anlegen“.</div></div></div>${s.id?`<button type="button" class="btn btn-sm btn-danger-outline" style="margin-top:12px" data-action="delete-site" data-id="${s.id}">Objekt löschen</button>`:''}`,s.id?'Änderungen speichern':'Objekt speichern',{type:'site',id:s.id});
   }
   const shiftEmployeeOptions=(sid,date,selected='')=>`<option value="">— unbesetzt —</option>${scopedEmployees().filter(e=>(eligibleForSite(e,sid,date)||e.id===selected)&&(e.status==='Aktiv'||e.id===selected)).map(e=>`<option value="${e.id}" ${selected===e.id?'selected':''}>${safe(fullName(e))} · ${safe(e.status)}</option>`).join('')}`;
   const refreshShiftEmployees=()=>{const sel=document.querySelector('#f-employeeId');if(!sel)return;const sid=document.querySelector('#f-siteId')?.value,date=document.querySelector('#f-date')?.value,cur=sel.value;sel.innerHTML=shiftEmployeeOptions(sid,date,cur);if([...sel.options].some(o=>o.value===cur))sel.value=cur;};
@@ -680,6 +681,20 @@
           if(!res.ok)throw new Error(data.error||'Geräteaktion fehlgeschlagen');
           closeModal();await refreshTimeTracking();render();toast(approval?'Gerät freigegeben und Objekt zugewiesen.':'Terminal wurde dem Objekt neu zugeordnet.');
         }catch(err){toast(err.message||'Geräteaktion fehlgeschlagen',true);}
+      })();
+    }else if(modalMode?.type==='time-device-geofence'){
+      (async()=>{
+        try{
+          const res=await fetch(`/api/time-tracking/devices/${encodeURIComponent(modalMode.deviceId)}/action`,{
+            method:'POST',
+            headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},
+            body:JSON.stringify({action:'geofence',radiusM:v.radiusM===''?null:Number(v.radiusM)})
+          });
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Radius konnte nicht gespeichert werden');
+          closeModal();await refreshTimeTracking();render();
+          toast(data.geofenceRadiusM?`Radius auf ${data.geofenceRadiusM} m gesetzt.`:'Standortprüfung ausgeschaltet.');
+        }catch(err){toast(err.message||'Radius konnte nicht gespeichert werden',true);}
       })();
     }else if(modalMode?.type==='time-tag-assign'){
       (async()=>{
@@ -1058,6 +1073,12 @@
           toast(action==='activate'?'Gerät aktiviert.':action==='suspend'?'Gerät gesperrt.':'Gerät dauerhaft widerrufen.');
         }catch(err){toast(err.message||'Geräteaktion fehlgeschlagen',true);}
       })();
+      break;
+    }
+    case'geofence-time-device':{
+      const d=(state.timeTracking?.devices||[]).find(x=>String(x.id)===idv);
+      const current=d?.geofence_radius_m;
+      showModal('Standort-Radius festlegen',`<div class="form-grid"><div class="form-field wide"><label for="f-radiusM">Erlaubter Radius in Metern</label><input id="f-radiusM" name="radiusM" type="number" min="10" max="100000" step="1" value="${current||''}" placeholder="z. B. 150"><div class="form-help">Das Terminal darf nur innerhalb dieses Radius um das Objekt buchen. Leer lassen oder 0 schaltet die Prüfung aus. Benötigt hinterlegte Koordinaten am Objekt.</div></div></div>`,'Radius speichern',{type:'time-device-geofence',deviceId:idv});
       break;
     }
     case'reassign-time-device':{
