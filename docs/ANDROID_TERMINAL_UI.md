@@ -36,6 +36,13 @@ Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk Pro / WWP-NFC). Stand: 
 - Beide Animationen sind deaktiviert, wenn Android „Animationsdauer“ auf 0 setzt (`Settings.Global.ANIMATOR_DURATION_SCALE`); auf dem Testgerät ist das der Fall.
 - Animationen laufen auf UI-Threads und berühren den NFC-Lesefluss nicht.
 
+## Startsequenz
+
+- **System-Splash (Android 12+):** `Theme.WachtwerkTimeTracking.Splash` (AndroidX `core-splashscreen`) zeigt das bestehende W-Logo (`ic_launcher_foreground`) auf Navy, ohne neue Markenidentität. Für ältere Versionen greift `values/themes-splash.xml` als Fallback.
+- **In-App-Sequenz:** Overlay im bestehenden Layout (`splashOverlay`) mit Radial-Glow-Hintergrund, Logo mit Ring, Schriftzug „WWP-NFC“, Untertitel „Mobile NFC-Zeiterfassung“ und dezentem Ladebalken. Phasen: Hintergrund (statisch eingeblendet), Logo-Fade/Scale (420 ms), Schriftzug (ab 260 ms), Untertitel (ab 380 ms), Ladeanzeige (ab 520 ms).
+- **Kein künstliches Warten:** Das Overlay wird ausgeblendet, sobald die erste Terminal-Statusantwort vorliegt (bzw. nach dem ersten Frame in der Einrichtungsansicht oder bei einem Fehler). Es blockiert keine Netz-, NFC- oder Datenbankoperation.
+- **Reduzierte Animationen:** Bei Animationsskala 0 wird die Sequenz sofort beendet; es gibt keine Bewegung und keinen Verzögerungseffekt.
+
 ## Display und Kiosk
 
 - Vollbild über Immersive-Sticky-Modus in `onCreate` und `onWindowFocusChanged`.
@@ -55,12 +62,13 @@ Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk Pro / WWP-NFC). Stand: 
 ## Verifikation
 
 - `./gradlew :app:assembleDebug :app:testDebugUnitTest`: erfolgreich.
-- `npm test` (Server, UI- und Sicherheitsregressionen): **87/87 bestanden**.
+- `npm test` (Server, UI- und Sicherheitsregressionen): **90/90 bestanden**.
 - ADB-Verbindung zum Samsung SM-S901B über Tailscale, APK per ADB installiert und gestartet; App läuft ohne Absturz, Terminal `Gerät: aktiv`, Objekt „Kooperative Leitstelle der Polizei Berlin“.
-- Screenshots vom Gerät: Bereitschaftszustand mit vollständig sichtbarer Rückmelde-Karte; „Kommen“/„Gehen“-Auswahl im Browser-/ADB-Test (Auswahl-Markierung grün/orange).
+- Screenshots vom Gerät: Bereitschaftszustand mit vollständig sichtbarer Rückmelde-Karte; „Kommen“/„Gehen“-Auswahl im Browser-/ADB-Test (Auswahl-Markierung grün/orange); Startsequenz (System-Splash mit W-Logo und nahtloser Übergang in den Terminal-Bildschirm, kein Absturz).
 
 ## Bekannte Einschränkungen
 
+- Die In-App-Startsequenz ist so kurz wie der echte Start und deshalb schwer zu fotografieren: Sie endet mit der ersten Serverantwort. Auf dem Testgerät mit Animationsskala 0 wird sie gemäß Vorgabe sogar vollständig übersprungen. Die Animationen selbst (Fade/Scale) sind deshalb nicht als Standbild belegt.
 - Screenshots für erfolgreiche Buchung, Fehler und Offline-Zustand konnten nicht erzeugt werden: Auf dem Testgerät gibt es keine für heute passende Schicht, und der Offline-Test war nicht möglich, weil das Abschalten von WLAN/Flugmodus per ADB die Tailscale-Verbindung des Handys unterbrochen hat. Die Darstellung dieser Zustände ist implementiert und per Quelltext-Tests abgedeckt, aber nicht auf dem Gerät fotografiert.
 - Nach dem Offline-Test war das Handy zwischenzeitlich nicht erreichbar; WLAN/Flugmodus wurden per ADB wieder eingeschaltet.
 - Reduzierte Animationen wurden nur auf dem Testgerät (Animationsskala 0) geprüft.
