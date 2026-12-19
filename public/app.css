@@ -431,3 +431,9 @@ html.is-site-lead .notice-strip.scope-hint{border-color:#f2d9a8;background:#fff8
   body.print-time-report .me-stats .card{flex:1}
   body.print-time-report .pill{border:1px solid #94a3b8!important}
 }
+
+/* ---------- Lange Listen unter dem Dienstplan ---------- */
+@media screen{
+  .data-table-wrap{max-height:420px;overflow:auto}
+  .change-panel .data-table-wrap{max-height:300px}
+}
