@@ -2456,7 +2456,7 @@ function createTimeTrackingRouter(options) {
       const from = safeText(req.query.from || '', 10);
       const to = safeText(req.query.to || '', 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return res.status(400).json({ error: 'Gültiger Zeitraum erforderlich' });
-      let sql = `SELECT e.*,s.name AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id
+      let sql = `SELECT e.*,s.data->>'name' AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id
                  WHERE COALESCE(
                    (SELECT s2.date FROM shifts s2 WHERE s2.id = e.shift_id),
                    (COALESCE(e.effective_time, e.server_time) AT TIME ZONE $1)::date
@@ -2512,7 +2512,7 @@ function createTimeTrackingRouter(options) {
       const from = safeText(req.query.from || '', 10);
       const to = safeText(req.query.to || '', 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) return res.status(400).json({ error: 'Gültiger Zeitraum erforderlich' });
-      let sql = `SELECT e.*,s.name AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id
+      let sql = `SELECT e.*,s.data->>'name' AS site_name FROM time_tracking_events e JOIN sites s ON s.id=e.site_id
                  WHERE COALESCE(
                    (SELECT s2.date FROM shifts s2 WHERE s2.id = e.shift_id),
                    (COALESCE(e.effective_time, e.server_time) AT TIME ZONE $1)::date
@@ -2527,15 +2527,26 @@ function createTimeTrackingRouter(options) {
           sql += ` AND e.site_id=ANY($${params.length}::text[])`;
         }
       }
+      const employeeId = req.query.employeeId ? safeText(req.query.employeeId, 100) : null;
+      if (employeeId) {
+        if (!scope.full && !scope.employeeIds.includes(employeeId)) return res.status(403).json({ error: 'Mitarbeiter liegt außerhalb des Objektbereichs' });
+        params.push(employeeId);
+        sql += ` AND e.employee_id=$${params.length}`;
+      }
       sql += ' ORDER BY e.employee_id,e.server_time';
       const { rows } = await pool.query(sql, params);
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="zeiterfassung-${from}-${to}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="${employeeId ? `stundenzettel-${employeeId}-${from}-${to}` : `zeiterfassung-${from}-${to}`}.pdf"`);
       const doc = new PDFDocument({ margin: 36, size: 'A4' });
       doc.pipe(res);
-      doc.fontSize(16).text('Wachtwerk – Zeiterfassung');
+      doc.fontSize(16).text(employeeId ? 'Wachtwerk – Stundenzettel' : 'Wachtwerk – Zeiterfassung');
       doc.moveDown(0.4);
+      const employeeLabel = employeeId
+        ? ((full.employees || []).find(e => e.id === employeeId) ? `${(full.employees || []).find(e => e.id === employeeId).first || ''} ${(full.employees || []).find(e => e.id === employeeId).last || ''}`.trim() : employeeId)
+        : null;
+      if (employeeLabel) doc.fontSize(11).text(`Mitarbeiter: ${employeeLabel}`);
       doc.fontSize(10).text(`Zeitraum: ${from} bis ${to}`);
+      doc.text(`Erstellt: ${new Date().toLocaleString('de-DE', { timeZone: TIMEZONE })}`);
       doc.moveDown();
       if (!rows.length) {
         doc.text('Keine serverbestätigten Zeiterfassungsereignisse im gewählten Zeitraum.');
@@ -2571,6 +2582,10 @@ function createTimeTrackingRouter(options) {
         doc.fontSize(11).fillColor('#111').text('Gesamtsumme');
         doc.fontSize(9).text(`Geleistet ${totals.worked} Min · Geplant ${totals.planned} Min · Saldo ${totals.balance} Min`);
       }
+      doc.moveDown(2);
+      doc.fontSize(9).fillColor('#333').text('Ort, Datum: ______________________________', { width: 520 });
+      doc.moveDown(2);
+      doc.text('Unterschrift Mitarbeiter: ______________________________     Unterschrift Vorgesetzter: ______________________________', { width: 520 });
       doc.end();
     } catch (error) {
       next(error);
