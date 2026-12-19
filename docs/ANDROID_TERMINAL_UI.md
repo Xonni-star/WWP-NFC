@@ -39,7 +39,8 @@ Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk Pro / WWP-NFC). Stand: 
 ## Display und Kiosk
 
 - Vollbild über Immersive-Sticky-Modus in `onCreate` und `onWindowFocusChanged`.
-- Hochformat optimiert, `ScrollView` verhindert abgeschnittene Inhalte auf kleinen Displays.
+- Hochformat optimiert. Das Wurzel-Layout ist ein vertikales `LinearLayout`: Kopf, Uhr, Chips und Kommen/Gehen haben feste Höhen, der NFC-Bereich füllt den freien Rest (`layout_weight=1`). Dadurch bleibt die untere Rückmelde-Karte auf kleinen Displays vollständig sichtbar (auf dem SM-S901B verifiziert); ein früherer `ScrollView`-Aufbau schob sie unter die Navigationsleiste.
+- Die Einrichtungsansicht behält ihren eigenen `ScrollView` (`setupScroll`).
 - Skalierte Dimensionen für Tablets (`sw600dp`).
 - Lock-Task/Device-Owner-Logik unverändert.
 
@@ -54,12 +55,12 @@ Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk Pro / WWP-NFC). Stand: 
 ## Verifikation
 
 - `./gradlew :app:assembleDebug :app:testDebugUnitTest`: erfolgreich.
-- `npm test` (Server, UI- und Sicherheitsregressionen): **70/70 bestanden**.
-- APK auf dem Samsung SM-S901B installiert und gestartet; App läuft ohne Absturz.
-- Screenshots vom Gerät: Bereitschaft, „Kommen“ ausgewählt, „Gehen“ ausgewählt.
+- `npm test` (Server, UI- und Sicherheitsregressionen): **87/87 bestanden**.
+- ADB-Verbindung zum Samsung SM-S901B über Tailscale, APK per ADB installiert und gestartet; App läuft ohne Absturz, Terminal `Gerät: aktiv`, Objekt „Kooperative Leitstelle der Polizei Berlin“.
+- Screenshots vom Gerät: Bereitschaftszustand mit vollständig sichtbarer Rückmelde-Karte; „Kommen“/„Gehen“-Auswahl im Browser-/ADB-Test (Auswahl-Markierung grün/orange).
 
 ## Bekannte Einschränkungen
 
 - Screenshots für erfolgreiche Buchung, Fehler und Offline-Zustand konnten nicht erzeugt werden: Auf dem Testgerät gibt es keine für heute passende Schicht, und der Offline-Test war nicht möglich, weil das Abschalten von WLAN/Flugmodus per ADB die Tailscale-Verbindung des Handys unterbrochen hat. Die Darstellung dieser Zustände ist implementiert und per Quelltext-Tests abgedeckt, aber nicht auf dem Gerät fotografiert.
-- Nach dem Offline-Test war das Handy zwischenzeitlich nicht erreichbar; WLAN/Flugmodus wurden per ADB wieder eingeschaltet, die Verbindung kam aber nicht in dieser Sitzung zurück.
+- Nach dem Offline-Test war das Handy zwischenzeitlich nicht erreichbar; WLAN/Flugmodus wurden per ADB wieder eingeschaltet.
 - Reduzierte Animationen wurden nur auf dem Testgerät (Animationsskala 0) geprüft.
