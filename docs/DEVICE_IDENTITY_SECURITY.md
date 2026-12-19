@@ -80,6 +80,8 @@ Manuelle Neuanlage von HMAC-Geräten ist deaktiviert (`POST /api/time-tracking/d
 - `unsupported`: keine Attestation-Zertifikatskette verfügbar.
 - `failed` / `verified` sind für zukünftige echte serverseitige Attestation-Prüfung reserviert; diese Implementierung setzt `verified` nicht.
 
+**Duplikatschutz:** Wiederholt dasselbe Gerät denselben Ereignistyp (z. B. zweimal „Kommen“) innerhalb von 10 Sekunden, antwortet der Server mit `duplicate_scan` und legt keine zweite Buchung an (`DUPLICATE_SCAN_SECONDS`). Zusätzlich serialisiert ein Mitarbeiter-Row-Lock parallele Scans, und die eindeutige Operation-ID verhindert doppelte Retries derselben Anfrage.
+
 ## Persönliche Zeiterfassungs-Auswertung
 
 Jeder Mitarbeiter hat eine eigene Auswertung in **Mein Bereich → Meine Zeiterfassung**:
