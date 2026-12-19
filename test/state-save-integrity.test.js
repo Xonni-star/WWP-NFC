@@ -20,3 +20,14 @@ test('a normal admin state save updates employee and site rows in place instead 
   assert.match(block, /DELETE FROM \$\{table\} WHERE id=\$1/);
   assert.match(block, /error\.code !== '23503'/);
 });
+
+test('a normal admin state save never deletes shifts that terminal bookings reference', () => {
+  // time_tracking_events.shift_id references shifts ON DELETE RESTRICT, so a
+  // full DELETE of shifts made every save fail once a booking existed.
+  const shiftsBlock = stateSource.slice(
+    stateSource.indexOf("await syncReferencedTable(client, 'shifts'"),
+    stateSource.indexOf("await replaceTable(client, 'absences'")
+  );
+  assert.match(shiftsBlock, /syncReferencedTable/);
+  assert.doesNotMatch(shiftsBlock, /replaceTable\(client, 'shifts', incomingState\.shifts \|\| \[\], \{ sql: 'INSERT INTO shifts/);
+});
