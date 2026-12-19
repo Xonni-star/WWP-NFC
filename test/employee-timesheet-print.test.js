@@ -11,10 +11,14 @@ test('the employee time evaluation offers a printable Stundenzettel', () => {
   assert.match(app, /case'print-employee-timesheet'/);
 });
 
-test('the Stundenzettel PDF is requested for the selected employee', () => {
+test('the Stundenzettel opens visibly in a new tab instead of a silent download', () => {
   const block = app.slice(app.indexOf("case'print-employee-timesheet'"), app.indexOf("case'print-employee-timesheet'") + 600);
-  assert.match(block, /export\.pdf/);
+  assert.match(block, /window\.open\(/);
+  assert.match(block, /_blank/);
   assert.match(block, /employeeId/);
+  // The employee PDF is served inline so the browser can show it.
+  const router = fs.readFileSync(path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'), 'utf8');
+  assert.match(router, /employeeId \? 'inline' : 'attachment'/);
 });
 
 test('the PDF export supports an employee filter and prints signature lines', () => {

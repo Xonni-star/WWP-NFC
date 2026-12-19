@@ -2536,7 +2536,7 @@ function createTimeTrackingRouter(options) {
       sql += ' ORDER BY e.employee_id,e.server_time';
       const { rows } = await pool.query(sql, params);
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${employeeId ? `stundenzettel-${employeeId}-${from}-${to}` : `zeiterfassung-${from}-${to}`}.pdf"`);
+      res.setHeader('Content-Disposition', `${employeeId ? 'inline' : 'attachment'}; filename="${employeeId ? `stundenzettel-${employeeId}-${from}-${to}` : `zeiterfassung-${from}-${to}`}.pdf"`);
       const doc = new PDFDocument({ margin: 36, size: 'A4' });
       doc.pipe(res);
       doc.fontSize(16).text(employeeId ? 'Wachtwerk – Stundenzettel' : 'Wachtwerk – Zeiterfassung');
