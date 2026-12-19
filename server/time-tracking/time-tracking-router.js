@@ -338,6 +338,7 @@ function summarizeEvents(events, shifts = [], timeZone = TIMEZONE) {
     summaries.push({
       employeeId: group.employeeId,
       date: group.date,
+      siteIds: [...new Set(ordered.map(event => event.site_id).filter(Boolean))],
       checkIn: checkIn ? new Date(checkIn.effective_time || checkIn.server_time).toISOString() : null,
       checkOut: checkOut ? new Date(checkOut.effective_time || checkOut.server_time).toISOString() : null,
       breakMinutes,

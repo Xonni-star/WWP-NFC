@@ -204,10 +204,10 @@ test('device registration secret is encrypted and can be decrypted', () => {
 
 test('time-tracking summary calculates break, worked, planned and balance minutes', () => {
   const events = [
-    { employee_id: 'e1', event_type: 'check_in', effective_time: '2026-12-08T06:00:00.000Z', server_time: '2026-12-08T06:00:00.000Z', state_after: 'checked_in' },
-    { employee_id: 'e1', event_type: 'break_start', effective_time: '2026-12-08T10:00:00.000Z', server_time: '2026-12-08T10:00:00.000Z', state_after: 'on_break' },
-    { employee_id: 'e1', event_type: 'break_end', effective_time: '2026-12-08T10:30:00.000Z', server_time: '2026-12-08T10:30:00.000Z', state_after: 'checked_in' },
-    { employee_id: 'e1', event_type: 'check_out', effective_time: '2026-12-08T14:00:00.000Z', server_time: '2026-12-08T14:00:00.000Z', state_after: 'checked_out' }
+    { employee_id: 'e1', site_id: 's2', event_type: 'check_in', effective_time: '2026-12-08T06:00:00.000Z', server_time: '2026-12-08T06:00:00.000Z', state_after: 'checked_in' },
+    { employee_id: 'e1', site_id: 's2', event_type: 'break_start', effective_time: '2026-12-08T10:00:00.000Z', server_time: '2026-12-08T10:00:00.000Z', state_after: 'on_break' },
+    { employee_id: 'e1', site_id: 's2', event_type: 'break_end', effective_time: '2026-12-08T10:30:00.000Z', server_time: '2026-12-08T10:30:00.000Z', state_after: 'checked_in' },
+    { employee_id: 'e1', site_id: 's2', event_type: 'check_out', effective_time: '2026-12-08T14:00:00.000Z', server_time: '2026-12-08T14:00:00.000Z', state_after: 'checked_out' }
   ];
   const shifts = [{ employeeId: 'e1', date: '2026-12-08', start: '06:00', end: '14:00' }];
   const summary = summarizeEvents(events, shifts)[0];
@@ -216,6 +216,8 @@ test('time-tracking summary calculates break, worked, planned and balance minute
   assert.equal(summary.plannedMinutes, 480);
   assert.equal(summary.balanceMinutes, -30);
   assert.equal(summary.status, 'closed');
+  // The presence row keeps the object(s) the employee was booked at.
+  assert.deepEqual(summary.siteIds, ['s2']);
   assert.equal(timeRangeMinutes('22:00', '06:00'), 480);
 });
 
