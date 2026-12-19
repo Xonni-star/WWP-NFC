@@ -118,6 +118,15 @@ test('NFC UID input is canonicalised to upper case before registration', () => {
   assert.match(router, /const id = safeText\(req\.body\?\.id, 200\)\.toUpperCase\(\)/);
 });
 
+test('custom shift codes like NT and NN are kept verbatim in the matrix rows', () => {
+  // shiftCode used to ignore s.code and derive F/S/N/T from the label/start,
+  // so both NT and NN collapsed to "N" and one of them disappeared in the
+  // deduplicated coverage rows.
+  const source = app.slice(app.indexOf('const shiftCode='), app.indexOf('const shiftCode=') + 400);
+  assert.match(source, /const custom=String\(s\.code\|\|''\)\.trim\(\)\.toUpperCase\(\)/);
+  assert.match(source, /if\(custom\)return custom\.slice\(0,3\)/);
+});
+
 test('NFC UID discovery migration is additive and retains first/last scan metadata', () => {
   const migration = fs.readFileSync(path.join(repo, 'db', 'migrations', '008_nfc_tag_discoveries.sql'), 'utf8');
   assert.doesNotMatch(migration, /\b(DROP TABLE|DROP COLUMN|TRUNCATE|DELETE\s+FROM)\b/i);
