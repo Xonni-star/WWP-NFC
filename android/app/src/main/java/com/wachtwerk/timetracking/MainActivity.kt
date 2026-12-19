@@ -166,6 +166,7 @@ class MainActivity : AppCompatActivity() {
             auth.setServerUrl(url)
             if (auth.deviceToken().isNotBlank() && auth.deviceId().isNotBlank()) {
                 setupPanel.visibility = View.GONE
+                findViewById<View>(R.id.setupScroll).visibility = View.GONE
                 terminalPanel.visibility = View.VISIBLE
                 startTerminal()
                 return@setOnClickListener
@@ -181,6 +182,7 @@ class MainActivity : AppCompatActivity() {
                         TimeTrackingApi(this@MainActivity).registerDevice()
                     }
                     setupPanel.visibility = View.GONE
+                    findViewById<View>(R.id.setupScroll).visibility = View.GONE
                     terminalPanel.visibility = View.VISIBLE
                     findViewById<TextView>(R.id.deviceIdText).text =
                         "Geräte-ID: ${deviceIdentity.deviceId()}"
@@ -206,10 +208,12 @@ class MainActivity : AppCompatActivity() {
                 (auth.deviceId().isNotBlank() && auth.deviceToken().isNotBlank()))
         if (configured) {
             setupPanel.visibility = View.GONE
+            findViewById<View>(R.id.setupScroll).visibility = View.GONE
             terminalPanel.visibility = View.VISIBLE
             startTerminal()
         } else {
             setupPanel.visibility = View.VISIBLE
+            findViewById<View>(R.id.setupScroll).visibility = View.VISIBLE
             terminalPanel.visibility = View.GONE
         }
 
