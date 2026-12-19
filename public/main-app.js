@@ -450,6 +450,29 @@
     selectedSiteIds=selectedSiteIds.filter(id=>state.sites.some(s=>s.id===id));
     if(!selectedSiteIds.length&&state.sites[0]?.id)selectedSiteIds=[state.sites[0].id];
   }
+  let liveRefreshTimer=null;
+  async function refreshLiveData(){
+    // Never overwrite an open form: the user may be typing.
+    if(modalMode||saveTimer||document.visibilityState!=='visible')return;
+    const previousVersion=appVersion;
+    try{
+      const res=await fetch('/api/bootstrap');
+      if(!res.ok)return;
+      const data=await res.json();
+      if(Number(data.version)===Number(previousVersion))return;
+      state=data.state;appVersion=data.version;csrfToken=data.csrfToken;
+      state.activeUserId=data.user.id;
+      selectedSiteIds=selectedSiteIds.filter(id=>state.sites.some(s=>s.id===id));
+      if(!selectedSiteIds.length&&state.sites[0]?.id)selectedSiteIds=[state.sites[0].id];
+      await refreshTimeTracking();
+      render();
+    }catch(_){}
+  }
+  function startLiveRefresh(intervalMs=20000){
+    if(liveRefreshTimer)clearInterval(liveRefreshTimer);
+    liveRefreshTimer=setInterval(refreshLiveData,intervalMs);
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshLiveData();});
+  }
   function timeTracking(){
     const tt=state.timeTracking||{devices:[],tags:[],events:[],corrections:[]};
     const staff=!isEmployee();
@@ -1138,6 +1161,7 @@
       selectedSiteIds=state.sites[0]?.id?[state.sites[0].id]:[];
       await refreshTimeTracking();
       render();
+      startLiveRefresh();
     }catch(err){
       page.innerHTML='<div class="notice-strip"><b>Server nicht erreichbar.</b> Bitte neu anmelden.</div>';
     }
