@@ -1454,8 +1454,8 @@ function createTimeTrackingRouter(options) {
     const deviceId = safeText(req.get('x-device-id'), 100).toLowerCase();
     const deviceToken = safeText(req.get('x-device-token'), 200);
     const tagId = safeText(req.body?.tagId, 64).toUpperCase();
-    if (!/^(?:[A-F0-9]{2}){4,32}$/.test(tagId)) {
-      return res.status(400).json({ error: 'NFC-UID muss aus 4 bis 32 Bytes Hexadezimaldaten bestehen', code: 'invalid_tag_uid' });
+    if (!/^(?:[A-F0-9]{2}){1,32}$/.test(tagId)) {
+      return res.status(400).json({ error: 'NFC-UID muss aus 1 bis 32 Bytes Hexadezimaldaten bestehen', code: 'invalid_tag_uid' });
     }
 
     let client;
@@ -1498,7 +1498,7 @@ function createTimeTrackingRouter(options) {
 
   async function recordTagSighting(client, tagId, device) {
     const canonical = safeText(tagId, 64).toUpperCase();
-    if (!/^(?:[A-F0-9]{2}){4,32}$/.test(canonical)) return null;
+    if (!/^(?:[A-F0-9]{2}){1,32}$/.test(canonical)) return null;
     const { rows } = await client.query(
       `INSERT INTO time_tracking_tag_discoveries
          (tag_id,first_seen_at,last_seen_at,scan_count,last_device_id,last_site_id)
