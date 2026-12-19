@@ -17,6 +17,10 @@ const {
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
 const MAX_EARLY_CHECKOUT_MINUTES = 30;
+// Two scans of the same badge within this window count as one tap: Android
+// reader mode can deliver the same tag several times and a held badge must
+// not book twice.
+const DUPLICATE_SCAN_SECONDS = 10;
 const STATE_BY_EVENT = {
   check_in: 'checked_in',
   break_start: 'on_break',
@@ -217,6 +221,17 @@ function earlyCheckoutMinutes(shift, referenceIso, timeZone = TIMEZONE) {
   const referenceAbs = dayOffset * 1440 + reference.minute;
   const endAbs = (end <= start ? 1440 : 0) + end;
   return Math.max(0, endAbs - referenceAbs);
+}
+
+// True when the same badge event type arrives again within the debounce
+// window of the previous accepted event.
+function isDuplicateTap(previousEvent, eventType, referenceIso, windowSeconds = DUPLICATE_SCAN_SECONDS) {
+  if (!previousEvent || !previousEvent.effective_time) return false;
+  if (previousEvent.event_type !== eventType) return false;
+  const previous = new Date(previousEvent.effective_time).getTime();
+  const reference = new Date(referenceIso || Date.now()).getTime();
+  if (!Number.isFinite(previous) || !Number.isFinite(reference)) return false;
+  return Math.abs(reference - previous) <= windowSeconds * 1000;
 }
 
 function shiftContainsTime(shift, client) {
@@ -1646,6 +1661,14 @@ function createTimeTrackingRouter(options) {
     if (!isValidTransition(previous?.state_after || null, eventType)) {
       return { httpStatus: 409, code: 'invalid_state_transition', error: 'Zeiterfassungszustand erlaubt keinen Serverübergang', state: previous?.state_after || null };
     }
+    if (isDuplicateTap(previous, eventType, body?.clientTime)) {
+      return {
+        httpStatus: 409,
+        code: 'duplicate_scan',
+        error: 'Dieser Ausweis wurde gerade eben schon gebucht. Bitte kurz warten.',
+        state: previous?.state_after || null
+      };
+    }
     if (requestedAction === 'check_in' && previous?.state_after === 'on_break') {
       return { httpStatus: 409, code: 'requested_action_not_allowed', error: 'Kommen nicht möglich: Der Mitarbeiter ist in der Pause.', state: previous?.state_after || null };
     }
@@ -1871,6 +1894,9 @@ function createTimeTrackingRouter(options) {
 
     await lockEmployee(client, employeeId);
     const previous = await latestEvent(client, employeeId);
+    if (isDuplicateTap(previous, eventType, body?.clientTime)) {
+      return { httpStatus: 409, result: { error: 'Dieses Ereignis wurde gerade eben schon gebucht.', code: 'duplicate_scan', state: previous?.state_after || null } };
+    }
     if (!isValidTransition(previous?.state_after || null, eventType)) {
       return { httpStatus: 409, result: { error: 'Zeiterfassungszustand erlaubt diesen Übergang nicht', code: 'invalid_state_transition', state: previous?.state_after || null } };
     }
@@ -2538,6 +2564,7 @@ module.exports = {
   isValidTransition,
   determineTerminalNextAction,
   earlyCheckoutMinutes,
+  isDuplicateTap,
   shiftContainsTime,
   shiftDateForEvent,
   resolveShiftForTime,

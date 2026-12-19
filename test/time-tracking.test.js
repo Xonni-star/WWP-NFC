@@ -9,6 +9,7 @@ const {
   isValidTransition,
   determineTerminalNextAction,
   earlyCheckoutMinutes,
+  isDuplicateTap,
   shiftContainsTime,
   summarizeEvents,
   timeRangeMinutes,
@@ -125,6 +126,26 @@ test('booking rejects a requested action the server state does not allow', () =>
   assert.match(booking, /invalid_requested_action/);
   assert.match(booking, /MAX_EARLY_CHECKOUT_MINUTES/);
   assert.match(booking, /checkout_too_early/);
+  assert.match(booking, /isDuplicateTap\(previous, eventType, body\?\.clientTime\)/);
+  assert.match(booking, /duplicate_scan/);
+});
+
+test('a repeated tap within the debounce window is not booked twice', () => {
+  assert.equal(
+    isDuplicateTap({ event_type: 'check_in', effective_time: '2026-12-19T08:00:00Z' }, 'check_in', '2026-12-19T08:00:04Z'),
+    true
+  );
+  assert.equal(
+    isDuplicateTap({ event_type: 'check_out', effective_time: '2026-12-19T08:00:00Z' }, 'check_out', '2026-12-19T08:00:11Z'),
+    false
+  );
+  // A different event type is never a duplicate, and the same type after
+  // the window is a genuine new booking.
+  assert.equal(
+    isDuplicateTap({ event_type: 'check_in', effective_time: '2026-12-19T08:00:00Z' }, 'check_out', '2026-12-19T08:00:02Z'),
+    false
+  );
+  assert.equal(isDuplicateTap(null, 'check_in', '2026-12-19T08:00:00Z'), false);
 });
 
 test('time-tracking fingerprint is stable and payload-sensitive', () => {
