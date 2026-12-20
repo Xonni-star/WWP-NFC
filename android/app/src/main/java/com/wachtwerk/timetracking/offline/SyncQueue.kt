@@ -15,14 +15,19 @@ object SyncQueue {
     }
 
     suspend fun enqueue(context: Context, operationId: String, payload: JSONObject) {
-        OfflineDatabase.get(context).pendingOperations().insert(
+        val dao = OfflineDatabase.get(context).pendingOperations()
+        // Monotonic sequence so the server can detect out-of-order batches
+        // and so the queue keeps the order in which the badges were scanned.
+        val sequenceNo = (dao.maxSequenceNo() ?: 0L) + 1L
+        dao.insert(
             PendingOperation(
                 operationId = operationId,
                 payloadJson = payload.toString(),
                 status = "pending",
                 createdAt = System.currentTimeMillis(),
                 deviceStatus = "device_bound",
-                serverStatus = "not_confirmed"
+                serverStatus = "not_confirmed",
+                sequenceNo = sequenceNo
             )
         )
     }
@@ -32,4 +37,7 @@ object SyncQueue {
 
     suspend fun conflictCount(context: Context): Int =
         OfflineDatabase.get(context).pendingOperations().conflictCount()
+
+    suspend fun rejectedCount(context: Context): Int =
+        OfflineDatabase.get(context).pendingOperations().rejectedCount()
 }

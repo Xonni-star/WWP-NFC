@@ -22,7 +22,9 @@ data class PendingOperation(
     val errorCode: String? = null,
     val deviceStatus: String = "pending",
     val serverStatus: String = "not_confirmed",
-    val receiptId: String? = null
+    val receiptId: String? = null,
+    val sequenceNo: Long = 0,
+    val serverResponse: String? = null
 )
 
 @Dao
@@ -33,7 +35,7 @@ interface PendingOperationDao {
     @Update
     suspend fun update(operation: PendingOperation)
 
-    @Query("SELECT * FROM pending_operations WHERE status = 'pending' ORDER BY createdAt")
+    @Query("SELECT * FROM pending_operations WHERE status = 'pending' ORDER BY sequenceNo, createdAt")
     suspend fun pending(): List<PendingOperation>
 
     @Query("SELECT * FROM pending_operations WHERE status = 'conflict' ORDER BY createdAt")
@@ -51,15 +53,27 @@ interface PendingOperationDao {
     @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'conflict'")
     suspend fun conflictCount(): Int
 
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'rejected'")
+    suspend fun rejectedCount(): Int
+
+    @Query("SELECT MAX(sequenceNo) FROM pending_operations")
+    suspend fun maxSequenceNo(): Long?
+
     // Rejected operations are kept briefly for the terminal log, then pruned.
     @Query("DELETE FROM pending_operations WHERE status = 'conflict' AND createdAt < :cutoff")
     suspend fun deleteOldConflicts(cutoff: Long)
+
+    @Query("DELETE FROM pending_operations WHERE status = 'rejected' AND createdAt < :cutoff")
+    suspend fun deleteOldRejected(cutoff: Long)
+
+    @Query("UPDATE pending_operations SET status = 'rejected', serverResponse = :serverResponse, errorCode = :errorCode WHERE operationId = :operationId")
+    suspend fun reject(operationId: String, errorCode: String?, serverResponse: String?)
 
     @Query("DELETE FROM pending_operations WHERE status = 'conflict'")
     suspend fun deleteConflicts()
 }
 
-@Database(entities = [PendingOperation::class], version = 2, exportSchema = false)
+@Database(entities = [PendingOperation::class], version = 3, exportSchema = false)
 abstract class OfflineDatabase : RoomDatabase() {
     abstract fun pendingOperations(): PendingOperationDao
 
@@ -74,10 +88,17 @@ abstract class OfflineDatabase : RoomDatabase() {
                     OfflineDatabase::class.java,
                     "wachtwerk-time-tracking.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE pending_operations ADD COLUMN sequenceNo INTEGER NOT NULL DEFAULT 0")
+                database.execSQL("ALTER TABLE pending_operations ADD COLUMN serverResponse TEXT")
+            }
+        }
 
         private val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(database: SupportSQLiteDatabase) {

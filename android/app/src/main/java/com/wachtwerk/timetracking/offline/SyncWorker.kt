@@ -10,7 +10,9 @@ import org.json.JSONObject
 class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         val dao = OfflineDatabase.get(applicationContext).pendingOperations()
-        dao.deleteOldConflicts(System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000)
+        val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        dao.deleteOldConflicts(cutoff)
+        dao.deleteOldRejected(cutoff)
         val pending = dao.pending()
         if (pending.isEmpty()) {
             dao.deleteConfirmed()
@@ -65,8 +67,10 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
                         )
                         shouldRetry = true
                     } else {
+                        // Keep the rejection auditable: payload, error code and
+                        // server answer stay on the device (pruned after 7 days).
                         SyncQueue.recordLastError(item.optString("error").ifBlank { code })
-                        dao.delete(operationId)
+                        dao.reject(operationId, code, item.toString())
                     }
                 }
             }
