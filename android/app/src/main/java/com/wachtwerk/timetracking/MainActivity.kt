@@ -49,6 +49,7 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
@@ -75,6 +76,13 @@ class MainActivity : AppCompatActivity() {
     // Mindestpause zwischen zwei Scans.
     private var scanInProgress = false
     private var lastScanHandledAt = 0L
+    // Blendet die zuletzt angezeigten eigenen Zeiten nach 5 Sekunden wieder aus.
+    private val todayTimesHide = Runnable {
+        findViewById<TextView>(R.id.todayTimesText).apply {
+            text = ""
+            visibility = View.GONE
+        }
+    }
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -740,6 +748,9 @@ class MainActivity : AppCompatActivity() {
                         R.drawable.ic_feedback_success,
                         "success"
                     )
+                    // Eigene Zeiten des Tages zeigen (vom Server bestätigt)
+                    // und nach 5 Sekunden automatisch ausblenden.
+                    showTodayTimes(receipt.optJSONObject("today"))
                     findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
                     pendingRequestedAction = null
                     updateActionSelection()
@@ -840,6 +851,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Zeigt die eigenen Zeiten des Tages: Kommen, ggf. Pause, Gehen.
+    // Die Werte kommen aus der Serverantwort (servergestempeltes Datum), nie
+    // aus der Handy-Uhr. Nach 5 Sekunden wird die Anzeige wieder ausgeblendet.
+    private fun showTodayTimes(today: JSONObject?) {
+        if (today == null) return
+        fun hm(iso: String?): String? {
+            if (iso.isNullOrBlank()) return null
+            return runCatching {
+                Instant.parse(iso).atZone(ZoneId.of("Europe/Berlin"))
+                    .format(DateTimeFormatter.ofPattern("HH:mm"))
+            }.getOrNull()
+        }
+        val parts = mutableListOf<String>()
+        hm(today.optString("checkedInAt").ifBlank { null })?.let { parts += "Kommen $it" }
+        hm(today.optString("breakStartedAt").ifBlank { null })?.let { parts += "Pause $it" }
+        hm(today.optString("breakEndedAt").ifBlank { null })?.let { parts += "Pause-Ende $it" }
+        hm(today.optString("checkedOutAt").ifBlank { null })?.let { parts += "Gehen $it" }
+        val view = findViewById<TextView>(R.id.todayTimesText)
+        clockHandler.removeCallbacks(todayTimesHide)
+        if (parts.isEmpty()) {
+            view.apply { text = ""; visibility = View.GONE }
+            return
+        }
+        view.text = parts.joinToString("  ·  ")
+        view.visibility = View.VISIBLE
+        clockHandler.postDelayed(todayTimesHide, TODAY_TIMES_VISIBLE_MS)
+    }
+
     private fun terminalActionLabel(action: String): String = when (action) {
         "check_in" -> "Dienstbeginn"
         "break_start" -> "Pause beginnen"
@@ -857,5 +896,7 @@ class MainActivity : AppCompatActivity() {
         const val SCAN_TIMEOUT_MS = 20_000L
         // Anfrage-Kennung für die Benachrichtigungs-Zustimmung (Android 13+).
         const val REQUEST_NOTIFICATIONS = 101
+        // So lange bleiben die eigenen Zeiten nach einer Buchung sichtbar.
+        const val TODAY_TIMES_VISIBLE_MS = 5000L
     }
 }
