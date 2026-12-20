@@ -1,22 +1,28 @@
 package com.wachtwerk.timetracking
 
 import android.app.admin.DevicePolicyManager
+import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.widget.Button
@@ -25,6 +31,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import com.wachtwerk.timetracking.api.TimeTrackingApi
@@ -359,7 +366,41 @@ class MainActivity : AppCompatActivity() {
         clockHandler.post(clockRunnable)
         startNfcPulse()
         tryLockTask()
+        startKeepAlive()
         refreshTerminalStatus()
+    }
+
+    /**
+     * Hält das Terminal dauerhaft im Vordergrund:
+     *  - Vordergrunddienst mit sichtbarer Benachrichtigung, damit Android die
+     *    App nicht einfriert oder beendet,
+     *  - Bildschirm bleibt im Terminalbetrieb an (das Gerät hängt am Strom),
+     *  - Ausnahme vom Akku-Sparmodus, damit auch die Synchronisierung läuft.
+     * Alles bleibt sichtbar und vom Anwender abschaltbar.
+     */
+    private fun startKeepAlive() {
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, TerminalKeepAliveService::class.java))
+        } catch (_: Exception) {
+            // Ohne Dienst läuft das Terminal weiter; nur der Hintergrundschutz fehlt.
+        }
+        // Terminalgeräte hängen am Strom: Bildschirm an lassen, damit das
+        // Terminal sofort scanbereit bleibt.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Benachrichtigung des Vordergrunddienstes braucht ab Android 13 die
+        // Zustimmung des Anwenders.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        }
+        try {
+            val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!power.isIgnoringBatteryOptimizations(packageName)) {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }
+        } catch (_: Exception) {
+            // Der Dialog ist optional; das Terminal funktioniert auch ohne Ausnahme.
+        }
     }
 
     // Spielt das Warnsignal für eine überfällige Pause. Höchstens einmal pro
@@ -814,5 +855,7 @@ class MainActivity : AppCompatActivity() {
         // Obergrenze für einen Buchungsvorgang: Danach wird abgebrochen,
         // damit das Terminal nicht dauerhaft auf den Server wartet.
         const val SCAN_TIMEOUT_MS = 20_000L
+        // Anfrage-Kennung für die Benachrichtigungs-Zustimmung (Android 13+).
+        const val REQUEST_NOTIFICATIONS = 101
     }
 }
