@@ -573,6 +573,13 @@ function createTimeTrackingRouter(options) {
           })
         : { status: 'unsupported', verified: false, securityLevel: 'unknown', reason: 'Keine Attestation-Kette übermittelt' };
       const attestationStatus = attestationResult.status;
+      // Die Sicherheitsstufe des Schlüssels stammt aus der attestierten
+      // KeyDescription, sofern eine gültige Attestation vorliegt. Die vom
+      // Client gemeldete Stufe (metadata.keySecurityLevel) ist nur ein Hinweis
+      // und darf ein Gerät niemals als hardwaregeschützt ausgeben.
+      const keySecurityLevel = attestationResult.verified
+        ? attestationResult.securityLevel
+        : 'unknown';
       const attestation = JSON.stringify({
         status: attestationStatus,
         securityLevel: attestationResult.securityLevel,
@@ -588,7 +595,7 @@ function createTimeTrackingRouter(options) {
             attestation_status,attestation_json,registered_at,created_at,updated_at)
          VALUES ($1,$2,NULL,'suspended',NULL,$3,'pending','pending',$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,now(),now(),now())`,
         [deviceId, deviceName, appVersion, publicKeyPem, metadata.androidId, metadata.manufacturer,
-         metadata.model, metadata.androidVersion, metadata.securityPatch, metadata.keySecurityLevel,
+         metadata.model, metadata.androidVersion, metadata.securityPatch, keySecurityLevel,
          attestationStatus, attestation]
       );
       await client.query(
