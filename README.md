@@ -224,6 +224,10 @@ docker compose --profile test up -d --build
 - `docs/ANDROID_TERMINAL_UI.md` – Terminal-UI, Designsystem, Kiosk-Darstellung
 - `docs/SUBPATH_DEPLOYMENT.md` – Betrieb unter einem Unterpfad (z. B. `/apleona`)
 - `docs/PRODUCTION_READINESS_REPORT.md` – Abschlussbericht der Produktionsreife-Prüfung
+- `docs/BROWSER-TESTREPORT.md` – Browser-Tests, Ergebnisübersicht und Screenshot-Nachweise
+- `docs/BENUTZERHANDBUCH-GRUNDLAGE.md` – Grundlage für das Benutzerhandbuch
+- `docs/HOMEPAGE-SCREENSHOT-GUIDE.md` – Auswahl und Einbindung der Produktbilder
+- `docs/screenshots/SCREENSHOT-INDEX.md` – Index aller Screenshots
 - `.env.production.example` – Vorlage für die Produktionsumgebung
 
 ---

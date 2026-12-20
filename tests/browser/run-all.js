@@ -1,0 +1,28 @@
+// Führt alle Browser-Testgruppen aus und gibt eine Zusammenfassung aus.
+//
+// Aufruf (aus dem Projektverzeichnis):
+//   LD_LIBRARY_PATH=<chromium-verzeichnis> node tests/browser/run-all.js
+//
+// Voraussetzung: die Testinstanz läuft auf http://127.0.0.1:8099 (eigene
+// Testdatenbank, synthetische Demo-Daten, keine Produktivdaten).
+
+const groups = [
+  ['login', require('./login.test')],
+  ['navigation', require('./navigation.test')],
+  ['roles', require('./roles.test')],
+  ['responsive', require('./responsive.test')]
+];
+
+(async () => {
+  const all = [];
+  for (const [name, group] of groups) {
+    console.log(`\n== ${name} ==`);
+    const results = await group.run();
+    all.push(...results.map((r) => ({ group: name, ...r })));
+  }
+  const passed = all.filter((r) => r.status === 'BESTANDEN').length;
+  const failed = all.filter((r) => r.status === 'FEHLGESCHLAGEN');
+  console.log(`\nErgebnis: ${passed}/${all.length} bestanden`);
+  for (const failure of failed) console.log(`  FEHLER [${failure.group}] ${failure.name}: ${failure.error}`);
+  process.exit(failed.length ? 1 : 0);
+})().catch((error) => { console.error(error); process.exit(1); });
