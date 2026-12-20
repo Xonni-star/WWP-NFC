@@ -403,7 +403,7 @@ async function recordRejectedReceipt(client, body, result) {
 
 async function latestEvent(client, employeeId) {
   const { rows } = await client.query(
-    `SELECT id, event_type, state_after, COALESCE(effective_time, server_time) AS effective_time
+    `SELECT id, event_type, state_after, site_id, shift_id, COALESCE(effective_time, server_time) AS effective_time
        FROM time_tracking_events
       WHERE employee_id=$1 AND status='accepted'
       ORDER BY COALESCE(effective_time, server_time) DESC, server_time DESC
@@ -1402,6 +1402,25 @@ function createTimeTrackingRouter(options) {
     return { now, local, shifts: rows, matching };
   }
 
+  // Loest eine manuelle Buchung auf die Schicht, die den Zeitpunkt enthaelt.
+  // Wichtig fuer Nachtschichten: ein Zeitpunkt am Anfang des Nachttages gehoert
+  // der Schicht des Vortages, nicht der nachfolgenden Schicht.
+  async function resolveShiftForEvent(client, employeeId, siteId, eventTimeIso) {
+    const local = zonedTimeParts(eventTimeIso, TIMEZONE);
+    if (!local) return null;
+    const windowStart = new Date(`${local.date}T00:00:00Z`);
+    windowStart.setUTCDate(windowStart.getUTCDate() - 1);
+    const from = windowStart.toISOString().slice(0, 10);
+    const { rows } = await client.query(
+      `SELECT id,employee_id,site_id,date,start_time,end_time
+         FROM shifts
+        WHERE employee_id=$1 AND site_id=$2
+          AND date >= $3::date AND date <= $4::date`,
+      [employeeId, siteId, from, local.date]
+    );
+    return resolveShiftForTime(rows, employeeId, siteId, eventTimeIso, TIMEZONE);
+  }
+
   async function recordTerminalReceipt(client, body, result, deviceId, tagId, employeeId) {
     const operationId = safeText(body?.operationId, 100);
     if (!operationId) return;
@@ -1934,11 +1953,33 @@ function createTimeTrackingRouter(options) {
       if (!employeeRow.rows.length) return res.status(404).json({ error: 'Mitarbeiter nicht gefunden' });
       let siteId = req.body?.siteId ? safeText(req.body.siteId, 100) : null;
       if (!siteId) {
-        const located = await client.query(
-          `SELECT site_id FROM shifts WHERE employee_id=$1 AND date=$2::date ORDER BY start_time LIMIT 1`,
-          [employeeId, eventTime.date]
+        // Ohne Objekt muss die Schicht erst ueber die Zeit gefunden werden.
+        // Sonst landet eine Nachtschicht am Anfang des Nachttages im falschen
+        // Objekt bzw. auf der Schicht des naechsten Tages.
+        const windowStart = new Date(`${eventTime.date}T00:00:00Z`);
+        windowStart.setUTCDate(windowStart.getUTCDate() - 1);
+        const from = windowStart.toISOString().slice(0, 10);
+        const siteRes = await client.query(
+          `SELECT DISTINCT site_id FROM shifts
+            WHERE employee_id=$1 AND date >= $2::date AND date <= $3::date`,
+          [employeeId, from, eventTime.date]
         );
-        siteId = located.rows[0]?.site_id || null;
+        const matches = [];
+        for (const row of siteRes.rows) {
+          const resolved = await resolveShiftForEvent(client, employeeId, row.site_id, eventTime.iso);
+          if (resolved === 'ambiguous') {
+            return res.status(422).json({ error: 'Mehrdeutige Dienstplanzuordnung für diesen Zeitpunkt.' });
+          }
+          if (resolved) matches.push({ id: resolved, site_id: row.site_id });
+        }
+        if (matches.length !== 1) {
+          return res.status(422).json({
+            error: matches.length > 1
+              ? 'Mehrdeutige Dienstplanzuordnung für diesen Zeitpunkt.'
+              : 'Keine gültige Dienstplanzuordnung für diesen Zeitpunkt.'
+          });
+        }
+        siteId = matches[0].site_id;
       }
       if (!siteId) return res.status(400).json({ error: 'Kein Objekt ermittelbar – bitte Objekt auswählen' });
       const siteRow = await client.query('SELECT id FROM sites WHERE id=$1', [siteId]);
@@ -1955,6 +1996,24 @@ function createTimeTrackingRouter(options) {
       if (!isValidTransition(previous?.state_after || null, eventType)) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Buchungsart passt nicht zum aktuellen Zustand des Mitarbeiters', state: previous?.state_after || null });
+      }
+      // Die Schicht wird ueber den Zeitpunkt aufgeloest, nicht ueber das
+      // Kalendertag. Sonst wird eine Nachtschicht am Ende des ersten Tages
+      // der nachfolgenden Schicht zugeordnet. Fuer Schliess-Events kann ein
+      // etwas spaeterer Gehen-Zeitpunkt noch der vorherigen Schicht gehoeren;
+      // dort nutzen wir die Schicht des zuletzt erfassten Events.
+      let shiftId = await resolveShiftForEvent(client, employeeId, siteId, eventTime.iso);
+      if (!shiftId && (eventType === 'check_out' || eventType === 'break_end')
+        && previous?.site_id === siteId && previous?.shift_id) {
+        shiftId = previous.shift_id;
+      }
+      if (shiftId === 'ambiguous') {
+        await client.query('ROLLBACK');
+        return res.status(422).json({ error: 'Mehrdeutige Dienstplanzuordnung für diesen Zeitpunkt.' });
+      }
+      if (!shiftId) {
+        await client.query('ROLLBACK');
+        return res.status(422).json({ error: 'Keine gültige Dienstplanzuordnung für diesen Zeitpunkt.' });
       }
       // The event table requires a device and a tag. Both must belong to the
       // selected object: a terminal of another site would falsify the booking.
@@ -1976,10 +2035,6 @@ function createTimeTrackingRouter(options) {
           error: 'Nachbuchung benötigt ein aktives Terminal am gewählten Objekt und einen dem Mitarbeiter zugeordneten Ausweis'
         });
       }
-      const shiftRow = await client.query(
-        `SELECT id FROM shifts WHERE employee_id=$1 AND site_id=$2 AND date=$3::date ORDER BY start_time LIMIT 1`,
-        [employeeId, siteId, eventTime.date]
-      );
       const id = crypto.randomUUID();
       const operationId = 'manual-' + id;
       const body = { operationId, employeeId, siteId, eventType, clientTime: eventTime.iso, source: 'manual_entry' };
@@ -1989,12 +2044,12 @@ function createTimeTrackingRouter(options) {
       await client.query(
         `INSERT INTO time_tracking_events
            (id,operation_id,payload_hash,sequence_no,employee_id,site_id,shift_id,device_id,tag_id,event_type,client_time,server_time,effective_time,state_after,status,source)
-         VALUES ($1,$2,$3,NULL,$4,$5,$6,$11,$12,$7,$8,$9,$8,$10,'accepted','manual_entry')`,
-        [id, operationId, hash, employeeId, siteId, shiftRow.rows[0]?.id || null, eventType, eventTime.iso, serverTime, stateAfter, deviceId, tagId]
+         VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'accepted','manual_entry')`,
+        [id, operationId, hash, employeeId, siteId, shiftId, deviceId, tagId, eventType, eventTime.iso, serverTime, eventTime.iso, stateAfter]
       );
       await client.query(
         'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
-        [req.session.user_id, 'time_tracking_event_manual', { eventId: id, employeeId, siteId, eventType, time: eventTime.iso, manualReason }]
+        [req.session.user_id, 'time_tracking_event_manual', { eventId: id, employeeId, siteId, shiftId, eventType, time: eventTime.iso, manualReason }]
       );
       await client.query('COMMIT');
       res.status(201).json({ ok: true, eventId: id, eventType, stateAfter, time: eventTime.iso });

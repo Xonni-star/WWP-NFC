@@ -10,8 +10,9 @@ const router = fs.readFileSync(
 const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'main-app.js'), 'utf8');
 
 test('management, admin, dispatcher and site lead can book an event manually', () => {
-  const route = router.slice(router.indexOf("router.post('/events/manual'"), router.indexOf("router.post('/events/manual'") + 4000);
-  assert.match(route, /\['management', 'admin', 'dispatcher', 'site_lead'\]/);
+  const start = router.indexOf("router.post('/events/manual'");
+  const route = router.slice(start, router.indexOf("router.post('/terminal/sync/batch'", start));
+  assert.match(route, /\[\x27management\x27, \x27admin\x27, \x27dispatcher\x27, \x27site_lead\x27\]/);
   assert.match(route, /manual_entry/);
 });
 
@@ -27,7 +28,8 @@ test('a manual booking records who did it and why', () => {
 });
 
 test('a manual booking is scoped to the site lead object area', () => {
-  const route = router.slice(router.indexOf("router.post('/events/manual'"), router.indexOf("router.post('/events/manual'") + 2500);
+  const start = router.indexOf("router.post('/events/manual'");
+  const route = router.slice(start, router.indexOf("router.post('/terminal/sync/batch'", start));
   assert.match(route, /site_lead/);
   assert.match(route, /siteIds/);
   assert.match(route, /403/);
