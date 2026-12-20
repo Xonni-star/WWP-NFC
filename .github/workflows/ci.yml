@@ -31,17 +31,7 @@ jobs:
       - name: Dependency security audit
         run: npm audit --omit=dev --audit-level=high
       - name: Database migrations are additive and idempotent
-        run: |
-          node -e '
-            const fs = require("fs");
-            const dir = "db/migrations";
-            for (const name of fs.readdirSync(dir).filter((n) => /^\d+.*\.sql$/.test(n))) {
-              const sql = fs.readFileSync(`${dir}/${name}`, "utf8");
-              if (/\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE)\b/i.test(sql)) throw new Error(`${name} contains a destructive statement`);
-              if (!/IF NOT EXISTS|IF EXISTS|ADD COLUMN/i.test(sql)) throw new Error(`${name} is not idempotent`);
-            }
-            console.log("migrations ok");
-          '
+        run: node scripts/ci-check.js --migrations-only
 
   documentation:
     name: Documentation consistency
@@ -71,7 +61,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
       - name: License acceptance for the build runner
         run: yes | sdkmanager --licenses || true
@@ -93,7 +83,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
       - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
       - run: yes | sdkmanager --licenses || true
       - working-directory: android

@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
+const migrationsOnly = process.argv.includes('--migrations-only');
 function run(label, command) {
   process.stdout.write(`- ${label} ... `);
   try {
@@ -20,6 +21,7 @@ function run(label, command) {
 }
 
 let ok = true;
+if (!migrationsOnly) {
 const sources = [
   'server/index.js', 'server/state.js', 'server/settings.js', 'server/mail.js', 'server/totp.js',
   'public/main-app.js', 'public/login.js', 'scripts/prefix-proxy.js',
@@ -28,6 +30,7 @@ const sources = [
 for (const file of sources) ok = run(`syntax ${file}`, `node --check ${file}`) && ok;
 ok = run('backend tests', 'npm test') && ok;
 ok = run('dependency audit', 'npm audit --omit=dev --audit-level=high') && ok;
+}
 
 // Migrationen müssen additiv sein. Ausnahme: die bewusst dokumentierte
 // Entfernung der Lizenzverwaltung (Migration 006) betrifft nur Lizenz-Tabellen.
