@@ -1,6 +1,6 @@
 # Android-Terminal UI-Redesign
 
-Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk Pro / WWP-NFC). Stand: 18. Dezember 2026.
+Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk-Pro). Stand: 18. Dezember 2026.
 
 ## Ausgangslage
 
@@ -39,7 +39,7 @@ Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk Pro / WWP-NFC). Stand: 
 ## Startsequenz
 
 - **System-Splash (Android 12+):** `Theme.WachtwerkTimeTracking.Splash` (AndroidX `core-splashscreen`) zeigt das bestehende W-Logo (`ic_launcher_foreground`) auf Navy, ohne neue Markenidentität. Für ältere Versionen greift `values/themes-splash.xml` als Fallback.
-- **In-App-Sequenz:** Overlay im bestehenden Layout (`splashOverlay`) mit Radial-Glow-Hintergrund, Logo mit Ring, Schriftzug „WWP-NFC“, Untertitel „Mobile NFC-Zeiterfassung“ und dezentem Ladebalken. Phasen: Hintergrund (statisch eingeblendet), Logo-Fade/Scale (420 ms), Schriftzug (ab 260 ms), Untertitel (ab 380 ms), Ladeanzeige (ab 520 ms).
+- **In-App-Sequenz:** Overlay im bestehenden Layout (`splashOverlay`) mit Radial-Glow-Hintergrund, Logo mit Ring, Schriftzug „Wachtwerk-Pro“, Untertitel „Mobile NFC-Zeiterfassung“ und dezentem Ladebalken. Phasen: Hintergrund (statisch eingeblendet), Logo-Fade/Scale (420 ms), Schriftzug (ab 260 ms), Untertitel (ab 380 ms), Ladeanzeige (ab 520 ms).
 - **Kein künstliches Warten:** Das Overlay wird ausgeblendet, sobald die erste Terminal-Statusantwort vorliegt (bzw. nach dem ersten Frame in der Einrichtungsansicht oder bei einem Fehler). Es blockiert keine Netz-, NFC- oder Datenbankoperation.
 - **Reduzierte Animationen:** Bei Animationsskala 0 wird die Sequenz sofort beendet; es gibt keine Bewegung und keinen Verzögerungseffekt.
 

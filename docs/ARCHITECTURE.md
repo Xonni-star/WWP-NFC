@@ -2,7 +2,7 @@
 
 ## Überblick
 
-WWP-NFC („Wachtwerk Pro“) ist eine Zeiterfassungs- und Dienstplanungsanwendung
+Wachtwerk-Pro ist eine Zeiterfassungs- und Dienstplanungsanwendung
 für Sicherheitsdienste. Sie besteht aus einem Node.js-Backend mit PostgreSQL,
 einer Webverwaltung und einer Android-Terminal-App für NFC-Ausweise.
 

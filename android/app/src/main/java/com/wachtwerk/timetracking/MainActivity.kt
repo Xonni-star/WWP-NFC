@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Bundle
@@ -50,6 +52,12 @@ class MainActivity : AppCompatActivity() {
     private var deviceInfoUpdated = false
     private var pendingRequestedAction: String? = null
     private var nfcPulse: ObjectAnimator? = null
+    // Pausen-Erinnerung: Der Server meldet, ob eine Pause über 30 Minuten
+    // offen ist. Solange das zutrifft, ertönt alle 60 Sekunden ein Warnsignal.
+    private var breakOverdue = false
+    private var breakOverdueMinutes = 0
+    private var breakReminderTone: ToneGenerator? = null
+    private var lastBreakToneAt = 0L
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -57,6 +65,10 @@ class MainActivity : AppCompatActivity() {
                 LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
             findViewById<TextView>(R.id.dateText).text =
                 LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, dd.MM.yyyy", Locale.GERMAN))
+            // Die Pausen-Erinnerung hängt an der Servermeldung, nicht an der
+            // Handy-Uhr: hier wird nur geprüft, ob der zuletzt gemeldete
+            // Überzug noch gilt, und dann erneut gewarnt.
+            if (breakOverdue && terminalReady) playBreakReminderTone()
             clockHandler.postDelayed(this, 1000)
         }
     }
@@ -331,6 +343,28 @@ class MainActivity : AppCompatActivity() {
         refreshTerminalStatus()
     }
 
+    // Spielt das Warnsignal für eine überfällige Pause. Höchstens einmal pro
+    // Minute, damit der Ton nicht ständig wiederholt wird.
+    private fun playBreakReminderTone() {
+        val now = System.currentTimeMillis()
+        if (now - lastBreakToneAt < 60_000) return
+        lastBreakToneAt = now
+        try {
+            if (breakReminderTone == null) {
+                breakReminderTone = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            }
+            // Zwei Töne, damit es sich deutlich von einem NFC-Bestätigungston
+            // unterscheidet: hoher Ton, kurze Pause, hoher Ton.
+            breakReminderTone?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
+            clockHandler.postDelayed({
+                breakReminderTone?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
+            }, 900)
+        } catch (_: Exception) {
+            // Ein Terminal ohne Tonsignal soll trotzdem weiterlaufen; der
+            // Hinweistext bleibt sichtbar.
+        }
+    }
+
     private fun tryLockTask() {
         val policy = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         if (policy.isLockTaskPermitted(packageName)) {
@@ -360,6 +394,20 @@ class MainActivity : AppCompatActivity() {
                         ?: "Objekt nicht verfügbar"
                 val serverOnline = result.optString("connection") == "online"
                 setChip(findViewById(R.id.connectionText), if (serverOnline) "Server: online" else "Server: offline", if (serverOnline) "success" else "danger")
+                // Pausen-Erinnerung: Der Server rechnet die Pausendauer aus
+                // seinen eigenen Buchungszeiten; das Terminal übernimmt nur
+                // das Ergebnis (überfällig ja/nein und seit wie vielen Minuten).
+                val breakInfo = result.optJSONObject("breakReminder")
+                breakOverdue = breakInfo?.optBoolean("overdue") == true
+                breakOverdueMinutes = breakInfo?.optInt("minutes") ?: 0
+                if (breakOverdue) {
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Pause seit $breakOverdueMinutes Minuten nicht beendet – bitte Pause beenden!"
+                    playBreakReminderTone()
+                } else if (breakInfo?.optBoolean("stale") == true) {
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Pause seit $breakOverdueMinutes Minuten offen – bitte Verwaltung informieren."
+                }
                 val securityStatus = device?.optString("securityStatus")
                     ?.takeIf { it.isNotBlank() && it != "null" }
                     ?: device?.optString("activationStatus")
@@ -516,6 +564,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         clockHandler.removeCallbacks(clockRunnable)
         stopNfcPulse()
+        breakReminderTone?.release()
+        breakReminderTone = null
         super.onDestroy()
     }
 
