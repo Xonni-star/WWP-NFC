@@ -9,11 +9,12 @@ const dao = fs.readFileSync(path.join(root, 'offline', 'OfflineDatabase.kt'), 'u
 const queue = fs.readFileSync(path.join(root, 'offline', 'SyncQueue.kt'), 'utf8');
 const activity = fs.readFileSync(path.join(root, 'MainActivity.kt'), 'utf8');
 
-test('a deterministic rejection is deleted from the queue instead of staying pending forever', () => {
-  // Rejected operations became "conflict" and were never sent again, but the
-  // terminal kept counting them as waiting.
+test('a deterministic rejection leaves the pending queue instead of staying there forever', () => {
+  // Rejected operations must not be counted as waiting any more. They are kept
+  // as "rejected" (auditable) and pruned after a while, never retried.
   assert.match(worker, /if \(retryable\)[\s\S]{0,400}?dao\.update\(/);
-  assert.match(worker, /else\s*\{[\s\S]{0,400}?dao\.delete\(operationId\)/);
+  assert.match(worker, /else\s*\{[\s\S]{0,400}?dao\.reject\(operationId/);
+  assert.match(dao, /status = 'rejected'/);
 });
 
 test('the rejection reason is recorded and shown on the terminal', () => {
