@@ -528,10 +528,7 @@
       return `<tr><td>${emp?safe(fullName(emp)):safe(account.employee_id)}</td><td>${safe(account.contract_monthly_minutes||0)} Min.</td><td>${safe(account.overtime_balance_minutes||0)} Min.</td><td>${safe(account.leave_balance_days||0)} Tage</td><td>${account.as_of_date?safe(account.as_of_date):'—'}</td></tr>`;
     }).join('');
     const exportActions=`<button class="btn" data-action="print-time-report">▣ Drucken</button><button class="btn" data-action="export-time-csv">⇩ CSV</button><button class="btn" data-action="export-time-pdf">▣ PDF</button>`;
-    // Zeitkorrektur: Mitarbeiter und Vorgesetzte (Objektleitung, Verwaltung) duerfen
-    // eine Korrektur beantragen; die Freigabe entscheidet eine berechtigte Rolle.
-    const canRequestCorrection=isEmployee()||(staff&&['management','admin','dispatcher','site_lead'].includes(currentRole()));
-    const ownActions=canRequestCorrection?`<button class="btn btn-primary" data-action="request-time-correction">＋ Zeitkorrektur beantragen</button>${exportActions}`:exportActions;
+    const ownActions=isEmployee()?`<button class="btn btn-primary" data-action="request-time-correction">＋ Zeitkorrektur beantragen</button>${exportActions}`:exportActions;
     const manualBookingAction=staff&&['management','admin','dispatcher','site_lead'].includes(currentRole())?'<button class="btn" data-action="manual-time-event">＋ Nachbuchung</button>':'';
     const managementActions=staff&&['management','admin'].includes(currentRole())?'<button class="btn" data-action="new-time-tag">＋ NFC-Tag</button><button class="btn" data-action="new-time-account">＋ Zeitkonto</button>':'';
     return `${pageTitle('ZEITERFASSUNG','Zeiterfassung','Serverbestätigte Kommen-/Gehen-/Pausenbuchungen, Geräte und Korrekturen.',`${managementActions}${manualBookingAction}${ownActions}`)}
