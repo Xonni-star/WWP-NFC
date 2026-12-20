@@ -4,6 +4,8 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+import java.io.File
+
 android {
     namespace = "com.wachtwerk.timetracking"
     compileSdk = 35
@@ -24,6 +26,19 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            // Release-Signatur aus einer lokalen Datei ausserhalb des Repos.
+            // Der Schluessel und das Passwort gehoeren NICHT ins Repository.
+            val keystoreFile = File(System.getProperty("user.home"), ".config/wachtwerk/keys/wachtwerk-release.keystore")
+            val passwordFile = File(System.getProperty("user.home"), ".config/wachtwerk/keys/release-keystore.pw")
+            if (keystoreFile.exists() && passwordFile.exists()) {
+                val keystorePassword = passwordFile.readText().trim()
+                signingConfig = signingConfigs.create("release").apply {
+                    storeFile = keystoreFile
+                    storePassword = keystorePassword
+                    keyAlias = "wachtwerk"
+                    keyPassword = keystorePassword
+                }
+            }
         }
     }
 
