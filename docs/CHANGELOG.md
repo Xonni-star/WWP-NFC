@@ -5,6 +5,28 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+## Version 2.4.0 (Web) / 1.2.8 (Android-Terminal)
+
+### Terminal
+- Dauerhaft im Hintergrund aktiv (Vordergrunddienst, Bildschirm an, Akku-Ausnahme).
+- Eigene Tageszeiten nach jeder Buchung: Kommen, Pause und Gehen werden
+  angezeigt und nach 5 Sekunden automatisch ausgeblendet.
+- Buchung wird vor dem Absenden ausdrücklich bestätigt („Ja, buchen" /
+  „Abbrechen") – ein versehentlicher Scan bucht nichts.
+- Scan-Sperre: nur eine Buchung gleichzeitig, 3 Sekunden Mindestabstand
+  zwischen Scans; Zeitlimit für hängende Netzaufrufe.
+
+### Zeiterfassung
+- Nachtschichten werden am richtigen Kalendertag zugeordnet (Datum aus der
+  Datenbank wurde als UTC gelesen und lag einen Tag zu früh; Buchungen ab
+  18:00 wurden abgelehnt).
+- Buchungen in der Mitarbeiterkartei korrigieren und löschen (Pflicht-Grund,
+  Audit-Log); Ereignislisten zeigen die gebuchte Zeit statt der Aufnahmezeit.
+
+### Behoben
+- Pausen-Erinnerung nach 30 Minuten offener Pause am Terminal.
+- Mitarbeiterkartei breiter dargestellt.
+
 ### Android-Terminal 1.2.1–1.2.3 (Ergänzungen zu 2.3.0)
 
 - Akustische Pausen-Erinnerung: Nach 30 Minuten offener Pause spielt das
