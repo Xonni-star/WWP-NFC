@@ -4,7 +4,7 @@
 
 Diese Erweiterung ergänzt die bisherige Zeiterfassung mit registrierten Android-Geräten, einer zentralen Freigabe und einer Signatur je Terminal-Anfrage. Neue Android-Geräte erhalten **keinen HMAC-Geräteschlüssel**. Vorhandene Datensätze bleiben durch die Migration im Legacy-HMAC-Modus nutzbar; sie sind als `legacy_hmac` erkennbar und sollten schrittweise ersetzt oder widerrufen werden.
 
-**Key Attestation wird derzeit nicht serverseitig verifiziert.** Android versucht beim Erzeugen des Keystore-Schlüssels eine Attestierungs-Challenge zu verwenden und sendet eine verfügbare Zertifikatskette. Der Server speichert eine vorhandene Kette nur mit Status `unverified`; ohne Kette `unsupported`. Weder `key_security_level` (vom Client gemeldet) noch eine unverified Kette beweisen eine Hardware-Sicherheitsstufe. Es gibt keine Prüfung gegen eine Android-Attestation-Root-CA, Verified Boot, App-Identität oder Geräteintegrität. Geräte dürfen deshalb nicht allein aufgrund der angezeigten Hardware-Angabe als attestiert gelten.
+**Key Attestation wird serverseitig geprüft** (`server/time-tracking/attestation.js`), sofern das Gerät eine Kette liefert. Geprüft werden: Zertifikatskette bis zu den gepinnten Google-Hardware-Attestation-Roots (`android.googleapis.com/attestation/root`), Gültigkeitszeiträume aller Zertifikate, Bindung der Attestation-Challenge an die ausgegebene Registrierungs-Challenge, App-Paketname und – falls `ANDROID_SIGNING_SHA256` gesetzt ist – der Signatur-Digest, sowie Verified-Boot-Zustand und Gerätesperre aus der Attestation-Erweiterung. Die Sicherheitsstufe (`strongbox`/`hardware`/`software`) stammt aus dem attestierten Key-Origin, nicht aus der Client-Angabe `key_security_level`. Nicht prüfbare Ketten erhalten `failed` bzw. `unsupported` und niemals `verified`; die Freischaltung entscheidet weiterhin eine berechtigte Person.
 
 ## Registrierung
 
@@ -78,7 +78,8 @@ Manuelle Neuanlage von HMAC-Geräten ist deaktiviert (`POST /api/time-tracking/d
 - `software` / `hardware`: grobe lokale Angabe aus Android `KeyInfo`, nicht attestiert. Die Implementierung behauptet nicht, TEE oder StrongBox unterschieden zu haben.
 - `unverified`: Zertifikatskette vorhanden, aber Servervalidierung fehlt.
 - `unsupported`: keine Attestation-Zertifikatskette verfügbar.
-- `failed` / `verified` sind für zukünftige echte serverseitige Attestation-Prüfung reserviert; diese Implementierung setzt `verified` nicht.
+- `failed`: Kette ungültig, nicht vertrauenswürdig oder Challenge/App-Bindung stimmt nicht – niemals als verifiziert behandelt.
+- `verified`: Kette gültig bis zu einem gepinnten Google-Root, Challenge und App-Bindung geprüft; Sicherheitsstufe stammt aus der Attestation.
 
 **Duplikatschutz:** Wiederholt dasselbe Gerät denselben Ereignistyp (z. B. zweimal „Kommen“) innerhalb von 10 Sekunden, antwortet der Server mit `duplicate_scan` und legt keine zweite Buchung an (`DUPLICATE_SCAN_SECONDS`). Zusätzlich serialisiert ein Mitarbeiter-Row-Lock parallele Scans, und die eindeutige Operation-ID verhindert doppelte Retries derselben Anfrage.
 
