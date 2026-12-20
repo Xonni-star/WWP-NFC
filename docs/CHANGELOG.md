@@ -5,6 +5,34 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+## Version 2.3.0 (Web) / 1.2.0 (Android-Terminal)
+
+### Neu
+- Persönliche Zeiterfassungs-Auswertung je Mitarbeiter (Kommen/Gehen, Pausen,
+  geleistete und geplante Stunden, Saldo) inklusive druckbarem Stundenzettel.
+- Manuelle Nachbuchung durch Objektleitung und Verwaltung mit Pflicht-Grund und
+  Objektauswahl; Grund und Akteur bleiben im System, nicht auf dem Stundenzettel.
+- NFC-Ausweise lassen sich in der Verwaltung sperren, entsperren und löschen.
+- Automatische Aktualisierung der Weboberfläche (ohne manuelles Neuladen).
+- Objektleitung/Verwaltung: Kunden und Objekte löschen.
+
+### Sicherheit
+- Serverseitige Key-Attestation mit korrekter ASN.1-Auswertung (mehrbyteige
+  Tags, ENUMERATED/BOOLEAN), Kettenprüfung bis zu den gepinnten Google-Roots.
+  An einer echten Samsung-Kette verifiziert.
+- Doppelbuchungen durch wiederholte NFC-Scans werden serverseitig verhindert.
+- Offline-Warteschlange: Reihenfolge per Sequenznummer, Ablehnungen bleiben
+  nachvollziehbar, Widerruf wird nicht als Offline-Buchung akzeptiert.
+- Terminalbuchungen nur nach ausdrücklicher Auswahl (Kommen/Gehen/Pause).
+
+### Behoben
+- Stammdaten ließen sich nicht speichern, sobald Terminal- oder Ausweis-Daten
+  existierten.
+- Formulare im Verwaltungsdialog wurden per GET abgeschickt und nicht gespeichert.
+- Kunden ohne Objekt verschwanden aus der Kundenliste.
+- PDF-Export der Zeiterfassung (Objektname) und Druck-Layout des Dienstplans
+  (A4 quer, kompakt).
+
 ### Key Attestation: DER-Parser und Datentypen
 - Mehrbyteige ASN.1-Tags ([704], [709]) werden vollständig ausgewertet.
 - ENUMERATED für SecurityLevel/VerifiedBootState, BOOLEAN für deviceLocked.
