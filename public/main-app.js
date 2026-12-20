@@ -693,7 +693,7 @@
           const res=await fetch('/api/time-tracking/events/manual',{
             method:'POST',
             headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},
-            body:JSON.stringify({employeeId:v.employeeId,eventType:v.eventType,eventTime:v.eventTime,manualReason:v.manualReason})
+            body:JSON.stringify({employeeId:v.employeeId,siteId:v.siteId,eventType:v.eventType,eventTime:v.eventTime,manualReason:v.manualReason})
           });
           const data=await res.json().catch(()=>({}));
           if(!res.ok)throw new Error(data.error||'Nachbuchung fehlgeschlagen');
@@ -1034,6 +1034,7 @@
       showModal('Nachbuchung erfassen',`<div class="form-grid">
         <div class="form-field wide"><label for="f-manual-employee">Mitarbeiter *</label><select id="f-manual-employee" name="employeeId" required>${scopedEmployees().map(e=>`<option value="${e.id}">${safe(fullName(e))} · ${safe(e.number)}</option>`).join('')}</select></div>
         <div class="form-field"><label for="f-manual-event">Buchungsart *</label><select id="f-manual-event" name="eventType" required><option value="check_in">Kommen</option><option value="break_start">Pause beginnen</option><option value="break_end">Pause beenden</option><option value="check_out">Gehen</option></select></div>
+        <div class="form-field"><label for="f-manual-site">Objekt *</label><select id="f-manual-site" name="siteId" required><option value="">Bitte wählen</option>${scopedSites().map(s=>`<option value="${s.id}">${safe(s.name)}</option>`).join('')}</select></div>
         <div class="form-field"><label for="f-manual-time">Zeitpunkt *</label><input id="f-manual-time" name="eventTime" type="datetime-local" value="${defaultTime}" required></div>
         <div class="form-field wide"><label for="f-manual-reason">Grund * <small>(nur im System, nicht auf dem Stundenzettel)</small></label><textarea id="f-manual-reason" name="manualReason" required maxlength="1000" placeholder="z. B. Ausweis vergessen, Terminal defekt, Schichtbeginn nachträglich bestätigt"></textarea></div>
         <div class="form-field wide"><div class="form-help">Die Nachbuchung wird mit deinem Benutzerkonto und dem Grund im Audit-Log gespeichert. Auf gedruckten Stundenzetteln erscheint nur die Buchung selbst.</div></div>
