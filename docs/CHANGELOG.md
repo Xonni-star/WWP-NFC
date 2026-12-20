@@ -5,6 +5,14 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### Unreleased
+
+### Zeiterfassung
+- Manuelle Nachbuchungen wählen die Schicht jetzt über den Zeitpunkt statt
+  über den Kalendertag. Nachtschichten ab 02:00 werden der richtigen Schicht
+  zugeordnet; Schließ-Events nach dem Schichtende können die Schicht des
+  vorherigen Events nutzen. Keine oder mehrdeutige Zuordnung wird abgelehnt.
+
 ## Version 2.4.0 (Web) / 1.2.8 (Android-Terminal)
 
 ### Terminal
