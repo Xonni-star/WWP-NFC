@@ -223,10 +223,8 @@ function earlyCheckoutMinutes(shift, referenceIso, timeZone = TIMEZONE) {
   const start = timeToMinute(shift.start_time ?? shift.start);
   const end = timeToMinute(shift.end_time ?? shift.end);
   if (start === null || end === null) return null;
-  const shiftDay = shift.date instanceof Date
-    ? shift.date.toISOString().slice(0, 10)
-    : String(shift.date || '').slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(shiftDay)) return null;
+  const shiftDay = shiftDayKey(shift.date);
+  if (!shiftDay) return null;
   const dayOffset = Math.round(
     (new Date(`${reference.day}T00:00:00Z`) - new Date(`${shiftDay}T00:00:00Z`)) / 86400000
   );
@@ -252,10 +250,8 @@ function shiftContainsTime(shift, client) {
   const shiftStart = timeToMinute(shift.start_time ?? shift.start);
   const shiftEnd = timeToMinute(shift.end_time ?? shift.end);
   if (shiftStart === null || shiftEnd === null) return false;
-  // Database rows deliver a Date for the date column; state rows use YYYY-MM-DD.
-  const shiftDay = shift.date instanceof Date
-    ? shift.date.toISOString().slice(0, 10)
-    : String(shift.date || '').slice(0, 10);
+  const shiftDay = shiftDayKey(shift.date);
+  if (!shiftDay) return false;
   if (shiftDay === client.day) {
     if (shiftEnd > shiftStart) return client.minute >= shiftStart && client.minute <= shiftEnd;
     if (shiftEnd < shiftStart) return client.minute >= shiftStart;
@@ -266,6 +262,20 @@ function shiftContainsTime(shift, client) {
     if (next.toISOString().slice(0, 10) === client.day) return client.minute <= shiftEnd;
   }
   return false;
+}
+
+// Liest das Kalenderdatum einer Schicht. Die Datenbankspalte `date` ist ein
+// DATE, wird vom Treiber aber als Zeitstempel geliefert (Mitternacht in der
+// Firmenzeitzone, z. B. 2026-12-19T23:00Z für den 20.12.). Eine Umrechnung über
+// UTC würde daraus fälschlich den Vortag machen – deshalb wird das Datum in der
+// Firmenzeitzone formatiert. Reine Textwerte (YYYY-MM-DD) bleiben unverändert.
+function shiftDayKey(value) {
+  if (value instanceof Date) {
+    const parts = zonedParts(value, TIMEZONE);
+    return parts ? parts.date : null;
+  }
+  const text = String(value || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
 }
 
 function shiftDateForEvent(event, shifts, timeZone) {
