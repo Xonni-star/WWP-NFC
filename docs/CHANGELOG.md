@@ -5,6 +5,13 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### Key Attestation korrigiert
+- ASN.1-Auswertung an das offizielle Android-Schema angepasst (Challenge ist Feld 4,
+  AuthorizationLists sind Felder 6/7, Application-ID enthält echte Paketnamen).
+- Vollständige Kettenprüfung bis zu den gepinnten Google-Roots.
+- Verified Boot und Device Locked aus RootOfTrust im Hardware-Bereich.
+- Eigener strikter DER-Leser/-Schreiber mit funktionalen Tests.
+
 ### Produktionsreife und Qualitätssicherung
 - Serverseitige Prüfung der Android Key Attestation gegen die gepinnten
   Google-Hardware-Roots; Sicherheitsstufe kommt aus der attestierten
