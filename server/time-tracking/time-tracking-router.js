@@ -15,6 +15,7 @@ const {
   canTransitionDeviceStatus
 } = require('./device-security');
 const { verifyAttestation } = require('./attestation');
+const { breakReminder } = require('./break-reminder');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
 const MAX_EARLY_CHECKOUT_MINUTES = 30;
@@ -1458,6 +1459,32 @@ function createTimeTrackingRouter(options) {
           'UPDATE time_tracking_devices SET last_seen_at=now(),updated_at=now() WHERE id=$1',
           [device.id]
         );
+        // Pausen-Erinnerung: Der Server liefert den offenen Pausenbeginn mit,
+        // damit das Terminal nach 30 Minuten akustisch gemahnen kann. Die Uhr
+        // des Handys entscheidet dabei nicht über die Pausendauer.
+        // Maßgeblich ist der jeweils LETZTE Zustand je Mitarbeiter: Nur wenn
+        // dieser 'on_break' ist, läuft noch eine Pause – eine ältere,
+        // inzwischen beendete Pause darf nicht weiter mahnen.
+        const openBreak = await client.query(
+          `WITH last_state AS (
+             SELECT DISTINCT ON (employee_id)
+                    employee_id, state_after,
+                    COALESCE(effective_time, server_time) AS at_time
+               FROM time_tracking_events
+              WHERE site_id=$1 AND status='accepted'
+              ORDER BY employee_id, COALESCE(effective_time, server_time) DESC, server_time DESC
+           )
+           SELECT at_time AS started_at
+             FROM last_state
+            WHERE state_after='on_break'
+            ORDER BY at_time ASC
+            LIMIT 1`,
+          [device.site_id]
+        );
+        const breakInfo = breakReminder(
+          openBreak.rows.length ? 'on_break' : null,
+          openBreak.rows[0]?.started_at
+        );
         res.json({
           ok: true,
           serverTime: new Date().toISOString(),
@@ -1475,6 +1502,7 @@ function createTimeTrackingRouter(options) {
             id: device.site_id,
             name: site.rows[0]?.data?.name || device.site_id
           },
+          breakReminder: breakInfo,
           sync: {
             status: 'server_connected',
             pendingCount: null

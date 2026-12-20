@@ -25,7 +25,7 @@ test('the in-app start sequence shows the existing logo, the wordmark and the su
   assert.match(layout, /@string\/splash_wordmark/);
   assert.match(layout, /@string\/splash_subtitle/);
   const strings = fs.readFileSync(path.join(androidMain, 'res', 'values', 'strings.xml'), 'utf8');
-  assert.match(strings, /<string name="splash_wordmark">WWP-NFC<\/string>/);
+  assert.match(strings, /<string name="splash_wordmark">Wachtwerk-Pro<\/string>/);
   assert.match(strings, /<string name="splash_subtitle">Mobile NFC-Zeiterfassung<\/string>/);
   assert.doesNotMatch(layout, /Android Splash/);
 });

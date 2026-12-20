@@ -52,9 +52,9 @@
     <string name="cd_action_check_out">Gehen buchen</string>
     <string name="cd_action_pause">Pause beginnen oder beenden</string>
 
-    <string name="splash_wordmark">WWP-NFC</string>
+    <string name="splash_wordmark">Wachtwerk-Pro</string>
     <string name="splash_subtitle">Mobile NFC-Zeiterfassung</string>
-    <string name="splash_content_description">Startbildschirm von WWP-NFC</string>
+    <string name="splash_content_description">Startbildschirm von Wachtwerk-Pro</string>
     <string name="splash_logo_content_description">Wachtwerk-Logo</string>
     <string name="splash_initializing">Terminal wird vorbereitet…</string>
 </resources>

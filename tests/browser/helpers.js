@@ -1,4 +1,4 @@
-// Gemeinsame Helfer für die Browser-Tests der WWP-NFC-Webverwaltung.
+// Gemeinsame Helfer für die Browser-Tests der Wachtwerk-Pro-Webverwaltung.
 //
 // Die Tests laufen ausschließlich gegen die separate Testinstanz
 // (standardmäßig http://127.0.0.1:8099) mit eigener Testdatenbank und

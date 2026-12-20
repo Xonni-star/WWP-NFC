@@ -71,6 +71,6 @@ umgesetzt und geprüft wurden.
 ### Terminal
 - UI-Redesign (Navy/Violett, Status-Chips, Rückmeldekarten) – siehe
   `docs/ANDROID_TERMINAL_UI.md`.
-- Startsequenz mit bestehendem Logo und Schriftzug WWP-NFC.
+- Startsequenz mit bestehendem Logo und Schriftzug Wachtwerk-Pro.
 - NFC Reader Mode statt Foreground Dispatch (Android 14+ blockiert
   PendingIntent-Starts).

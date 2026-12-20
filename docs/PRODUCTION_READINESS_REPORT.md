@@ -1,4 +1,4 @@
-# Produktionsreife-Bericht WWP-NFC
+# Produktionsreife-Bericht Wachtwerk-Pro
 
 Stand: 20. Dezember 2026. Alle Angaben beziehen sich auf tatsächlich ausgeführte Schritte;
 nicht nachgewiesene Punkte sind ausdrücklich als offen gekennzeichnet.
