@@ -5,6 +5,12 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### Key Attestation: DER-Parser und Datentypen
+- Mehrbyteige ASN.1-Tags ([704], [709]) werden vollständig ausgewertet.
+- ENUMERATED für SecurityLevel/VerifiedBootState, BOOLEAN für deviceLocked.
+- Kettenprüfung je Verbindung bis zu den gepinnten Google-Roots.
+- Echte Samsung-Kette verifiziert (status verified, hardware).
+
 ### Key Attestation korrigiert
 - ASN.1-Auswertung an das offizielle Android-Schema angepasst (Challenge ist Feld 4,
   AuthorizationLists sind Felder 6/7, Application-ID enthält echte Paketnamen).

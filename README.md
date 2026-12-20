@@ -212,6 +212,7 @@ docker compose --profile test up -d --build
 - `docs/ANDROID.md` – Android-Terminal und Geräteidentität
 - `docs/DEVICE_SECURITY.md` – Geräteidentität, Freigabe und Statusmodell
 - `docs/KEY_ATTESTATION.md` – serverseitige Key-Attestation und Sicherheitsstufen
+- `docs/KEY_ATTESTATION_AUDIT_REPORT.md` – Auditbericht zur Attestation-Korrektur
 - `docs/NFC_SECURITY.md` – NFC-/Ausweisverarbeitung und Schutzmaßnahmen
 - `docs/OFFLINE_SYNC.md` – Offline-Synchronisierung und Konfliktmanagement
 - `docs/ROLES_PERMISSIONS.md` – Rollen und Berechtigungen
