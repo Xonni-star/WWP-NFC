@@ -30,6 +30,7 @@ import com.wachtwerk.timetracking.auth.AuthSession
 import com.wachtwerk.timetracking.nfc.NfcReader
 import com.wachtwerk.timetracking.nfc.SecureTagReader
 import com.wachtwerk.timetracking.offline.SyncQueue
+import com.wachtwerk.timetracking.offline.SyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -638,12 +639,23 @@ class MainActivity : AppCompatActivity() {
                         R.drawable.ic_feedback_processing,
                         "neutral"
                     )
+                } else if (error.httpStatus in 401..403) {
+                    // Device revoked/suspended while offline: do not queue.
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Gerät nicht freigegeben: " + (error.message ?: "")
+                    showFeedback(
+                        getString(R.string.feedback_title_error),
+                        error.message ?: "Gerät wurde gesperrt oder widerrufen.",
+                        R.drawable.ic_feedback_error,
+                        "danger"
+                    )
                 } else if (tagType == "standard" && error.httpStatus >= 500) {
                     withContext(Dispatchers.IO) {
                         SyncQueue.enqueue(this@MainActivity, operationId, payload)
                     }
                     findViewById<TextView>(R.id.statusText).text =
                         "Offline gespeichert – noch kein Serverreceipt."
+                    SyncScheduler.requestImmediateSync(this@MainActivity)
                     showFeedback(
                         getString(R.string.feedback_title_offline),
                         getString(R.string.feedback_detail_offline),

@@ -2,6 +2,19 @@
 
 Diese Anleitung beschreibt den letzten Schritt vom getesteten Docker-Stack zum öffentlichen Betrieb.
 
+## Aktueller Betrieb auf diesem Server (Unterpfad)
+
+Die laufende Produktivinstanz wird nicht über Docker, sondern als systemd-Benutzerdienste betrieben:
+
+| Dienst | Port |
+|---|---|
+| `wachtwerk-apleona.service` (Express-App) | `127.0.0.1:8098` |
+| `wachtwerk-apleona-proxy.service` (Unterpfad-Proxy) | `127.0.0.1:8097` |
+| nginx (Systemdienst, TLS) | `https://alfasecuritysoft.com/apleona` |
+
+Konfiguration: `/home/xonni/.config/wachtwerk/apleona.env` (Rechte 600),
+Datenbank `wachtwerk_apleona`. Details unter `docs/SUBPATH_DEPLOYMENT.md`.
+
 ## 1. Voraussetzungen
 
 - Server in Deutschland/EU mit Docker und Docker Compose

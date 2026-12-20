@@ -14,6 +14,7 @@ const {
   authChallengeMessage,
   canTransitionDeviceStatus
 } = require('./device-security');
+const { verifyAttestation } = require('./attestation');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
 const MAX_EARLY_CHECKOUT_MINUTES = 30;
@@ -560,10 +561,26 @@ function createTimeTrackingRouter(options) {
       const deviceName = [metadata.manufacturer, metadata.model].filter(Boolean).join(' ').slice(0, 200) || 'Android-Terminal';
       const appVersion = metadata.appVersion || null;
       const attestationChain = Array.isArray(metadata.attestationChain) ? metadata.attestationChain : [];
-      const attestationStatus = attestationChain.length ? 'unverified' : 'unsupported';
-      const attestation = JSON.stringify(attestationChain.length
-        ? { status: 'unverified', certificates: attestationChain }
-        : { status: 'unsupported', certificates: [] });
+      // Verify against the pinned Google roots and this enrollment's challenge.
+      // A chain is never treated as trusted just because the client sent it.
+      const attestationResult = attestationChain.length
+        ? verifyAttestation({
+            chain: attestationChain,
+            challenge: challenge.rows[0].nonce,
+            expectedChallenge: challenge.rows[0].nonce,
+            packageName: 'com.wachtwerk.timetracking',
+            signingDigest: process.env.ANDROID_SIGNING_SHA256 || null
+          })
+        : { status: 'unsupported', verified: false, securityLevel: 'unknown', reason: 'Keine Attestation-Kette übermittelt' };
+      const attestationStatus = attestationResult.status;
+      const attestation = JSON.stringify({
+        status: attestationStatus,
+        securityLevel: attestationResult.securityLevel,
+        verifiedBoot: attestationResult.verifiedBoot,
+        deviceLocked: attestationResult.deviceLocked,
+        reason: attestationResult.reason,
+        certificates: attestationChain
+      });
       await client.query(
         `INSERT INTO time_tracking_devices
            (id,name,site_id,status,registration_secret_enc,app_version,activation_status,security_status,
@@ -1873,15 +1890,25 @@ function createTimeTrackingRouter(options) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Buchungsart passt nicht zum aktuellen Zustand des Mitarbeiters', state: previous?.state_after || null });
       }
-      // The event table requires a device and a tag: attribute the manual entry
-      // to the terminal the employee scanned at last, and to their badge.
-      const deviceRow = await client.query('SELECT id FROM time_tracking_devices ORDER BY last_seen_at DESC NULLS LAST LIMIT 1');
-      const tagRow = await client.query('SELECT id FROM time_tracking_tags WHERE employee_id=$1 ORDER BY updated_at DESC LIMIT 1', [employeeId]);
+      // The event table requires a device and a tag. Both must belong to the
+      // selected object: a terminal of another site would falsify the booking.
+      const deviceRow = await client.query(
+        `SELECT id FROM time_tracking_devices
+          WHERE site_id=$1 AND status='active'
+          ORDER BY last_seen_at DESC NULLS LAST LIMIT 1`,
+        [siteId]
+      );
+      const tagRow = await client.query(
+        'SELECT id FROM time_tracking_tags WHERE employee_id=$1 AND (site_id IS NULL OR site_id=$2) ORDER BY updated_at DESC LIMIT 1',
+        [employeeId, siteId]
+      );
       const deviceId = deviceRow.rows[0]?.id || null;
       const tagId = tagRow.rows[0]?.id || null;
       if (!deviceId || !tagId) {
         await client.query('ROLLBACK');
-        return res.status(409).json({ error: 'Nachbuchung benötigt ein registriertes Terminal und einen zugeordneten Ausweis des Mitarbeiters' });
+        return res.status(409).json({
+          error: 'Nachbuchung benötigt ein aktives Terminal am gewählten Objekt und einen dem Mitarbeiter zugeordneten Ausweis'
+        });
       }
       const shiftRow = await client.query(
         `SELECT id FROM shifts WHERE employee_id=$1 AND site_id=$2 AND date=$3::date ORDER BY start_time LIMIT 1`,

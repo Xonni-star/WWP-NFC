@@ -208,10 +208,21 @@ docker compose --profile test up -d --build
 
 ## Dokumentation
 
+- `docs/ARCHITECTURE.md` – Systemarchitektur
+- `docs/ANDROID.md` – Android-Terminal und Geräteidentität
+- `docs/DEVICE_SECURITY.md` – Geräteidentität, Freigabe und Statusmodell
+- `docs/KEY_ATTESTATION.md` – serverseitige Key-Attestation und Sicherheitsstufen
+- `docs/NFC_SECURITY.md` – NFC-/Ausweisverarbeitung und Schutzmaßnahmen
+- `docs/OFFLINE_SYNC.md` – Offline-Synchronisierung und Konfliktmanagement
+- `docs/ROLES_PERMISSIONS.md` – Rollen und Berechtigungen
+- `docs/DATABASE.md` – Datenbankschema und Migrationen
+- `docs/TESTING.md` – Testverfahren und Nachweise
+- `docs/CHANGELOG.md` – nachvollziehbare Änderungen
 - `docs/PRODUCTION.md` – Go-Live-Checkliste, Sicherheit, DSGVO, Betrieb
-- `docs/DEVICE_IDENTITY_SECURITY.md` – Android-Geräteregistrierung, Freigabe und Signaturen; Key Attestation ist derzeit nicht serverseitig verifiziert
-- `docs/ANDROID_TERMINAL_UI.md` – Terminal-UI, Designsystem, Kiosk-Darstellung und Geräte-Verifikation
-- `docs/SUBPATH_DEPLOYMENT.md` – Betrieb unter einem Unterpfad (z. B. `/apleona`) via Prefix-Proxy und nginx
+- `docs/DEVICE_IDENTITY_SECURITY.md` – Detaildokument Geräteregistrierung und Signaturen
+- `docs/ANDROID_TERMINAL_UI.md` – Terminal-UI, Designsystem, Kiosk-Darstellung
+- `docs/SUBPATH_DEPLOYMENT.md` – Betrieb unter einem Unterpfad (z. B. `/apleona`)
+- `docs/PRODUCTION_READINESS_REPORT.md` – Abschlussbericht der Produktionsreife-Prüfung
 - `.env.production.example` – Vorlage für die Produktionsumgebung
 
 ---
