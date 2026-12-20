@@ -10,6 +10,7 @@ const {
   shiftDateForEvent,
   resolveShiftForTime,
   summarizeEvents,
+  earlyCheckoutMinutes,
   verifyDeviceToken,
   lockEmployee,
   encryptSecret
@@ -61,6 +62,27 @@ test('shiftContainsTime accepts database Date rows and start/end fallbacks', () 
   const shift = { date: new Date('2026-12-08T00:00:00Z'), start: '06:00', end: '14:00' };
   assert.equal(shiftContainsTime(shift, zonedTimeParts('2026-12-08T05:30:00Z', BERLIN)), true);
   assert.equal(shiftContainsTime(shift, zonedTimeParts('2026-12-08T13:30:00Z', BERLIN)), false);
+});
+
+test('night shift is matched at its real calendar day despite the driver Date value', () => {
+  // PostgreSQL liefert die DATE-Spalte als Zeitstempel: 20.12. ist als
+  // 2026-12-19T23:00Z gespeichert. Früher wurde daraus der 19.12., wodurch
+  // Nachtschichten ab 18:00 nicht erkannt wurden (Buchung abgelehnt).
+  const shift = { date: new Date('2026-12-19T23:00:00Z'), start_time: '18:00', end_time: '06:00' };
+  // 21:00 Berliner Zeit am 20.12.
+  assert.equal(shiftContainsTime(shift, zonedTimeParts('2026-12-20T20:00:00Z', BERLIN)), true);
+  // 02:00 Berliner Zeit am 21.12. (Fortsetzung der Nachtschicht)
+  assert.equal(shiftContainsTime(shift, zonedTimeParts('2026-12-21T01:00:00Z', BERLIN)), true);
+  // 10:00 Berliner Zeit am 20.12. (vor der Schicht)
+  assert.equal(shiftContainsTime(shift, zonedTimeParts('2026-12-20T09:00:00Z', BERLIN)), false);
+});
+
+test('shift end time is still detected for a running night shift', () => {
+  // Die Endzeit-Berechnung nutzt dasselbe Datumsfeld; vor der Korrektur lag
+  // das Datum einen Tag zu früh und die Schicht endete scheinbar schon gestern.
+  // 21:00 Berliner Zeit, Schicht 18:00–06:00: noch 9 Stunden bis zum Ende.
+  const shift = { date: new Date('2026-12-19T23:00:00Z'), start_time: '18:00', end_time: '06:00' };
+  assert.equal(earlyCheckoutMinutes(shift, '2026-12-20T20:00:00Z', BERLIN), 540);
 });
 
 test('resolveShiftForTime handles DB dates, night shifts and ambiguity', () => {
