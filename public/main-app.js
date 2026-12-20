@@ -624,7 +624,23 @@
       <button type="button" class="ta-del" data-action="remove-temp-assignment" aria-label="Zeitliche Zuweisung entfernen">×</button>
     </div>`;
   }
-  function employeeForm(emp={}){const empTags=(state.timeTracking?.tags||[]).filter(t=>t.employee_id===emp.id);showModal(emp.id?'Mitarbeiter bearbeiten':'Mitarbeiter anlegen',`<div class="form-grid">${formField('Vorname *','first',emp.first||'','text','required')}${formField('Nachname *','last',emp.last||'','text','required')}${formField('Personalnummer','number',emp.number||`NW-${String(state.employees.length+1).padStart(3,'0')}`)}${formField('Funktion','role',emp.role||'Objektschutz')}${formField('Telefon','phone',emp.phone||'','tel')}${formField('E-Mail','email',emp.email||'','email')}${formField('Vertragliche Stunden / Monat','hours',emp.hours||160,'number','min="0" max="300"') }<div class="form-field"><label for="f-status">Beschäftigungsstatus</label><select id="f-status" name="status"><option ${emp.status==='Aktiv'?'selected':''}>Aktiv</option><option ${emp.status==='Urlaub'?'selected':''}>Urlaub</option><option ${emp.status==='Krank'?'selected':''}>Krank</option><option ${emp.status==='Archiviert'?'selected':''}>Archiviert</option></select></div><div class="form-field wide nfc-employee-field"><label for="f-nfcTagId">NFC-Ausweis-UID</label><input id="f-nfcTagId" name="nfcTagId" value="${safe(empTags[0]?.id||'')}" placeholder="z. B. 041C705AC71F91" autocapitalize="characters" autocomplete="off"><div class="form-help">${empTags.length?`Aktuell: ${empTags.map(t=>safe(t.id)).join(', ')}. `:''}UID hier eintragen und speichern – die Zuordnung wird direkt am Ausweis gespeichert. Leeres Feld entfernt die Zuordnung.</div><div id="nfcAssignmentStatus" class="form-help" role="status" aria-live="polite"></div></div><div class="form-field wide"><label>Qualifikationen</label>${qualPicker(qualListOf(emp),'employeeQual')}<div class="form-help">Mehrfachauswahl möglich. Eine automatische Gültigkeits- und Nachweisprüfung ist derzeit nicht enthalten.</div></div><div class="form-field wide"><label for="f-sites">Objektzuweisungen</label><select id="f-sites" name="sites" multiple size="${Math.min(4,Math.max(2,state.sites.length))}">${state.sites.map(s=>`<option value="${s.id}" ${(emp.sites||[]).includes(s.id)?'selected':''}>${safe(s.name)}</option>`).join('')}</select><div class="form-help">Mehrfachauswahl mit Strg/Cmd. Das ist keine echte Berechtigungsprüfung.</div></div><div class="form-field wide"><label>Zeitliche Objektzuweisungen</label><div class="temp-assignments" id="temp-assignments">${(emp.tempAssignments||[]).map(tempAssignmentRow).join('')}</div><button type="button" class="btn btn-sm" data-action="add-temp-assignment">＋ Zeitliche Zuweisung</button><div class="form-help">Für Vertretungen und befristete Einsätze: Der Mitarbeiter ist nur im Zeitraum für das gewählte Objekt planbar. Danach erscheint er dort nicht mehr zur Auswahl.</div></div></div>`,emp.id?'Änderungen speichern':'Mitarbeiter speichern',{type:'employee',id:emp.id,nfcTagId:empTags[0]?.id||''});}
+  function employeeForm(emp={}){const empTags=(state.timeTracking?.tags||[]).filter(t=>t.employee_id===emp.id);showModal(emp.id?'Mitarbeiter bearbeiten':'Mitarbeiter anlegen',`<div class="form-grid">${formField('Vorname *','first',emp.first||'','text','required')}${formField('Nachname *','last',emp.last||'','text','required')}${formField('Personalnummer','number',emp.number||`NW-${String(state.employees.length+1).padStart(3,'0')}`)}${formField('Funktion','role',emp.role||'Objektschutz')}${formField('Telefon','phone',emp.phone||'','tel')}${formField('E-Mail','email',emp.email||'','email')}${formField('Vertragliche Stunden / Monat','hours',emp.hours||160,'number','min="0" max="300"') }<div class="form-field"><label for="f-status">Beschäftigungsstatus</label><select id="f-status" name="status"><option ${emp.status==='Aktiv'?'selected':''}>Aktiv</option><option ${emp.status==='Urlaub'?'selected':''}>Urlaub</option><option ${emp.status==='Krank'?'selected':''}>Krank</option><option ${emp.status==='Archiviert'?'selected':''}>Archiviert</option></select></div><div class="form-field wide nfc-employee-field"><label for="f-nfcTagId">NFC-Ausweis-UID</label><input id="f-nfcTagId" name="nfcTagId" value="${safe(empTags[0]?.id||'')}" placeholder="z. B. 041C705AC71F91" autocapitalize="characters" autocomplete="off"><div class="form-help">${empTags.length?`Aktuell: ${empTags.map(t=>safe(t.id)).join(', ')}. `:''}UID hier eintragen und speichern – die Zuordnung wird direkt am Ausweis gespeichert. Leeres Feld entfernt die Zuordnung.</div><div id="nfcAssignmentStatus" class="form-help" role="status" aria-live="polite"></div></div><div class="form-field wide"><label>Qualifikationen</label>${qualPicker(qualListOf(emp),'employeeQual')}<div class="form-help">Mehrfachauswahl möglich. Eine automatische Gültigkeits- und Nachweisprüfung ist derzeit nicht enthalten.</div></div><div class=\"form-field wide\"><label>Zeiterfassung</label><div class=\"form-help\">Buchungen direkt korrigieren (wirkt in Auswertung und Stundenzettel). Jede Änderung braucht einen Grund und wird im Audit-Log gespeichert.</div>${emp.id?employeeEventRows(emp.id):''}</div><div class="form-field wide"><label for="f-sites">Objektzuweisungen</label><select id="f-sites" name="sites" multiple size="${Math.min(4,Math.max(2,state.sites.length))}">${state.sites.map(s=>`<option value="${s.id}" ${(emp.sites||[]).includes(s.id)?'selected':''}>${safe(s.name)}</option>`).join('')}</select><div class="form-help">Mehrfachauswahl mit Strg/Cmd. Das ist keine echte Berechtigungsprüfung.</div></div><div class="form-field wide"><label>Zeitliche Objektzuweisungen</label><div class="temp-assignments" id="temp-assignments">${(emp.tempAssignments||[]).map(tempAssignmentRow).join('')}</div><button type="button" class="btn btn-sm" data-action="add-temp-assignment">＋ Zeitliche Zuweisung</button><div class="form-help">Für Vertretungen und befristete Einsätze: Der Mitarbeiter ist nur im Zeitraum für das gewählte Objekt planbar. Danach erscheint er dort nicht mehr zur Auswahl.</div></div></div>`,emp.id?'Änderungen speichern':'Mitarbeiter speichern',{type:'employee',id:emp.id,nfcTagId:empTags[0]?.id||''});}
+  // Buchungen eines Mitarbeiters direkt in der Kartei korrigieren.
+  // Speichert ueber den Korrekturweg des Servers: Zeit, Grund und Akteur
+  // landen im Audit-Log; die Auswertung und der Stundenzettel uebernehmen die Zeit.
+  function employeeEventRows(employeeId){
+    const events=(state.timeTracking?.events||[]).filter(e=>e.employee_id===employeeId).slice(0,8);
+    if(!events.length)return `<div class=\"form-help\">Keine Buchungen vorhanden.</div>`;
+    const label={check_in:'Kommen',break_start:'Pause beginn',break_end:'Pause Ende',check_out:'Gehen'};
+    return `<div class=\"table-wrap\"><table class=\"mini-table\"><thead><tr><th>Zeit</th><th>Buchung</th><th>Grund</th><th></th></tr></thead><tbody>` + events.map(e=>`<tr><td><input type=\"datetime-local\" data-correction-time="${e.id}" value="${correctionTimeValue(e)}"></td><td>${label[e.event_type]||e.event_type}</td><td><input type=\"text\" data-correction-reason="${e.id}" placeholder=\"Pflicht: Grund\"></td><td><button type=\"button\" class=\"btn btn-sm\" data-action=\"save-event-correction\" data-id="${e.id}">Speichern</button> <button type=\"button\" class=\"btn btn-sm btn-danger\" data-action=\"delete-event\" data-id=\"${e.id}\">Löschen</button></td></tr>`).join('')+`</tbody></table></div>`;
+  }
+  // Zeitwert fuer das Eingabefeld (lokale Firmenzeit, Format datetime-local).
+  function correctionTimeValue(event){
+    const iso=event.effective_time||event.server_time;
+    if(!iso)return '';
+    const parts=new Intl.DateTimeFormat('sv-SE',{timeZone:DISPLAY_TIME_ZONE,dateStyle:'short',timeStyle:'short'}).format(new Date(iso));
+    return parts.replace(' ','T');
+  }
   function userForm(user={}){
     const roleNames={management:'Geschäftsführung',admin:'Administrator',dispatcher:'Disposition / Verwaltung',site_lead:'Objektleitung',employee:'Mitarbeiter'};
     showModal(user.id?'Benutzer bearbeiten':'Benutzer anlegen',`<div class="form-grid">${formField('Anzeigename *','name',user.name||'','text','required')}${formField('Login-E-Mail *','email',user.email||'','email','required')}${formField(user.id?'Neues Passwort (leer = unverändert)':'Initialpasswort *','password','','password',user.id?'':'minlength="12"')}<div class="form-field"><label for="f-user-role">Rolle *</label><select id="f-user-role" name="role" required>${Object.entries(roleNames).map(([v,label])=>`<option value="${v}" ${user.role===v?'selected':''}>${safe(label)}</option>`).join('')}</select></div><div class="form-field"><label for="f-user-status">Kontostatus</label><select id="f-user-status" name="status"><option value="Aktiv" ${!user.status||user.status==='Aktiv'?'selected':''}>Aktiv</option><option value="Deaktiviert" ${user.status==='Deaktiviert'?'selected':''}>Deaktiviert</option></select></div><div class="form-field wide"><label for="f-user-employee">Verknüpftes Mitarbeiterprofil</label><select id="f-user-employee" name="employeeId"><option value="">Kein Personalprofil verknüpft</option>${state.employees.map(e=>`<option value="${e.id}" ${user.employeeId===e.id?'selected':''}>${safe(fullName(e))} · ${safe(e.number)}</option>`).join('')}</select><div class="form-help">Für Mitarbeiterkonten erforderlich; verbindet das Konto mit den eigenen Personaldaten.</div></div><div class="form-field wide"><label for="f-user-sites">Objektbereich</label><select id="f-user-sites" name="siteIds" multiple size="${Math.min(4,Math.max(2,state.sites.length))}">${state.sites.map(s=>`<option value="${s.id}" ${(user.siteIds||[]).includes(s.id)?'selected':''}>${safe(s.name)}</option>`).join('')}</select><div class="form-help">Mehrfachauswahl mit Strg/Cmd. Für Geschäftsführung, Administrator und Disposition gilt der unternehmensweite Umfang; Objektleitungen bekommen den gewählten Bereich.</div></div><div class="form-field wide"><div class="validation-box">Passwörter werden serverseitig mit scrypt gehasht und nie im Klartext gespeichert. Für neue Konten ist ein Initialpasswort mit mindestens 12 Zeichen erforderlich.</div></div></div>`,user.id?'Änderungen speichern':'Benutzer speichern',{type:'user',id:user.id});
@@ -1164,6 +1180,53 @@
       const discovery=(state.timeTracking?.tagDiscoveries||[]).find(d=>String(d.tag_id)===idv);
       if(!discovery||discovery.registered){toast('Dieser NFC-Ausweis ist nicht mehr neu oder nicht im Scan-Log.',true);break;}
       openTimeTagRegistration(discovery.tag_id);
+      break;
+    }
+    case'save-event-correction':{
+      // Korrektur aus der Mitarbeiterkartei: neue Zeit + Pflicht-Grund.
+      // Die Korrektur wird angelegt und sofort freigegeben (berechtigte Rolle).
+      const eventId=idv;
+      const timeInput=document.querySelector(`[data-correction-time="${eventId}"]`);
+      const reasonInput=document.querySelector(`[data-correction-reason="${eventId}"]`);
+      const requestedTime=timeInput?.value;
+      const reason=(reasonInput?.value||'').trim();
+      if(!requestedTime){toast('Bitte die korrigierte Zeit angeben.',true);break;}
+      if(!reason){toast('Bitte einen Grund fuer die Korrektur angeben.',true);break;}
+      (async()=>{
+        try{
+          const created=await fetch('/api/time-tracking/corrections',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({eventId,requestedTime,reason})});
+          const createdData=await created.json().catch(()=>({}));
+          if(!created.ok)throw new Error(createdData.error||'Korrektur konnte nicht angelegt werden');
+          const decided=await fetch(`/api/time-tracking/corrections/${createdData.correctionId}/decision`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({decision:'approved'})});
+          const decidedData=await decided.json().catch(()=>({}));
+          if(!decided.ok)throw new Error(decidedData.error||'Korrektur konnte nicht freigegeben werden');
+          await refreshTimeTracking();
+          const emp=employeeBy(modalMode?.id);
+          if(emp)employeeForm(emp);else render();
+          toast('Buchung korrigiert.');
+        }catch(err){toast(err.message||'Korrektur fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'delete-event':{
+      // Loeschen einer fehlerhaften Buchung (z. B. Doppelbuchung). Grund ist Pflicht;
+      // der Server prueft Berechtigung, Objektbereich und den Mitarbeiterzustand.
+      const eventId=idv;
+      const reasonInput=document.querySelector(`[data-correction-reason="${eventId}"]`);
+      const reason=(reasonInput?.value||'').trim();
+      if(!reason){toast('Bitte zuerst einen Grund im Feld der Buchung eintragen.',true);break;}
+      if(!confirm('Diese Buchung endgueltig loeschen? Die Loeschung wird im Audit-Log mit Grund festgehalten.'))break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/time-tracking/events/${encodeURIComponent(eventId)}`,{method:'DELETE',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({reason})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Buchung konnte nicht geloescht werden');
+          await refreshTimeTracking();
+          const emp=employeeBy(modalMode?.id);
+          if(emp)employeeForm(emp);else render();
+          toast('Buchung geloescht.');
+        }catch(err){toast(err.message||'Buchung konnte nicht geloescht werden',true);}
+      })();
       break;
     }
     case'new-time-tag':openTimeTagRegistration();break;

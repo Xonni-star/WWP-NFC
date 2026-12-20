@@ -486,6 +486,60 @@ Challenge/Proof und eine reale Hardwareabnahme.
 - Stabiler Netzwerkverbindung für synchronisierte Buchungen; offline
   möglich, dann mit Warteschlange (Kapitel 8).
 
+## 2.9 Akustische Pausen-Erinnerung im Terminal
+
+### Ziel
+
+Der Anwender soll auch dann hinweisen, wenn ein Mitarbeiter nach einer Pause
+nicht zurückgemeldet hat und die Pause länger als 30 Minuten läuft. Die
+Erinnerung soll akustisch und im Statusbildschirm erfolgen.
+
+### Voraussetzungen
+
+- Terminal 1.2.1 oder neuer (versionCode 4 oder 5) mit aktivem Gerät und
+  zugewiesenem Objekt.
+- Server mit `server/time-tracking/break-reminder.js` und der
+  `/terminal/status`-Antwort.
+- Die Pause wurde am Terminal mit **Pause beginnen** begonnen; der Server
+  führt den offenen Zustand.
+
+### Funktionsweise
+
+1. Der Server ermittelt für das Objekt den letzten Zustand je Mitarbeiter aus
+   `time_tracking_events` (servergestempelt).
+2. Ist der letzte Zustand `on_break` und die Pause mindestens 30 Minuten alt
+   und weniger als 8 Stunden, liefert `/terminal/status`
+   `breakReminder.overdue = true` und `minutes`.
+3. Das Terminal zeigt in der Statuszeile:
+   **„Pause seit X Minuten nicht beendet – bitte Pause beenden!“** und spielt
+   zwei Alarmtöne (`STREAM_ALARM`, je 700 ms, Abstand 900 ms).
+4. Solange die Pause überfällig ist, wiederholt das Terminal das Signal
+   höchstens einmal pro Minute.
+5. Nach 8 Stunden gilt die Pause als „vergessen“ (`stale`): Es wird nicht
+   endlos gemahnt, sondern die Verwaltung soll informieren/korrigieren.
+6. Beendet der Mitarbeiter die Pause (**Pause beenden**) oder korrigiert die
+   Verwaltung, ist der offene Zustand weg; der nächste Statusabruf schaltet
+   die Erinnerung ab.
+
+| Situation | Serverantwort | Terminal |
+|---|---|---|
+| Pause unter 30 Minuten | `overdue: false` | keine Warnung |
+| 30 bis unter 8 Stunden | `overdue: true`, `minutes` | Text + zwei Töne alle 60 s |
+| 8 Stunden oder länger | `stale: true` | Text „bitte Verwaltung informieren“, kein endloses Alarmen |
+
+### Hinweise
+
+- Maßgeblich ist die Serverzeit; die Handy-Uhr entscheidet nicht über die
+  Pausendauer.
+- Der Hinweis ist objektbezogen. Bei mehreren offenen Pausen im Objekt wird
+  die älteste Pause gemeldet; der Mitarbeiter wird nicht automatisch namentlich
+  genannt.
+- Die Abfrage läuft im Vordergrund im 60-Sekunden-Takt. Im Kiosk/Betrieb ist
+  das Terminal im Vordergrund. Bei Serverausfall bleibt der zuletzt gemeldete
+  Zustand erhalten; die Erinnerung kann daher kurzzeitig weiterlaufen.
+- Der Ton ist ein Alarmton (`STREAM_ALARM`). Bei stummem Gerät bleibt der
+  Statushinweis sichtbar.
+
 <div class="page-break"></div>
 
 # 3 Erster Start und Anmeldung

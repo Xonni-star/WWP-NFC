@@ -62,6 +62,10 @@ class MainActivity : AppCompatActivity() {
     // einmal pro Minute.
     private var terminalResumed = false
     private var lastStatusRefreshAt = 0L
+    // Schutz gegen Doppelbuchungen: eine Buchung gleichzeitig, plus kurze
+    // Mindestpause zwischen zwei Scans.
+    private var scanInProgress = false
+    private var lastScanHandledAt = 0L
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -585,7 +589,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleTag(tag: Tag?) {
+        // Doppelbuchungen verhindern: Der NFC-Reader kann denselben Ausweis
+        // mehrfach kurz hintereinander melden. Solange eine Buchung läuft
+        // (oder gerade eben gebucht wurde), wird kein zweiter Vorgang gestartet.
+        val now = System.currentTimeMillis()
+        if (scanInProgress || now - lastScanHandledAt < MIN_SCAN_INTERVAL_MS) {
+            findViewById<TextView>(R.id.statusText).text = "Bitte warten – Buchung wird verarbeitet."
+            return
+        }
+        lastScanHandledAt = now
+        scanInProgress = true
         if (!terminalReady) {
+            scanInProgress = false
             findViewById<TextView>(R.id.statusText).text =
                 "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
             return
@@ -756,6 +771,10 @@ class MainActivity : AppCompatActivity() {
                     findViewById<TextView>(R.id.statusText).text =
                         "Sicherer Tag nicht serverbestätigt; keine lokale Buchungsbestätigung."
                 }
+            } finally {
+                // Sperre immer freigeben – auch bei Fehlern, damit das Terminal
+                // nach einem abgelehnten Scan wieder buchbar ist.
+                scanInProgress = false
             }
         }
     }
@@ -766,5 +785,11 @@ class MainActivity : AppCompatActivity() {
         "break_end" -> "Pause beenden"
         "check_out" -> "Dienstende"
         else -> "Serverprüfung"
+    }
+
+    private companion object {
+        // Mindestabstand zwischen zwei Ausweis-Scans am Terminal. Der Reader
+        // meldet denselben Ausweis oft mehrfach innerhalb weniger Millisekunden.
+        const val MIN_SCAN_INTERVAL_MS = 3000L
     }
 }

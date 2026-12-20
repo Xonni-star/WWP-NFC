@@ -8,9 +8,9 @@ Projekt-/Testplatzhalter).
 
 | Datei | Inhalt |
 |---|---|
-| `Wachtwerk-Pro-Bedienungsanleitung.pdf` | Offizielles Produkt-Dokument (65 Seiten) – identischer Inhalt |
+| `Wachtwerk-Pro-Bedienungsanleitung.pdf` | Offizielles Produkt-Dokument (66 Seiten) – identischer Inhalt |
 | `Wachtwerk-Pro-Bedienungsanleitung.md` | Offizielle Markdown-Quelle (identischer Inhalt) |
-| `WWP-NFC-Bedienungsanleitung.pdf` | Vom Auftrag vorgegebene Alias-Datei (65 Seiten), identischer Inhalt |
+| `WWP-NFC-Bedienungsanleitung.pdf` | Vom Auftrag vorgegebene Alias-Datei (66 Seiten), identischer Inhalt |
 | `WWP-NFC-Bedienungsanleitung.md` | Vom Auftrag vorgegebene Alias-Quelle (identischer Inhalt) |
 | `WWP-NFC-Screenshots/` | Original-Screenshots: 25 Web-/Mobil-Dateien (22 Desktop, 2 Smartphone, 1 Tablet), 2 Android-Terminal-Aufnahmen, Ordner `terminal/` |
 | `WWP-NFC-Dokumentation/` | Ergänzende Dokumentation: `SCREENSHOT-INDEX.md`, `QA-REPORT.md`, `ABSCHLUSSBERICHT.md`, diese Übersicht |
