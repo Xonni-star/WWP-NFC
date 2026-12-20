@@ -103,6 +103,16 @@ test('resolveShiftForTime handles DB dates, night shifts and ambiguity', () => {
   assert.equal(resolveShiftForTime(overlapping, 'e1', 'o1', '2026-12-08T11:00:00Z', BERLIN), 'ambiguous');
 });
 
+test('a check-in at 18:00 resolves to the current night shift, not the next one', () => {
+  // Exakt der Karakus-Fall: 18:00 Berlin am 20.12., Schichten 20.12 und 21.12.
+  // Die DATE-Spalten liegen als 2026-12-19T23:00Z bzw. 2026-12-20T23:00Z vor.
+  const shifts = [
+    { id: 's20', employee_id: 'e1', site_id: 'o1', date: new Date('2026-12-19T23:00:00Z'), start_time: '18:00', end_time: '06:00' },
+    { id: 's21', employee_id: 'e1', site_id: 'o1', date: new Date('2026-12-20T23:00:00Z'), start_time: '18:00', end_time: '06:00' }
+  ];
+  assert.equal(resolveShiftForTime(shifts, 'e1', 'o1', '2026-12-20T17:00:00.000Z', BERLIN), 's20');
+});
+
 test('summarizeEvents accepts start_time/end_time shift rows', () => {
   const events = [
     { employee_id: 'e2', event_type: 'check_in', effective_time: '2026-12-08T05:00:00.000Z', server_time: '2026-12-08T05:00:00.000Z' },

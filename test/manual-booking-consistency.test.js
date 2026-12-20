@@ -25,3 +25,14 @@ test('an unauthorized role cannot create a manual booking', () => {
   assert.match(route, /\[\x27management\x27, \x27admin\x27, \x27dispatcher\x27, \x27site_lead\x27\]/);
   assert.match(route, /status\(403\)/);
 });
+
+test('a manual booking resolves a night shift by time, not by calendar date', () => {
+  // Die alte Logik nahm die Schicht am Kalendertag des Buchungszeitpunkts.
+  // Eine Nachtschicht ab 02:00 wurde dadurch der nachfolgenden Schicht zugeordnet.
+  assert.match(route, /resolveShiftForEvent/);
+  assert.match(route, /Mehrdeutige Dienstplanzuordnung/);
+  assert.match(route, /Keine gültige Dienstplanzuordnung/);
+  assert.doesNotMatch(route, /date=\$3::date ORDER BY start_time LIMIT 1/);
+  // Schliess-Events nach der Schicht ende koennen die Schicht des vorherigen Events nutzen.
+  assert.match(route, /previous\?\.shift_id/);
+});
