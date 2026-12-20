@@ -18,7 +18,7 @@ Erzeugung: Markdown → WeasyPrint 70.0 (PDF) → PyMuPDF-Prüfung
 
 1. **Inhalt/Grep:** Jedes Kapitel und jede Hauptnavigation wurde gegen den Quelltext geprüft. Es wurden keine Funktionen erfunden; nicht vorhandene Themen (SSO/OIDC, Mandanten, Lohnabrechnung, iOS-Terminal) werden ausdrücklich als nicht vorhanden benannt.
 2. **Menü-/Schaltflächenbezeichnungen:** Die Bezeichnungen wurden aus `public/main-app.js`, `server/views/app.html`, `server/time-tracking/time-tracking-router.js` und den Android-Strings abgeglichen.
-3. **Screenshots:** 26 Dateien (24 Web/Mobil, 2 Terminal). Existenz, Größe und Seitenformat geprüft; die PDF-Prüfung bestätigt 16 eindeutige Bildobjekte (die Screenshot-Ordner enthalten zusätzlich Screenshots für die Dokumentation, die nicht alle im PDF eingebettet sind).
+3. **Screenshots:** 27 Dateien (25 Web/Mobil, 2 Terminal). Existenz, Größe und Seitenformat geprüft; die PDF-Prüfung bestätigt 16 eindeutige Bildobjekte (die Screenshot-Ordner enthalten zusätzlich Screenshots für die Dokumentation, die nicht alle im PDF eingebettet sind).
 4. **PDF-Seiten:** Jede Seite wurde per PyMuPDF auf Textmenge, Bildobjekte und Layout-Koordinaten geprüft. Seiten mit reinem Titel-/Fußzeilentext wurden als solche erkannt; es blieben keine unerwünschten Leerseiten nach Entfernen der doppelten Seitenumbrüche.
 5. **Überläufe:** Textblöcke außerhalb der Ränder wurden gesondert geprüft (0 Fälle mit > 5 pt Abstand).
 6. **Bilder:** Bildbboxes positiv, Seiten im erwarteten Bereich; keine Skalierung, die Schriften verzerren würde (inhaltsbezogen).
