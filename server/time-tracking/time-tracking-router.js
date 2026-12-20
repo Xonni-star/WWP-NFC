@@ -1890,15 +1890,25 @@ function createTimeTrackingRouter(options) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Buchungsart passt nicht zum aktuellen Zustand des Mitarbeiters', state: previous?.state_after || null });
       }
-      // The event table requires a device and a tag: attribute the manual entry
-      // to the terminal the employee scanned at last, and to their badge.
-      const deviceRow = await client.query('SELECT id FROM time_tracking_devices ORDER BY last_seen_at DESC NULLS LAST LIMIT 1');
-      const tagRow = await client.query('SELECT id FROM time_tracking_tags WHERE employee_id=$1 ORDER BY updated_at DESC LIMIT 1', [employeeId]);
+      // The event table requires a device and a tag. Both must belong to the
+      // selected object: a terminal of another site would falsify the booking.
+      const deviceRow = await client.query(
+        `SELECT id FROM time_tracking_devices
+          WHERE site_id=$1 AND status='active'
+          ORDER BY last_seen_at DESC NULLS LAST LIMIT 1`,
+        [siteId]
+      );
+      const tagRow = await client.query(
+        'SELECT id FROM time_tracking_tags WHERE employee_id=$1 AND (site_id IS NULL OR site_id=$2) ORDER BY updated_at DESC LIMIT 1',
+        [employeeId, siteId]
+      );
       const deviceId = deviceRow.rows[0]?.id || null;
       const tagId = tagRow.rows[0]?.id || null;
       if (!deviceId || !tagId) {
         await client.query('ROLLBACK');
-        return res.status(409).json({ error: 'Nachbuchung benötigt ein registriertes Terminal und einen zugeordneten Ausweis des Mitarbeiters' });
+        return res.status(409).json({
+          error: 'Nachbuchung benötigt ein aktives Terminal am gewählten Objekt und einen dem Mitarbeiter zugeordneten Ausweis'
+        });
       }
       const shiftRow = await client.query(
         `SELECT id FROM shifts WHERE employee_id=$1 AND site_id=$2 AND date=$3::date ORDER BY start_time LIMIT 1`,
