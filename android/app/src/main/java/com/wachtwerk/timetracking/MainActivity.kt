@@ -43,8 +43,10 @@ import com.wachtwerk.timetracking.offline.SyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.resume
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -733,6 +735,16 @@ class MainActivity : AppCompatActivity() {
                         .put("secureProof", secureProof)
                 }
 
+                // Bestätigung am Gerät: Der Scan allein bucht nichts. Erst
+                // "Ja, buchen" sendet die Buchung an den Server.
+                val confirmed = askConfirmation(nextAction, tagId, tagType)
+                if (!confirmed) {
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Buchung abgebrochen – nichts wurde gebucht."
+                    findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
+                    return@withTimeout
+                }
+
                 val receipt = withContext(Dispatchers.IO) {
                     TimeTrackingApi(this@MainActivity).submitTerminalEvent(payload, pendingRequestedAction)
                 }
@@ -849,6 +861,35 @@ class MainActivity : AppCompatActivity() {
                 scanInProgress = false
             }
         }
+    }
+
+    // Fragt vor dem Buchen ausdrücklich nach: Ein versehentlicher Scan darf
+    // keine Buchung auslösen. Die Oberfläche zeigt Buchungsart, den vom Server
+    // vorgesehenen Vorgang und den Ausweis; „Ja, buchen“ bestätigt,
+    // „Abbrechen“ verwirft den Vorgang. Suspendiert, bis der Mitarbeiter
+    // entschieden hat – solange bleibt die Scan-Sperre aktiv.
+    private suspend fun askConfirmation(
+        nextAction: String,
+        tagId: String,
+        tagType: String?
+    ): Boolean = suspendCancellableCoroutine { continuation ->
+        val panel = findViewById<LinearLayout>(R.id.confirmPanel)
+        findViewById<TextView>(R.id.confirmTitle).text =
+            "Buchung bestätigen: ${terminalActionLabel(nextAction)}"
+        findViewById<TextView>(R.id.confirmDetail).text =
+            "Ausweis ${tagId.takeLast(6)} · ${if (tagType == "secure") "sicherer Ausweis" else "Standard-Ausweis"}"
+        panel.visibility = View.VISIBLE
+        val yes = findViewById<Button>(R.id.confirmYesButton)
+        val no = findViewById<Button>(R.id.confirmNoButton)
+        fun finish(result: Boolean) {
+            yes.setOnClickListener(null)
+            no.setOnClickListener(null)
+            panel.visibility = View.GONE
+            if (continuation.isActive) continuation.resume(result)
+        }
+        yes.setOnClickListener { finish(true) }
+        no.setOnClickListener { finish(false) }
+        continuation.invokeOnCancellation { finish(false) }
     }
 
     // Zeigt die eigenen Zeiten des Tages: Kommen, ggf. Pause, Gehen.
