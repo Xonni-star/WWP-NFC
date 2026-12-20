@@ -58,6 +58,10 @@ class MainActivity : AppCompatActivity() {
     private var breakOverdueMinutes = 0
     private var breakReminderTone: ToneGenerator? = null
     private var lastBreakToneAt = 0L
+    // Verhindert doppelte Statusabfragen: nur im Vordergrund und höchstens
+    // einmal pro Minute.
+    private var terminalResumed = false
+    private var lastStatusRefreshAt = 0L
     private val clockHandler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
         override fun run() {
@@ -69,6 +73,15 @@ class MainActivity : AppCompatActivity() {
             // Handy-Uhr: hier wird nur geprüft, ob der zuletzt gemeldete
             // Überzug noch gilt, und dann erneut gewarnt.
             if (breakOverdue && terminalReady) playBreakReminderTone()
+            // Ohne regelmäßige Nachfrage beim Server würde eine begonnene
+            // Pause nie als überfällig erkannt, solange niemand einen Ausweis
+            // scannt. Deshalb wird der Status im Vordergrund einmal pro Minute
+            // erneuert – der Server bleibt die maßgebliche Uhr.
+            val now = System.currentTimeMillis()
+            if (terminalResumed && now - lastStatusRefreshAt >= 60_000 && auth.deviceId().isNotBlank()) {
+                lastStatusRefreshAt = now
+                refreshTerminalStatus()
+            }
             clockHandler.postDelayed(this, 1000)
         }
     }
@@ -537,6 +550,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        terminalResumed = true
         // Reader mode delivers tags straight to this activity. The previous
         // foreground-dispatch PendingIntent is blocked on Android 14+ (BAL) and
         // silently dropped every scan, so no PendingIntent is used at all.
@@ -557,6 +571,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        terminalResumed = false
         nfcAdapter?.disableReaderMode(this)
         super.onPause()
     }
