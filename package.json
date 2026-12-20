@@ -1,6 +1,6 @@
 {
   "name": "wachtwerk-pro",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "description": "Wachtwerk – Dienstplanung und Einsatzsteuerung für Sicherheitsdienste",
   "main": "server/index.js",
