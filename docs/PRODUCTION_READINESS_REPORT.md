@@ -69,7 +69,10 @@ Attestation mit gültiger Google-Kette, Offline-Mehrzeitenbetrieb, Tablet/Querfo
 
 ## 8. Noch offene Punkte
 
-- Attestation-Prüfung ist implementiert und getestet, aber nicht gegen ein echtes Gerät mit gültiger Kette als automatischer Nachweis erbracht.
+- Attestation-Prüfung wurde nach einem kritischen Befund korrigiert (ASN.1-Feldpositionen,
+  Kettenprüfung) und mit funktionalen Tests für Parser und Ablehnungspfade abgesichert;
+  ein positiver Nachweis mit einer echten Google-Kette auf Hardware steht weiterhin aus
+  (siehe docs/KEY_ATTESTATION.md).
 - Mehr­tägige Offline-Szenarien (Verbindungsabbrüche, App-Neustart, doppelte Synchronisierung) sind durch Quelltext-Tests abgedeckt, nicht auf Hardware.
 - KI-Review und CI laufen nur bei Push auf GitHub; Ergebnisse des Runners stehen aus.
 - Die Signatur-Digest-Prüfung ist nur mit gesetztem `ANDROID_SIGNING_SHA256` aktiv.

@@ -2,148 +2,226 @@
 
 // Server-side verification of Android Key Attestation.
 //
-// The certificate chain is checked up to the pinned Google hardware
-// attestation roots (never against whatever chain the client sends), the
-// attestation challenge is compared with the one this server issued, and the
-// application id extension must contain this app's package name and signing
-// digest. The security level is taken from the attested key origin, not from
-// the value the client reports about itself.
+// Corrected version: the KeyDescription fields are read at their real
+// positions (attestationChallenge is field 4, the AuthorizationLists are
+// fields 6 and 7) and the certificate chain is verified link by link up to a
+// pinned Google hardware attestation root.
+//
+// What is verified:
+// - every certificate is valid now, is issued by the next one (issuer/subject
+//   match, signature) and the chain ends in a pinned root (CA, path length),
+// - the attestation challenge equals the nonce this server issued,
+// - the AttestationApplicationId contains this package name and, when
+//   configured, the signing digest,
+// - RootOfTrust (hardware enforced): verified boot state, device lock state.
+//
+// A chain that cannot be verified is never reported as `verified`.
 
 const crypto = require('crypto');
-
-const ATTESTATION_OID = '1.3.6.1.4.1.11129.2.1.17';
+const fs = require('fs');
+const path = require('path');
+const { DerReader, TAG } = require('./der');
 
 // https://android.googleapis.com/attestation/root (Google publishes this list).
-// Pinned on 2026-12-20; an expired root fails closed.
+// Pinned on 2026-12-20; an expired or unknown root fails closed.
 const HARDWARE_ATTESTATION_ROOTS = JSON.parse(
-  require('fs').readFileSync(require('path').join(__dirname, 'attestation-roots.json'), 'utf8')
+  fs.readFileSync(path.join(__dirname, 'attestation-roots.json'), 'utf8')
 );
 
-function readDerLength(buffer, offset) {
-  const first = buffer[offset];
-  if (first < 0x80) return { length: first, offset: offset + 1 };
-  const bytes = first & 0x7f;
-  let length = 0;
-  for (let i = 0; i < bytes; i += 1) length = length * 256 + buffer[offset + 1 + i];
-  return { length, offset: offset + 1 + bytes };
-}
+// AuthorizationList tags (Android attestation schema).
+const AUTH_TAG = Object.freeze({
+  PURPOSE: 0x01,
+  ALGORITHM: 0x02,
+  KEY_SIZE: 0x03,
+  DIGEST: 0x05,
+  ORIGIN: 0x06,
+  ROOT_OF_TRUST: 0x10,
+  OS_VERSION: 0x11,
+  OS_PATCHLEVEL: 0x12,
+  ATTESTATION_APPLICATION_ID: 0x24,
+  ATTESTATION_ID_BRAND: 0x40,
+  ATTESTATION_ID_DEVICE: 0x41,
+  ATTESTATION_ID_PRODUCT: 0x42,
+  ATTESTATION_ID_MANUFACTURER: 0x43,
+  ATTESTATION_ID_MODEL: 0x44
+});
 
-function readAsn1Element(buffer, offset) {
-  const tag = buffer[offset];
-  const { length, offset: valueOffset } = readDerLength(buffer, offset + 1);
-  return { tag, value: buffer.subarray(valueOffset, valueOffset + length), next: valueOffset + length };
-}
+const SECURITY_LEVELS = Object.freeze({ 0: 'software', 1: 'hardware', 2: 'strongbox' });
+const VERIFIED_BOOT_STATES = Object.freeze({ 0: 'verified', 1: 'self_signed', 2: 'unverified', 3: 'failed' });
 
-// Parses the KeyDescription SEQUENCE of the attestation extension.
 function parseKeyDescription(der) {
-  const outer = readAsn1Element(der, 0);
-  if (outer.tag !== 0x30) throw new Error('Attestation extension is not a SEQUENCE');
-  const fields = [];
-  let offset = 0;
-  const content = outer.value;
-  while (offset < content.length) {
-    const element = readAsn1Element(content, offset);
-    fields.push(element);
-    offset = element.next;
-  }
-  const integer = (element) => {
-    let value = 0;
-    for (const byte of element.value) value = value * 256 + byte;
-    return value;
-  };
-  const enumerated = (element) => Number(integer(element));
-  const securityLevel = (element) => enumerated(element);
-  const [attestationVersion, attestationSecurityLevel, keymasterVersion, keymasterSecurityLevel] = fields;
-  const uniqueId = fields[8];
-  const softwareEnforced = readAsn1Element(fields[9].value, 0);
-  const teeEnforced = readAsn1Element(fields[10].value, 0);
+  const reader = new DerReader(der).readSequence();
+  const attestationVersion = reader.readInteger();
+  const attestationSecurityLevel = reader.readInteger();
+  const keyMintVersion = reader.readInteger();
+  const keyMintSecurityLevel = reader.readInteger();
+  const attestationChallenge = reader.readOctetString();
+  const uniqueId = reader.readOctetString();
+  const softwareEnforced = reader.readSequence();
+  const hardwareEnforced = reader.readSequence();
+  if (reader.hasMore()) throw new Error('KeyDescription has unexpected trailing data');
   return {
-    attestationVersion: integer(attestationVersion),
-    attestationSecurityLevel: securityLevel(attestationSecurityLevel),
-    keymasterVersion: integer(keymasterVersion),
-    keymasterSecurityLevel: securityLevel(keymasterSecurityLevel),
-    uniqueId: uniqueId?.value || Buffer.alloc(0),
+    attestationVersion,
+    attestationSecurityLevel,
+    keyMintVersion,
+    keyMintSecurityLevel,
+    attestationChallenge,
+    uniqueId,
     softwareEnforced,
-    teeEnforced
+    hardwareEnforced
   };
 }
 
-function attestationExtensionOf(certificate) {
-  // node's X509Certificate exposes raw DER; walk the TBSCertificate for the OID.
-  const der = certificate.raw;
-  const oid = Buffer.from('06092a864886f72f01010') + '11', marker = Buffer.from([0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0xd6, 0x79, 0x02, 0x01, 0x11]);
-  const index = der.indexOf(marker);
-  if (index < 0) return null;
-  const octet = readAsn1Element(der, index + marker.length);
-  if (octet.tag !== 0x04) return null;
-  return octet.value;
-}
-
-// Reads a value of the given tag from an AuthorizationList by walking it.
-function authorizationListEntries(buffer) {
+// Reads one AuthorizationList into a map of tag -> raw element.
+function authorizationList(reader) {
   const entries = new Map();
-  let offset = 0;
-  while (offset < buffer.length) {
-    const element = readAsn1Element(buffer, offset);
-    entries.set(element.tag, element.value);
-    offset = element.next;
+  while (reader.hasMore()) {
+    const element = reader.readElement();
+    // Context-specific tags carry the field number in the low 5 bits.
+    entries.set(element.tag & 0x1f, element);
   }
   return entries;
 }
 
-function decodeInteger(buffer) {
-  let value = 0;
-  for (const byte of buffer) value = value * 256 + byte;
-  return value;
+function readExplicitSequence(entries, tag) {
+  const element = entries.get(tag);
+  if (!element) return null;
+  return new DerReader(element.value).readSequence();
 }
 
-function attestationApplicationId(buffer) {
-  // SEQUENCE { SET OF INTEGER packageName, SET OF OCTET STRING digests }
-  const seq = readAsn1Element(buffer, 0);
-  let offset = 0;
-  const packageHashes = [];
+// AttestationApplicationId ::= SEQUENCE {
+//   package_infos     SET OF AttestationPackageInfo,
+//   signature_digests SET OF OCTET STRING }
+// AttestationPackageInfo ::= SEQUENCE { package_name OCTET STRING, version INTEGER }
+function parseAttestationApplicationId(buffer) {
+  const seq = new DerReader(buffer).readSequence();
+  const packages = [];
+  const packageSet = seq.readSet();
+  while (packageSet.hasMore()) {
+    const info = packageSet.readSequence();
+    const name = info.readOctetString().toString('utf8');
+    const version = info.readInteger();
+    packages.push({ name, version });
+  }
   const digests = [];
-  while (offset < seq.value.length) {
-    const element = readAsn1Element(seq.value, offset);
-    offset = element.next;
-    // Each element is a SET containing INTEGERs (package) or OCTET STRINGs (digest).
-    let inner = 0;
-    while (inner < element.value.length) {
-      const item = readAsn1Element(element.value, inner);
-      inner = item.next;
-      if (item.tag === 0x02) packageHashes.push(item.value.toString('hex'));
-      if (item.tag === 0x04) digests.push(item.value.toString('hex'));
-    }
-  }
-  return { packageHashes, digests };
+  const digestSet = seq.readSet();
+  while (digestSet.hasMore()) digests.push(digestSet.readOctetString().toString('hex'));
+  if (seq.hasMore()) throw new Error('AttestationApplicationId has unexpected trailing data');
+  return { packages, digests };
 }
 
-function isChainTrustedAndValid(chain) {
-  if (!chain.length) return false;
-  const certs = chain.map((pem) => new crypto.X509Certificate(pem));
-  const roots = HARDWARE_ATTESTATION_ROOTS.map((pem) => new crypto.X509Certificate(pem));
-  const leaf = certs[0];
-  const now = Date.now();
-  for (const cert of certs) {
-    const from = Date.parse(cert.validFrom), to = Date.parse(cert.validTo);
-    if (!(from <= now && now <= to)) return false;
-  }
-  const root = roots.find((candidate) => {
-    for (let i = 0; i < certs.length; i += 1) {
-      const cert = certs[i];
-      if (cert.fingerprint256 === candidate.fingerprint256) return true;
-      // Verify each link with the next certificate's public key.
-      try {
-        const issuer = i + 1 < certs.length ? certs[i + 1] : candidate;
-        if (cert.checkIssued(issuer) && cert.verify(issuer.publicKey)) return true;
-      } catch (_) { /* try next */ }
+function parseRootOfTrust(buffer) {
+  const seq = new DerReader(buffer).readSequence();
+  const verifiedBootKey = seq.readOctetString();
+  const deviceLocked = seq.readInteger();
+  const verifiedBootState = seq.readInteger();
+  const verifiedBootHash = seq.hasMore() ? seq.readOctetString() : null;
+  return {
+    verifiedBootKey: verifiedBootKey.toString('hex'),
+    deviceLocked: deviceLocked === 1,
+    verifiedBootState,
+    verifiedBootStateName: VERIFIED_BOOT_STATES[verifiedBootState] || 'unknown',
+    verifiedBootHash: verifiedBootHash ? verifiedBootHash.toString('hex') : null
+  };
+}
+
+function attestationExtensionOf(certificate) {
+  // The extension is an OCTET STRING whose payload is the KeyDescription.
+  // Walk the DER instead of searching for byte patterns.
+  const der = certificate.raw;
+  const find = (buffer) => {
+    const reader = new DerReader(buffer);
+    while (reader.hasMore()) {
+      const element = reader.readElement();
+      if (element.tag === 0x30 || element.tag === 0x31 || element.tag === 0xa0 || element.tag === 0xa3) {
+        const found = find(element.value);
+        if (found) return found;
+      } else if (element.tag === 0x06 && element.value.equals(SERIALIZED_ATTESTATION_OID)) {
+        // Next element in the same buffer is the extension OCTET STRING.
+        if (reader.hasMore()) {
+          const value = reader.readElement(0x04);
+          return value.value;
+        }
+      }
     }
+    return null;
+  };
+  return find(der);
+}
+
+// 1.3.6.1.4.1.11129.2.1.17
+const SERIALIZED_ATTESTATION_OID = Buffer.from('2b06010401d679020111', 'hex');
+
+function isCertificateAuthority(certificate) {
+  // basicConstraints CA:TRUE is required for an issuer (v3 X.509).
+  try {
+    const ext = certificate.keyUsage;
+    return certificate.ca === true;
+  } catch (_) {
     return false;
-  });
-  return Boolean(root);
+  }
 }
 
-function verifyAttestation({ chain = [], challenge = '', packageName, signingDigest = null, expectedChallenge = null }) {
+// Verifies every link of the chain and that it terminates in a pinned root.
+// The chain sent by the client is never used as a source of trust: only the
+// pinned roots are.
+function verifyCertificateChain(chain, now = Date.now()) {
+  let certificates;
+  try {
+    certificates = chain.map((pem) => new crypto.X509Certificate(pem));
+  } catch (_) {
+    return { ok: false, reason: 'Zertifikat nicht dekodierbar' };
+  }
+  if (!certificates.length) return { ok: false, reason: 'Leere Zertifikatskette' };
+
+  for (const certificate of certificates) {
+    const from = Date.parse(certificate.validFrom);
+    const to = Date.parse(certificate.validTo);
+    if (!(from <= now && now <= to)) {
+      return { ok: false, reason: `Zertifikat nicht gültig: ${certificate.subject}` };
+    }
+  }
+
+  const roots = HARDWARE_ATTESTATION_ROOTS.map((pem) => new crypto.X509Certificate(pem));
+  const last = certificates[certificates.length - 1];
+  const root = roots.find((candidate) => candidate.fingerprint256 === last.fingerprint256) ||
+    roots.find((candidate) => {
+      try {
+        return last.checkIssued(candidate) && last.verify(candidate.publicKey);
+      } catch (_) {
+        return false;
+      }
+    });
+  if (!root) return { ok: false, reason: 'Kette endet nicht in einem vertrauenswürdigen Google-Root' };
+
+  for (let i = 0; i < certificates.length - 1; i += 1) {
+    const child = certificates[i];
+    const issuer = certificates[i + 1];
+    if (!child.checkIssued(issuer)) return { ok: false, reason: `Aussteller passt nicht: ${child.subject}` };
+    try {
+      if (!child.verify(issuer.publicKey)) return { ok: false, reason: `Signatur ungültig für: ${child.subject}` };
+    } catch (_) {
+      return { ok: false, reason: `Signaturprüfung fehlgeschlagen für: ${child.subject}` };
+    }
+    if (!isCertificateAuthority(issuer)) return { ok: false, reason: `Aussteller ist keine CA: ${issuer.subject}` };
+  }
+  // Last certificate must be validly issued by the pinned root as well.
+  if (last.fingerprint256 !== root.fingerprint256) {
+    if (!last.checkIssued(root) || !last.verify(root.publicKey)) {
+      return { ok: false, reason: 'Letztes Zertifikat ist nicht vom gepinnten Root ausgestellt' };
+    }
+  }
+  return { ok: true, root: root.subject };
+}
+
+function verifyAttestation({
+  chain = [],
+  challenge = '',
+  packageName,
+  signingDigest = null,
+  expectedChallenge = null,
+  now = Date.now()
+}) {
   const result = {
     status: 'unsupported',
     verified: false,
@@ -156,79 +234,77 @@ function verifyAttestation({ chain = [], challenge = '', packageName, signingDig
     result.reason = 'Keine Attestation-Zertifikatskette übermittelt';
     return result;
   }
-  let certificates;
+  const certificates = [];
   try {
-    certificates = chain.map((pemBase64) => {
-      const text = Buffer.from(String(pemBase64), 'base64url').toString('utf8');
-      return text.includes('BEGIN CERTIFICATE') ? text : `-----BEGIN CERTIFICATE-----\n${text.trim()}\n-----END CERTIFICATE-----\n`;
-    });
-    // Parse once here: an undecodable chain is a failed attestation, not a crash.
+    for (const value of chain) {
+      const text = Buffer.from(String(value), 'base64url').toString('utf8');
+      certificates.push(text.includes('BEGIN CERTIFICATE') ? text : `-----BEGIN CERTIFICATE-----\n${text.trim()}\n-----END CERTIFICATE-----\n`);
+    }
     certificates.forEach((pem) => new crypto.X509Certificate(pem));
   } catch (_) {
     result.status = 'failed';
     result.reason = 'Attestation-Kette ist nicht dekodierbar';
     return result;
   }
-  if (!isChainTrustedAndValid(certificates)) {
+
+  const chainResult = verifyCertificateChain(certificates, now);
+  if (!chainResult.ok) {
     result.status = 'failed';
-    result.reason = 'Attestation-Kette führt nicht zu einem vertrauenswürdigen Google-Root';
+    result.reason = chainResult.reason;
     return result;
   }
+
   try {
     const leaf = new crypto.X509Certificate(certificates[0]);
     const extension = attestationExtensionOf(leaf);
-    if (!extension) {
-      result.status = 'failed';
-      result.reason = 'Attestation-Erweiterung fehlt';
-      return result;
-    }
+    if (!extension) throw new Error('Attestation-Erweiterung fehlt');
+
     const keyDescription = parseKeyDescription(extension);
-    const software = authorizationListEntries(keyDescription.softwareEnforced.value);
-    const tee = authorizationListEntries(keyDescription.teeEnforced.value);
-    const attestationId = software.get(0x01) || tee.get(0x01);
-    if (!attestationId) {
-      result.status = 'failed';
-      result.reason = 'Attestation-Application-ID fehlt';
-      return result;
-    }
-    const application = attestationApplicationId(attestationId);
-    const expectedPackageHash = crypto.createHash('sha256').update(packageName || '').digest('hex');
-    if (!application.packageHashes.includes(expectedPackageHash)) {
-      result.status = 'failed';
-      result.reason = 'Attestation gehört nicht zu dieser App';
-      return result;
-    }
-    if (signingDigest && !application.digests.includes(String(signingDigest).toLowerCase())) {
-      result.status = 'failed';
-      result.reason = 'Attestation-Signatur stimmt nicht mit der App überein';
-      return result;
-    }
-    const attestedChallenge = software.get(0x0a) || tee.get(0x0a);
+    const software = authorizationList(keyDescription.softwareEnforced);
+    const hardware = authorizationList(keyDescription.hardwareEnforced);
+
     const expected = expectedChallenge ?? challenge;
-    if (!attestedChallenge || !expected || attestedChallenge.toString('base64url') !== String(expected)) {
-      result.status = 'failed';
-      result.reason = 'Attestation-Challenge stimmt nicht mit dieser Registrierung überein';
-      return result;
+    if (!expected || !keyDescription.attestationChallenge.equals(Buffer.from(String(expected), 'base64url'))) {
+      throw new Error('Attestation-Challenge stimmt nicht mit dieser Registrierung überein');
     }
-    const osVersion = tee.get(0x02);
-    const verifiedBoot = tee.get(0x02) ? decodeInteger(tee.get(0x02)) : null;
-    const deviceLocked = tee.get(0x03) ? decodeInteger(tee.get(0x03)) === 1 : null;
-    result.verifiedBoot = verifiedBoot;
-    result.deviceLocked = deviceLocked;
-    result.securityLevel = keyDescription.attestationSecurityLevel === 2
-      ? 'strongbox'
-      : keyDescription.attestationSecurityLevel === 1
-        ? 'hardware'
-        : keyDescription.attestationSecurityLevel === 0
-          ? 'software'
-          : 'unknown';
-    if (osVersion) result.osVersion = decodeInteger(osVersion);
+
+    const applicationElement = software.get(AUTH_TAG.ATTESTATION_APPLICATION_ID) ||
+      hardware.get(AUTH_TAG.ATTESTATION_APPLICATION_ID);
+    if (!applicationElement) throw new Error('Attestation-Application-ID fehlt');
+    const application = parseAttestationApplicationId(applicationElement.value);
+    if (!application.packages.some((entry) => entry.name === packageName)) {
+      throw new Error('Attestation gehört nicht zu dieser App');
+    }
+    if (signingDigest) {
+      const expectedDigest = String(signingDigest).replace(/:/g, '').toLowerCase();
+      if (!application.digests.includes(expectedDigest)) {
+        throw new Error('Attestation-Signatur stimmt nicht mit der App überein');
+      }
+    }
+
+    const rootOfTrustElement = hardware.get(AUTH_TAG.ROOT_OF_TRUST);
+    if (!rootOfTrustElement) throw new Error('RootOfTrust fehlt im Hardware-Bereich');
+    const rootOfTrust = parseRootOfTrust(rootOfTrustElement.value);
+    result.verifiedBoot = rootOfTrust.verifiedBootStateName;
+    result.deviceLocked = rootOfTrust.deviceLocked;
+    if (!rootOfTrust.deviceLocked) throw new Error('Gerät ist entsperrt (deviceLocked=false)');
+    if (rootOfTrust.verifiedBootState !== 0) {
+      throw new Error(`Verified Boot ist nicht vertrauenswürdig (${rootOfTrust.verifiedBootStateName})`);
+    }
+    const osVersionElement = hardware.get(AUTH_TAG.OS_VERSION);
+    if (osVersionElement) result.osVersion = new DerReader(osVersionElement.value).readInteger();
+    const patchElement = hardware.get(AUTH_TAG.OS_PATCHLEVEL);
+    if (patchElement) result.securityPatchLevel = new DerReader(patchElement.value).readInteger();
+
+    result.securityLevel = SECURITY_LEVELS[keyDescription.attestationSecurityLevel] || 'unknown';
+    result.keyDescriptionSecurityLevel = result.securityLevel;
     result.status = 'verified';
     result.verified = true;
     return result;
   } catch (error) {
     result.status = 'failed';
-    result.reason = `Attestation-Prüfung fehlgeschlagen: ${error.message}`;
+    result.verified = false;
+    result.reason = error.message;
     return result;
   }
 }
@@ -236,5 +312,8 @@ function verifyAttestation({ chain = [], challenge = '', packageName, signingDig
 module.exports = {
   HARDWARE_ATTESTATION_ROOTS,
   verifyAttestation,
-  parseKeyDescription
+  verifyCertificateChain,
+  parseKeyDescription,
+  parseAttestationApplicationId,
+  parseRootOfTrust
 };

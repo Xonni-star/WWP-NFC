@@ -33,3 +33,10 @@ Auf diesem System tatsächlich ausgeführt:
 
 Hardwaretests gelten nur dann als bestanden, wenn sie tatsächlich auf Hardware
 ausgeführt wurden.
+
+## Attestation
+
+`test/key-attestation.test.js` prüft funktional: korrekte Feldpositionen der KeyDescription,
+Challenge-Bindung, AttestationApplicationId (Paketname + Digests), RootOfTrust sowie die
+Ablehnung manipulierter, unvollständiger und fremder Ketten. Ein positiver Ende-zu-Ende-Test
+mit einer echten Google-Attestation fehlt weiterhin (kein Testgerät/Testvektor vorhanden).
