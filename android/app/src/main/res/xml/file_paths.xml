@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stellt die heruntergeladene Update-APK dem Installer bereit.
+     Nur der eigene Download-Ordner der App wird freigegeben. -->
+<paths>
+    <external-files-path name="updates" path="Download/" />
+</paths>
