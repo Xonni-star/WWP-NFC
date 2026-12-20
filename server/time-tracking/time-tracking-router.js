@@ -1834,6 +1834,85 @@ function createTimeTrackingRouter(options) {
     }
   });
 
+  router.post('/events/manual', authedMutation, async (req, res, next) => {
+    const client = await pool.connect();
+    try {
+      if (!['management', 'admin', 'dispatcher', 'site_lead'].includes(req.session.role)) {
+        return res.status(403).json({ error: 'Keine Berechtigung für manuelle Buchungen' });
+      }
+      const employeeId = safeText(req.body?.employeeId, 100);
+      const eventType = safeText(req.body?.eventType, 20);
+      const manualReason = safeText(req.body?.manualReason, 1000);
+      const eventTime = zonedTimeParts(req.body?.eventTime, TIMEZONE);
+      if (!employeeId || !ACCEPTED_EVENTS.has(eventType) || !manualReason || !eventTime) {
+        return res.status(400).json({ error: 'Mitarbeiter, Buchungsart, Zeitpunkt und Grund sind erforderlich' });
+      }
+      const employeeRow = await client.query('SELECT id FROM employees WHERE id=$1', [employeeId]);
+      if (!employeeRow.rows.length) return res.status(404).json({ error: 'Mitarbeiter nicht gefunden' });
+      let siteId = req.body?.siteId ? safeText(req.body.siteId, 100) : null;
+      if (!siteId) {
+        const located = await client.query(
+          `SELECT site_id FROM shifts WHERE employee_id=$1 AND date=$2::date ORDER BY start_time LIMIT 1`,
+          [employeeId, eventTime.date]
+        );
+        siteId = located.rows[0]?.site_id || null;
+      }
+      if (!siteId) return res.status(400).json({ error: 'Kein Objekt ermittelbar – bitte Objekt auswählen' });
+      const siteRow = await client.query('SELECT id FROM sites WHERE id=$1', [siteId]);
+      if (!siteRow.rows.length) return res.status(404).json({ error: 'Objekt nicht gefunden' });
+      if (req.session.role === 'site_lead') {
+        const full = await readState(pool);
+        const scope = scopedSiteAndEmployeeIds(full, req.session);
+        if (!scope.siteIds.includes(siteId)) return res.status(403).json({ error: 'Objekt liegt außerhalb des Objektbereichs' });
+      }
+
+      await client.query('BEGIN');
+      await lockEmployee(client, employeeId);
+      const previous = await latestEvent(client, employeeId);
+      if (!isValidTransition(previous?.state_after || null, eventType)) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Buchungsart passt nicht zum aktuellen Zustand des Mitarbeiters', state: previous?.state_after || null });
+      }
+      // The event table requires a device and a tag: attribute the manual entry
+      // to the terminal the employee scanned at last, and to their badge.
+      const deviceRow = await client.query('SELECT id FROM time_tracking_devices ORDER BY last_seen_at DESC NULLS LAST LIMIT 1');
+      const tagRow = await client.query('SELECT id FROM time_tracking_tags WHERE employee_id=$1 ORDER BY updated_at DESC LIMIT 1', [employeeId]);
+      const deviceId = deviceRow.rows[0]?.id || null;
+      const tagId = tagRow.rows[0]?.id || null;
+      if (!deviceId || !tagId) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Nachbuchung benötigt ein registriertes Terminal und einen zugeordneten Ausweis des Mitarbeiters' });
+      }
+      const shiftRow = await client.query(
+        `SELECT id FROM shifts WHERE employee_id=$1 AND site_id=$2 AND date=$3::date ORDER BY start_time LIMIT 1`,
+        [employeeId, siteId, eventTime.date]
+      );
+      const id = crypto.randomUUID();
+      const operationId = 'manual-' + id;
+      const body = { operationId, employeeId, siteId, eventType, clientTime: eventTime.iso, source: 'manual_entry' };
+      const hash = fingerprint(body);
+      const stateAfter = STATE_BY_EVENT[eventType];
+      const serverTime = new Date().toISOString();
+      await client.query(
+        `INSERT INTO time_tracking_events
+           (id,operation_id,payload_hash,sequence_no,employee_id,site_id,shift_id,device_id,tag_id,event_type,client_time,server_time,effective_time,state_after,status,source)
+         VALUES ($1,$2,$3,NULL,$4,$5,$6,$11,$12,$7,$8,$9,$8,$10,'accepted','manual_entry')`,
+        [id, operationId, hash, employeeId, siteId, shiftRow.rows[0]?.id || null, eventType, eventTime.iso, serverTime, stateAfter, deviceId, tagId]
+      );
+      await client.query(
+        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+        [req.session.user_id, 'time_tracking_event_manual', { eventId: id, employeeId, siteId, eventType, time: eventTime.iso, manualReason }]
+      );
+      await client.query('COMMIT');
+      res.status(201).json({ ok: true, eventId: id, eventType, stateAfter, time: eventTime.iso });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client.release();
+    }
+  });
+
   router.post('/terminal/sync/batch', terminalDeviceAuth, async (req, res, next) => {
     const operations = Array.isArray(req.body?.operations) ? req.body.operations : [];
     if (!operations.length) return res.status(400).json({ error: 'Mindestens eine Operation ist erforderlich' });

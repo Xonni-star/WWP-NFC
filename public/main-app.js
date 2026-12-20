@@ -15,7 +15,7 @@
     'new-user','edit-user','new-coverage','delete-coverage','new-absence','edit-absence','delete-absence','new-request',
     'request-withdraw','request-approve','request-reject','add-shift-model','remove-shift-model','remove-temp-assignment',
     'add-temp-assignment','remove-logo','clear-smtp-pass','clear-highlights','toggle-change-highlight','ack-changes',
-    'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account',
+    'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account','manual-time-event',
     'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
     'request-time-correction','approve-time-correction','reject-time-correction'
   ]);
@@ -525,8 +525,9 @@
     }).join('');
     const exportActions=`<button class="btn" data-action="print-time-report">▣ Drucken</button><button class="btn" data-action="export-time-csv">⇩ CSV</button><button class="btn" data-action="export-time-pdf">▣ PDF</button>`;
     const ownActions=isEmployee()?`<button class="btn btn-primary" data-action="request-time-correction">＋ Zeitkorrektur beantragen</button>${exportActions}`:exportActions;
+    const manualBookingAction=staff&&['management','admin','dispatcher','site_lead'].includes(currentRole())?'<button class="btn" data-action="manual-time-event">＋ Nachbuchung</button>':'';
     const managementActions=staff&&['management','admin'].includes(currentRole())?'<button class="btn" data-action="new-time-tag">＋ NFC-Tag</button><button class="btn" data-action="new-time-account">＋ Zeitkonto</button>':'';
-    return `${pageTitle('ZEITERFASSUNG','Zeiterfassung','Serverbestätigte Kommen-/Gehen-/Pausenbuchungen, Geräte und Korrekturen.',`${managementActions}${ownActions}`)}
+    return `${pageTitle('ZEITERFASSUNG','Zeiterfassung','Serverbestätigte Kommen-/Gehen-/Pausenbuchungen, Geräte und Korrekturen.',`${managementActions}${manualBookingAction}${ownActions}`)}
       ${scopeHint()}
       ${staff?`<div class="grid stats-grid">
         ${stat('Geräte',(tt.devices||[]).length,(tt.devices||[]).filter(d=>d.status==='active').length+' aktiv','▣','blue')}
@@ -685,6 +686,20 @@
           if(!res.ok)throw new Error(data.error||'Geräteaktion fehlgeschlagen');
           closeModal();await refreshTimeTracking();render();toast(approval?'Gerät freigegeben und Objekt zugewiesen.':'Terminal wurde dem Objekt neu zugeordnet.');
         }catch(err){toast(err.message||'Geräteaktion fehlgeschlagen',true);}
+      })();
+    }else if(modalMode?.type==='manual-time-event'){
+      (async()=>{
+        try{
+          const res=await fetch('/api/time-tracking/events/manual',{
+            method:'POST',
+            headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},
+            body:JSON.stringify({employeeId:v.employeeId,eventType:v.eventType,eventTime:v.eventTime,manualReason:v.manualReason})
+          });
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Nachbuchung fehlgeschlagen');
+          closeModal();await refreshTimeTracking();render();
+          toast('Nachbuchung gespeichert.');
+        }catch(err){toast(err.message||'Nachbuchung fehlgeschlagen',true);}
       })();
     }else if(modalMode?.type==='time-tag-assign'){
       (async()=>{
@@ -1013,6 +1028,18 @@
     if(a==='employee-matrix'){const em=employeeBy(idv);if(em&&currentRole()==='site_lead'&&!scopedEmployees().some(e=>e.id===em.id)){toast('Dieser Mitarbeiter liegt außerhalb deines Objektbereichs.',true);return;}}
     if(a==='edit-shift'){const sh=state.shifts.find(x=>x.id===idv);if(sh&&currentRole()==='site_lead'&&!scopedSiteIds().includes(sh.siteId)){toast('Diese Schicht liegt außerhalb deines Objektbereichs.',true);return;}}
     switch(a){
+    case'manual-time-event':{
+      const todayLocal=new Date();
+      const defaultTime=`${ymd(todayLocal)}T${String(todayLocal.getHours()).padStart(2,'0')}:${String(todayLocal.getMinutes()).padStart(2,'0')}`;
+      showModal('Nachbuchung erfassen',`<div class="form-grid">
+        <div class="form-field wide"><label for="f-manual-employee">Mitarbeiter *</label><select id="f-manual-employee" name="employeeId" required>${scopedEmployees().map(e=>`<option value="${e.id}">${safe(fullName(e))} · ${safe(e.number)}</option>`).join('')}</select></div>
+        <div class="form-field"><label for="f-manual-event">Buchungsart *</label><select id="f-manual-event" name="eventType" required><option value="check_in">Kommen</option><option value="break_start">Pause beginnen</option><option value="break_end">Pause beenden</option><option value="check_out">Gehen</option></select></div>
+        <div class="form-field"><label for="f-manual-time">Zeitpunkt *</label><input id="f-manual-time" name="eventTime" type="datetime-local" value="${defaultTime}" required></div>
+        <div class="form-field wide"><label for="f-manual-reason">Grund * <small>(nur im System, nicht auf dem Stundenzettel)</small></label><textarea id="f-manual-reason" name="manualReason" required maxlength="1000" placeholder="z. B. Ausweis vergessen, Terminal defekt, Schichtbeginn nachträglich bestätigt"></textarea></div>
+        <div class="form-field wide"><div class="form-help">Die Nachbuchung wird mit deinem Benutzerkonto und dem Grund im Audit-Log gespeichert. Auf gedruckten Stundenzetteln erscheint nur die Buchung selbst.</div></div>
+      </div>`,`Nachbuchen`,{type:'manual-time-event'});
+      break;
+    }
     case'new-time-account':{
       showModal('Mitarbeiter-Zeitkonto pflegen',`<div class="form-grid"><div class="form-field wide"><label for="f-employeeId">Mitarbeiter *</label><select id="f-employeeId" name="employeeId" required>${scopedEmployees().map(e=>`<option value="${e.id}">${safe(fullName(e))}</option>`).join('')}</select></div>${formField('Vertragliches Monatssoll in Minuten *','contractMonthlyMinutes','','number','required min="0"')}${formField('Überstundensaldo in Minuten','overtimeBalanceMinutes','0','number','')}${formField('Urlaubssaldo in Tagen','leaveBalanceDays','0','number','min="0" step="0.01"')}${formField('Stichtag','asOfDate','','date','')}</div>`,`Zeitkonto speichern`,{type:'time-account'});
       break;
