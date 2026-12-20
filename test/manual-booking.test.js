@@ -43,4 +43,7 @@ test('the admin UI offers the manual booking form', () => {
   assert.match(app, /data-action="manual-time-event"/);
   assert.match(app, /f-manual-reason/);
   assert.match(app, /f-manual-employee/);
+  // The object must be selectable and is sent to the server.
+  assert.match(app, /f-manual-site/);
+  assert.match(app, /siteId:v\.siteId/);
 });
