@@ -175,7 +175,7 @@ function publicUser(session) {
 app.get('/api/health', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
-    res.json({ ok: true, service: 'wachtwerk-pro', version: '2.2.0' });
+    res.json({ ok: true, service: 'wachtwerk-pro', version: '2.3.0' });
   } catch (_) {
     res.status(503).json({ ok: false });
   }
