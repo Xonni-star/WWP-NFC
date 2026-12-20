@@ -7,7 +7,7 @@ Erzeugung: Markdown → WeasyPrint 70.0 (PDF) → PyMuPDF-Prüfung
 
 ## 1. Ergebnis
 
-- Seiten: **66** (Titelblatt, Dokumentenkontrolle, 3 Seiten Inhaltsverzeichnis, Kapitel 1–13, Anhang A/B).
+- Seiten: **65** (Titelblatt, Dokumentenkontrolle, 3 Seiten Inhaltsverzeichnis, Kapitel 1–13, Anhang A/B).
 - eingebettete Bilder: **16 eindeutige Bildobjekte**, alle an den erwarteten Seiten platziert.
 - Text-/Layout-Überläufe außerhalb der Seitenkanten: **0**.
 - Tabelle/Head-Repetition: Tabellen mit `thead`/`tr`-Break-Regeln; keine geprüften abgeschnittenen Tabellen.
