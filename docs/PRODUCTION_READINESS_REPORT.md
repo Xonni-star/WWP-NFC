@@ -20,7 +20,11 @@ nicht nachgewiesene Punkte sind ausdrücklich als offen gekennzeichnet.
 5. **NFC-Integrität:** bestehende Schutzschichten (Row-Lock, Einmal-Challenges, Signaturprüfung) als Regressionstests festgeschrieben.
 6. **CI:** GitHub-Actions-Workflow (Backend-Tests, Syntax, `npm audit`, Migrationsprüfung, Dokumentationskonsistenz, Android-Unit-Tests, Debug-/Release-Build) plus lokales Prüfskript `scripts/ci-check.js`.
 7. **Repository:** `node_modules` und `.DS_Store` entfernt, `.gitignore` erweitert.
-8. **Dokumentation:** zentrale Struktur unter `docs/` (Architektur, Android, Gerätesicherheit, Attestation, NFC, Offline-Sync, Rollen, Datenbank, Tests, Betrieb, Changelog).
+8. **Pausen-Erinnerung:** Serverregel `break-reminder.js` (30 Minuten
+   überfällig, 8 Stunden „vergessen“), Terminal-Anzeige plus doppelter
+   Alarmton, Wiederholung max. 1×/Minute; Status im Vordergrund alle
+   60 Sekunden. Tests: `test/break-reminder.test.js` 7/7.
+9. **Dokumentation:** zentrale Struktur unter `docs/` (Architektur, Android, Gerätesicherheit, Attestation, NFC, Offline-Sync, Rollen, Datenbank, Tests, Betrieb, Changelog).
 
 ## 3. Geänderte Dateien (Auszug)
 

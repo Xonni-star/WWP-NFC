@@ -1,5 +1,13 @@
 # Wachtwerk Pro 2.3.0 – Web / Android-Terminal 1.2.0
 
+## Android-Terminal 1.2.1–1.2.3 – Nachlauf zu 2.3.0
+
+- Akustische Pausen-Erinnerung: ab 30 Minuten offener Pause zwei Alarmtöne
+  (`STREAM_ALARM`) plus Statushinweis; Wiederholung max. 1×/Minute. Ab
+  8 Stunden „vergessen“, ohne endlose Alarmierung.
+- Terminal-Status im Vordergrund alle 60 Sekunden abfragen; Pausendauer
+  servergestempelt. Terminal 1.2.3.
+
 ## Neu
 - Persönliche Zeiterfassungs-Auswertung je Mitarbeiter (Kommen/Gehen, Pausen, geleistete und geplante Stunden, Saldo) inklusive druckbarem Stundenzettel.
 - Manuelle Nachbuchung durch Objektleitung und Verwaltung mit Pflicht-Grund und Objektauswahl; Grund und Akteur bleiben im System, nicht auf dem Stundenzettel.

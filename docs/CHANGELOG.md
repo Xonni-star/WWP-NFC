@@ -5,6 +5,18 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### Android-Terminal 1.2.1–1.2.3 (Ergänzungen zu 2.3.0)
+
+- Akustische Pausen-Erinnerung: Nach 30 Minuten offener Pause spielt das
+  Terminal zwei Alarmtöne (`STREAM_ALARM`) und zeigt einen Statushinweis;
+  die Wiederholung erfolgt höchstens einmal pro Minute. Ab 8 Stunden gilt die
+  Pause als „vergessen“; dann keine endlose Alarmierung, sondern Hinweis an
+  die Verwaltung.
+- Der Terminal-Status wird im Vordergrund alle 60 Sekunden neu abgefragt, damit
+  eine begonnene Pause auch ohne neuen NFC-Scan als überfällig erkannt wird.
+  Die Pausendauer berechnet der Server ausschließlich aus servergestempelten
+  Buchungszeiten.
+
 ## Version 2.3.0 (Web) / 1.2.0 (Android-Terminal)
 
 ### Neu

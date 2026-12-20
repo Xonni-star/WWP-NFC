@@ -3,7 +3,7 @@
 **Produkt:** Wachtwerk Pro (Web 2.3.0 / Android-Terminal 1.2.0)  
 **Hersteller:** ALFA Security Soft, Pionierstraße 185, 13589 Berlin  
 **Datum:** 20. Dezember 2026  
-**Ergebnis:** `Wachtwerk-Pro-Bedienungsanleitung.pdf` (65 Seiten) und
+**Ergebnis:** `Wachtwerk-Pro-Bedienungsanleitung.pdf` (66 Seiten) und
 `Wachtwerk-Pro-Bedienungsanleitung.md` (Markdown-Quelle), dazu die vom
 Auftrag vorgegebenen Alias-Dateien `WWP-NFC-Bedienungsanleitung.pdf`/`.md`
 (identischer Inhalt), Screenshots, Dokumentationsordner und Übersicht.
@@ -113,7 +113,7 @@ Anhang B – Screenshot-Index
 Die Anleitung wurde gegen die Implementierung und die vorhandene Dokumentation
 geprüft: Menü-/Schaltflächenbezeichnungen, Abläufe, Rollen, Fehlermeldungen
 und Screenshot-Textpassung. Das PDF wurde mit WeasyPrint erzeugt und mit
-PyMuPDF seitenweise geprüft: 65 Seiten, 16 eingebettete Bilder, 0 Text-
+PyMuPDF seitenweise geprüft: 66 Seiten, 16 eingebettete Bilder, 0 Text-
 Überläufe, vollständiges Inhaltsverzeichnis, keine unerwünschten Leerseiten.
 Jede Seite wurde auf Textmenge, Bilder, Layout-Koordinaten und Seitenzahl
 kontrolliert.

@@ -393,7 +393,7 @@ async function recordRejectedReceipt(client, body, result) {
 
 async function latestEvent(client, employeeId) {
   const { rows } = await client.query(
-    `SELECT event_type, state_after, COALESCE(effective_time, server_time) AS effective_time
+    `SELECT id, event_type, state_after, COALESCE(effective_time, server_time) AS effective_time
        FROM time_tracking_events
       WHERE employee_id=$1 AND status='accepted'
       ORDER BY COALESCE(effective_time, server_time) DESC, server_time DESC
@@ -2377,6 +2377,89 @@ function createTimeTrackingRouter(options) {
       res.json({ ok: true, status: decision });
     } catch (error) {
       next(error);
+    }
+  });
+
+  // Löscht eine einzelne Buchung. Auch eine freigegebene Korrektur ändert nur
+  // die Zeit – eine falsch erzeugte Buchung (z. B. Doppelbuchung) muss auch
+  // entfernt werden können. Regeln:
+  //  - nur berechtigte Rollen, Objektleitung nur im eigenen Objektbereich,
+  //  - Begründung ist Pflicht und wird im Audit-Log mit dem vollständigen
+  //    Datensatz festgehalten (nichts verschwindet spurlos),
+  //  - die Buchung darf nicht die letzte sein, aus der der aktuelle Zustand des
+  //    Mitarbeiters folgt (sonst würden Kommen/Gehen/Pause unlogisch),
+  //  - abhängige Korrekturen und Quittungen (ON DELETE RESTRICT) werden vorher
+  //    gezählt und führen zu einer klaren Meldung statt zu einem Datenbankfehler.
+  router.delete('/events/:id', authedMutation, async (req, res, next) => {
+    const client = await pool.connect();
+    try {
+      if (!['management', 'admin', 'dispatcher', 'site_lead'].includes(req.session.role)) {
+        return res.status(403).json({ error: 'Keine Berechtigung zum Löschen von Buchungen' });
+      }
+      const eventId = safeText(req.params.id, 100);
+      const reason = safeText(req.body?.reason, 1000);
+      if (!reason) return res.status(400).json({ error: 'Grund für das Löschen ist erforderlich' });
+      await client.query('BEGIN');
+      const eventResult = await client.query('SELECT * FROM time_tracking_events WHERE id=$1 FOR UPDATE', [eventId]);
+      if (!eventResult.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Buchung nicht gefunden' });
+      }
+      const event = eventResult.rows[0];
+      if (req.session.role === 'site_lead') {
+        const full = await readState(pool);
+        const scope = scopedSiteAndEmployeeIds(full, req.session);
+        if (!scope.siteIds.includes(event.site_id)) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Buchung liegt außerhalb des Objektbereichs' });
+        }
+      }
+      await lockEmployee(client, event.employee_id);
+      const latest = await latestEvent(client, event.employee_id);
+      if (latest && latest.id === event.id) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: 'Die letzte Buchung bestimmt den aktuellen Zustand des Mitarbeiters und kann nicht gelöscht werden. Bitte zuerst eine Korrektur oder eine neue Buchung vornehmen.',
+          code: 'event_is_latest_state'
+        });
+      }
+      const dependents = await client.query(
+        `SELECT (SELECT count(*) FROM time_tracking_event_corrections WHERE event_id=$1)::int AS corrections,
+                (SELECT count(*) FROM time_tracking_sync_receipts WHERE event_id=$1)::int AS receipts`,
+        [eventId]
+      );
+      const { corrections, receipts } = dependents.rows[0];
+      if (corrections > 0 || receipts > 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `Zur Buchung gehören ${corrections} Korrektur(en) und ${receipts} Quittung(en). Sie kann erst gelöscht werden, wenn diese entfernt sind.`,
+          code: 'event_in_use'
+        });
+      }
+      await client.query('DELETE FROM time_tracking_events WHERE id=$1', [eventId]);
+      await client.query(
+        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+        [req.session.user_id, 'time_tracking_event_deleted', {
+          eventId,
+          employeeId: event.employee_id,
+          siteId: event.site_id,
+          eventType: event.event_type,
+          clientTime: event.client_time,
+          serverTime: event.server_time,
+          effectiveTime: event.effective_time,
+          source: event.source,
+          deviceId: event.device_id,
+          tagId: event.tag_id,
+          reason
+        }]
+      );
+      await client.query('COMMIT');
+      res.json({ ok: true, eventId });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client.release();
     }
   });
 

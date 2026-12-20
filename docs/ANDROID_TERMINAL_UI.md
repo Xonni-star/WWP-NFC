@@ -51,6 +51,23 @@ Bericht zum Redesign der Terminal-Oberfläche (Wachtwerk-Pro). Stand: 18. Dezemb
 - Skalierte Dimensionen für Tablets (`sw600dp`).
 - Lock-Task/Device-Owner-Logik unverändert.
 
+## Pausen-Erinnerung (ab 1.2.1)
+
+- Der Server liefert in `/terminal/status` `breakReminder` aus
+  `server/time-tracking/break-reminder.js`: `onBreak`, `minutes`,
+  `overdue` (ab 30 Minuten), `stale` (ab 8 Stunden). Maßgeblich ist der
+  letzte Zustand je Mitarbeiter; eine beendete Pause mahnt nicht mehr.
+- Das Terminal übernimmt nur das Serverergebnis: Bei `overdue` zeigt es
+  „Pause seit X Minuten nicht beendet – bitte Pause beenden!“ und spielt
+  zwei Alarmtöne (`ToneGenerator`, `STREAM_ALARM`, je 700 ms, Abstand
+  900 ms). Die Wiederholung ist auf max. 1×/Minute begrenzt.
+- Der Status wird im Vordergrund alle 60 Sekunden neu abgefragt; die
+  Pausendauer bleibt servergestempelt. Nach 8 Stunden ist die Pause
+  „stale“: kein endloses Alarmen, sondern Hinweis an die Verwaltung.
+- Tests: `test/break-reminder.test.js` (7 Tests, inkl. genau 30 Minuten,
+  beendeter Pause, ungültiger Zeitstempel und 8-Stunden-Grenze). Der
+  Debug-Build 1.2.3 enthält `playBreakReminderTone`.
+
 ## Geänderte Dateien
 
 - `android/app/src/main/java/com/wachtwerk/timetracking/MainActivity.kt`

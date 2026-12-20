@@ -35,6 +35,8 @@ einer Webverwaltung und einer Android-Terminal-App für NFC-Ausweise.
 - `server/time-tracking/device-security.js` – Schlüssel-/Signaturprüfung,
   Metadaten-Normalisierung, Proof-Nachrichten, Statusübergänge.
 - `server/time-tracking/attestation.js` – Prüfung der Android Key Attestation.
+- `server/time-tracking/break-reminder.js` – reine Regel für die 30-Minuten-
+  Pausen-Erinnerung (und 8-Stunden-Grenze), getrennt testbar.
 - `server/state.js` – Lesen/Speichern des Geschäftszustands (Mitarbeiter, Objekte,
   Schichten …) in relationalen Tabellen.
 - `server/settings.js`, `server/mail.js`, `server/totp.js` – Einstellungen,
