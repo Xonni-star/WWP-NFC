@@ -14,6 +14,7 @@ const {
   authChallengeMessage,
   canTransitionDeviceStatus
 } = require('./device-security');
+const { verifyAttestation } = require('./attestation');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
 const MAX_EARLY_CHECKOUT_MINUTES = 30;
@@ -560,10 +561,26 @@ function createTimeTrackingRouter(options) {
       const deviceName = [metadata.manufacturer, metadata.model].filter(Boolean).join(' ').slice(0, 200) || 'Android-Terminal';
       const appVersion = metadata.appVersion || null;
       const attestationChain = Array.isArray(metadata.attestationChain) ? metadata.attestationChain : [];
-      const attestationStatus = attestationChain.length ? 'unverified' : 'unsupported';
-      const attestation = JSON.stringify(attestationChain.length
-        ? { status: 'unverified', certificates: attestationChain }
-        : { status: 'unsupported', certificates: [] });
+      // Verify against the pinned Google roots and this enrollment's challenge.
+      // A chain is never treated as trusted just because the client sent it.
+      const attestationResult = attestationChain.length
+        ? verifyAttestation({
+            chain: attestationChain,
+            challenge: challenge.rows[0].nonce,
+            expectedChallenge: challenge.rows[0].nonce,
+            packageName: 'com.wachtwerk.timetracking',
+            signingDigest: process.env.ANDROID_SIGNING_SHA256 || null
+          })
+        : { status: 'unsupported', verified: false, securityLevel: 'unknown', reason: 'Keine Attestation-Kette übermittelt' };
+      const attestationStatus = attestationResult.status;
+      const attestation = JSON.stringify({
+        status: attestationStatus,
+        securityLevel: attestationResult.securityLevel,
+        verifiedBoot: attestationResult.verifiedBoot,
+        deviceLocked: attestationResult.deviceLocked,
+        reason: attestationResult.reason,
+        certificates: attestationChain
+      });
       await client.query(
         `INSERT INTO time_tracking_devices
            (id,name,site_id,status,registration_secret_enc,app_version,activation_status,security_status,
