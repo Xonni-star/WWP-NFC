@@ -33,6 +33,9 @@ Migrations/Schema, Tests) und die Android-Terminal-Quelle. Geprüft wurden:
   Scan-Log, Ereignisse, Korrekturen, Zeitkonten.
 - Android-Terminal: Einrichtung/Registrierung, Hauptbildschirm, NFC-Scan,
   Kommen/Gehen/Pause, Rückmeldungen, Offline-Queue/Sync.
+- Pausen-Erinnerung: ab 30 Minuten offener Pause akustischer Alarm
+  (zwei Töne, max. 1×/Minute) plus Statushinweis; ab 8 Stunden „vergessen"
+  ohne endlose Alarmierung; Pausendauer servergestempelt.
 - Daten/Sync: PostgreSQL/JSONB, lokale Room-Queue, Sequenz/Idempotenz,
   Fehlerfälle, Backups/Restore, Aufbewahrung.
 - Einstellungen: Unternehmensdaten, Logo, Domain/SMTP, Testmail,
