@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests and syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Syntax check
+        run: |
+          for f in server/index.js server/state.js server/settings.js server/mail.js server/totp.js \
+                   server/time-tracking/*.js public/main-app.js public/login.js scripts/prefix-proxy.js; do
+            node --check "$f"
+          done
+      - name: Unit and regression tests
+        run: npm test
+      - name: Dependency security audit
+        run: npm audit --omit=dev --audit-level=high
+      - name: Database migrations are additive and idempotent
+        run: |
+          node -e '
+            const fs = require("fs");
+            const dir = "db/migrations";
+            for (const name of fs.readdirSync(dir).filter((n) => /^\d+.*\.sql$/.test(n))) {
+              const sql = fs.readFileSync(`${dir}/${name}`, "utf8");
+              if (/\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE)\b/i.test(sql)) throw new Error(`${name} contains a destructive statement`);
+              if (!/IF NOT EXISTS|IF EXISTS|ADD COLUMN/i.test(sql)) throw new Error(`${name} is not idempotent`);
+            }
+            console.log("migrations ok");
+          '
+
+  documentation:
+    name: Documentation consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Required documents exist and README links resolve
+        run: |
+          node -e '
+            const fs = require("fs");
+            const readme = fs.readFileSync("README.md", "utf8");
+            const linked = [...readme.matchAll(/`(docs\/[^`]+\.md)`/g)].map((m) => m[1]);
+            const missing = linked.filter((file) => !fs.existsSync(file));
+            if (missing.length) { console.error("Missing docs:", missing); process.exit(1); }
+            for (const file of ["docs/ARCHITECTURE.md", "docs/ANDROID.md", "docs/DEVICE_SECURITY.md", "docs/KEY_ATTESTATION.md", "docs/NFC_SECURITY.md", "docs/OFFLINE_SYNC.md", "docs/ROLES_PERMISSIONS.md", "docs/DATABASE.md", "docs/TESTING.md", "docs/PRODUCTION.md", "docs/CHANGELOG.md"]) {
+              if (!fs.existsSync(file)) { console.error("Missing required doc:", file); process.exit(1); }
+            }
+            console.log("documentation ok:", linked.length, "links checked");
+          '
+
+  android:
+    name: Android unit tests and debug build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+      - name: License acceptance for the build runner
+        run: yes | sdkmanager --licenses || true
+      - working-directory: android
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  android-release:
+    name: Android release build (unsigned, CI check)
+    runs-on: ubuntu-latest
+    needs: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+      - run: yes | sdkmanager --licenses || true
+      - working-directory: android
+        run: ./gradlew :app:assembleRelease --no-daemon
