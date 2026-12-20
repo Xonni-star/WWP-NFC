@@ -34,8 +34,10 @@ import com.wachtwerk.timetracking.nfc.SecureTagReader
 import com.wachtwerk.timetracking.offline.SyncQueue
 import com.wachtwerk.timetracking.offline.SyncScheduler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -589,25 +591,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleTag(tag: Tag?) {
-        // Doppelbuchungen verhindern: Der NFC-Reader kann denselben Ausweis
-        // mehrfach kurz hintereinander melden. Solange eine Buchung läuft
-        // (oder gerade eben gebucht wurde), wird kein zweiter Vorgang gestartet.
+        // Doppelbuchungen verhindern: Der NFC-Reader meldet denselben Ausweis
+        // oft mehrfach kurz hintereinander. Solange eine Buchung läuft (oder
+        // gerade eben gebucht wurde), wird kein zweiter Vorgang gestartet.
         val now = System.currentTimeMillis()
         if (scanInProgress || now - lastScanHandledAt < MIN_SCAN_INTERVAL_MS) {
             findViewById<TextView>(R.id.statusText).text = "Bitte warten – Buchung wird verarbeitet."
             return
         }
         lastScanHandledAt = now
-        scanInProgress = true
         if (!terminalReady) {
-            scanInProgress = false
             findViewById<TextView>(R.id.statusText).text =
                 "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
             return
         }
         // The terminal only books an explicit choice: never let the system
         // decide between Kommen, Gehen and Pause on its own.
-        if (pendingRequestedAction == null) {
+        val requestedAction = pendingRequestedAction
+        if (requestedAction == null) {
             findViewById<TextView>(R.id.statusText).text =
                 "Bitte zuerst Kommen, Gehen oder Pause auswählen."
             showFeedback(
@@ -624,6 +625,10 @@ class MainActivity : AppCompatActivity() {
                 "NFC-Tag konnte nicht gelesen werden."
             return
         }
+        // Erst ab hier läuft ein Vorgang: Die Sperre wird gesetzt und in der
+        // Coroutine garantiert wieder freigegeben. Ein Timeout stellt sicher,
+        // dass ein hängender Netzaufruf das Terminal nicht dauerhaft blockiert.
+        scanInProgress = true
 
         lifecycleScope.launch {
             var tagType = auth.tagType(tagId)
@@ -641,9 +646,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             try {
-                val resolved = withContext(Dispatchers.IO) {
-                    TimeTrackingApi(this@MainActivity).resolveTag(tagId)
-                }
+                // Zeitlimit für den gesamten Vorgang: Hängt ein Netzaufruf,
+                // wird abgebrochen und die Sperre im finally freigegeben.
+                withTimeout(SCAN_TIMEOUT_MS) {
+                    val resolved = withContext(Dispatchers.IO) {
+                        TimeTrackingApi(this@MainActivity).resolveTag(tagId)
+                    }
                 tagType = resolved.optString("tagType").ifBlank { tagType }
                 if (!tagType.isNullOrBlank()) {
                     auth.setTagType(tagId, tagType!!)
@@ -705,6 +713,18 @@ class MainActivity : AppCompatActivity() {
                         "danger"
                     )
                 }
+                }
+            } catch (_: TimeoutCancellationException) {
+                // Der Server hat nicht rechtzeitig geantwortet: Das Terminal
+                // muss wieder bedienbar werden, statt ewig zu warten.
+                findViewById<TextView>(R.id.statusText).text =
+                    "Zeitüberschreitung – keine Serverantwort. Bitte erneut vorhalten."
+                showFeedback(
+                    getString(R.string.feedback_title_error),
+                    "Der Server hat nicht rechtzeitig geantwortet.",
+                    R.drawable.ic_feedback_error,
+                    "danger"
+                )
             } catch (error: TimeTrackingApi.ApiException) {
                 if (error.errorCode == "tag_not_found" || error.errorCode == "tag_employee_required" ||
                     error.errorCode == "tag_already_assigned" || error.errorCode == "tag_site_mismatch"
@@ -791,5 +811,8 @@ class MainActivity : AppCompatActivity() {
         // Mindestabstand zwischen zwei Ausweis-Scans am Terminal. Der Reader
         // meldet denselben Ausweis oft mehrfach innerhalb weniger Millisekunden.
         const val MIN_SCAN_INTERVAL_MS = 3000L
+        // Obergrenze für einen Buchungsvorgang: Danach wird abgebrochen,
+        // damit das Terminal nicht dauerhaft auf den Server wartet.
+        const val SCAN_TIMEOUT_MS = 20_000L
     }
 }
