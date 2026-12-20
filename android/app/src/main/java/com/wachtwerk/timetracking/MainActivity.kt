@@ -625,6 +625,13 @@ class MainActivity : AppCompatActivity() {
             com.wachtwerk.timetracking.offline.SyncScheduler.requestImmediateSync(this)
             refreshTerminalStatus()
         }
+        // Beim Start nach einer neueren Terminal-Version suchen. Das Ergebnis
+        // erscheint in der Statuszeile; die Installation bestätigt der Anwender.
+        com.wachtwerk.timetracking.update.UpdateChecker.checkOnStart(this) { message ->
+            if (!message.startsWith("Terminal ist aktuell")) {
+                findViewById<TextView>(R.id.statusText).text = message
+            }
+        }
     }
 
     override fun onPause() {
