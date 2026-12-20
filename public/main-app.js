@@ -45,6 +45,10 @@
   // different device time zone cannot display them shifted by an hour.
   const DISPLAY_TIME_ZONE='Europe/Berlin';
   const fmtChangeTime=iso=>new Intl.DateTimeFormat('de-DE',{timeZone:DISPLAY_TIME_ZONE,day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(iso));
+  // Für Buchungsereignisse zählt die gebuchte Zeit (effective_time), nicht die
+  // Aufnahmezeit (server_time): Eine Nachbuchung für gestern wird heute erfasst
+  // und sonst mit dem heutigen Datum angezeigt.
+  const fmtEventChangeTime=ev=>fmtChangeTime(ev?.effective_time||ev?.server_time);
   const scopeHint=()=>currentRole()==='site_lead'?`<div class="notice-strip scope-hint"><b>Objektbereich:</b> Sichtbar sind nur Daten der zugewiesenen Objekte${activeCoverages().length?` sowie der aktiven Vertretung (${activeCoverages().map(c=>safe(siteLabel(c.siteId))).join(', ')})`:''}. Andere Objekte und deren Personal sind ausgeblendet.</div>`:'';
   const coverageNotice=()=>{const cs=activeCoverages();if(!cs.length)return'';const parts=cs.map(c=>{const until=fmtDate(dateObj(c.to),{day:'2-digit',month:'2-digit',year:'numeric'});return `${safe(siteLabel(c.siteId))}${c.note?` (${safe(c.note)})`:''} bis ${until}`;});return `<div class="notice-strip coverage-strip"><b>Krankheitsvertretung aktiv:</b> Temporärer Zugriff auf ${parts.join(', ')}. Nach Ablauf gilt wieder nur der eigene Objektbereich.</div>`;};
 
@@ -433,7 +437,7 @@
     const planned=summary.reduce((n,s)=>n+(s.plannedMinutes||0),0);
     const balance=summary.reduce((n,s)=>n+(s.balanceMinutes||0),0);
     const summaryRows=summary.map(s=>`<tr><td>${fmtDate(dateObj(s.date),{weekday:'short',day:'2-digit',month:'short'})}</td><td>${(s.siteIds||[]).map(sid=>safe(siteLabel(sid))).join('<br>')||'—'}</td><td>${fmtEventTime(s.checkIn)}</td><td>${fmtEventTime(s.checkOut)}</td><td>${minutesLabel(s.breakMinutes)}</td><td>${minutesLabel(s.workedMinutes)}</td><td>${minutesLabel(s.plannedMinutes)}</td><td>${minutesLabel(s.balanceMinutes)}</td><td>${s.status==='closed'?pill('Abgeschlossen','green'):s.status==='open'?pill('Läuft','orange'):pill('Unvollständig','gray')}</td></tr>`).join('');
-    const eventRows=events.slice().reverse().map(ev=>`<tr><td>${fmtChangeTime(ev.server_time)}</td><td>${safe(ev.event_type)}</td><td>${safe(ev.state_after)}</td><td>${safe(ev.site_id||'—')}</td><td>${safe(ev.device_id||'—')}</td></tr>`).join('');
+    const eventRows=events.slice().reverse().map(ev=>`<tr><td>${fmtEventChangeTime(ev)}</td><td>${safe(ev.event_type)}</td><td>${safe(ev.state_after)}</td><td>${safe(ev.site_id||'—')}</td><td>${safe(ev.device_id||'—')}</td></tr>`).join('');
     return `<div class="grid cards-grid me-stats">
       <div class="card"><div class="eyebrow">GELEISTET (MONAT)</div><div class="me-big">${minutesLabel(worked)}</div><p>${summary.length} Tage mit Buchungen</p></div>
       <div class="card"><div class="eyebrow">GEPLANT</div><div class="me-big">${minutesLabel(planned)}</div><p>aus dem Dienstplan</p></div>
@@ -482,7 +486,7 @@
     const eventRows=(tt.events||[]).map(e=>{
       const emp=employeeBy(e.employee_id);
       const site=siteBy(e.site_id);
-      return `<tr><td>${fmtChangeTime(e.server_time)}</td><td>${emp?safe(fullName(emp)):safe(e.employee_id)}</td><td>${safe(site?.name||e.site_id)}</td><td>${safe(e.event_type)}</td><td>${pill(e.state_after,e.status==='accepted'?'green':'gray')}</td><td>${safe(e.device_id)}</td></tr>`;
+      return `<tr><td>${fmtEventChangeTime(e)}</td><td>${emp?safe(fullName(emp)):safe(e.employee_id)}</td><td>${safe(site?.name||e.site_id)}</td><td>${safe(e.event_type)}</td><td>${pill(e.state_after,e.status==='accepted'?'green':'gray')}</td><td>${safe(e.device_id)}</td></tr>`;
     }).join('');
     const correctionRows=(tt.corrections||[]).map(c=>{
       const empEvent=(tt.events||[]).find(e=>e.id===c.event_id);
@@ -1105,7 +1109,7 @@
           if(!res.ok)throw new Error(data.error||'Gerätedetails konnten nicht geladen werden');
           const d=data.device||{};
           const site=data.site?.data?.name||siteLabel(d.site_id);
-          const activity=(data.activity||[]).slice(0,10).map(e=>`<li>${fmtChangeTime(e.server_time)} · ${safe(e.event_type)} · ${safe(e.status)}</li>`).join('');
+          const activity=(data.activity||[]).slice(0,10).map(e=>`<li>${fmtEventChangeTime(e)} · ${safe(e.event_type)} · ${safe(e.status)}</li>`).join('');
           const sync=(data.sync||[]).slice(0,10).map(r=>`<li>${fmtChangeTime(r.received_at)} · ${safe(r.status||r.server_status)} · ${safe(r.operation_id)}</li>`).join('');
           showInfoModal(`Gerätedetails · ${safe(d.name||d.id)}`,`<div class="validation-box"><b>Geräte-ID:</b> ${safe(d.id)}<br><b>Objekt:</b> ${safe(site)}<br><b>Hersteller/Modell:</b> ${safe([d.manufacturer,d.model].filter(Boolean).join(' ')||'—')}<br><b>Android-ID (Zusatzkennung):</b> ${safe(d.android_id||'—')}<br><b>Android:</b> ${safe(d.android_version||'—')}<br><b>App-Version:</b> ${safe(d.app_version||'—')}<br><b>Sicherheits-Patch:</b> ${safe(d.security_patch||'—')}<br><b>Schlüssel-Sicherheitsstufe:</b> ${safe(d.key_security_level||'unknown')} (vom Gerät gemeldet, nicht attestiert)<br><b>Key Attestation:</b> ${safe(d.attestation_status||'not_provided')}<br><b>Registriert:</b> ${d.registered_at?fmtChangeTime(d.registered_at):fmtChangeTime(d.created_at)}<br><b>Freigabe:</b> ${safe(d.security_status||d.activation_status||'pending')}<br><b>Authentifizierung:</b> ${safe(d.authentication_mode||'unusable')}${d.authentication_mode==='legacy_hmac'?' (Altgerät – HMAC, keine Gerätesignatur)':''}<br><b>Sperrstatus:</b> ${safe(d.status)}<br><b>Letzter authentifizierter Kontakt:</b> ${d.last_authenticated_at?fmtChangeTime(d.last_authenticated_at):'—'}<br><b>Letzte Synchronisation:</b> ${d.last_sync_at?fmtChangeTime(d.last_sync_at):'—'}<br><b>Letzte Buchungs-/Geräteaktivität:</b> ${d.last_activity_at?fmtChangeTime(d.last_activity_at):d.last_seen_at?fmtChangeTime(d.last_seen_at):'—'}</div><h3>Letzte Buchungen</h3>${activity?`<ul>${activity}</ul>`:'<p>Keine Buchungsaktivität.</p>'}<h3>Letzte Sync-Receipts</h3>${sync?`<ul>${sync}</ul>`:'<p>Keine Sync-Receipts.</p>'}`,true);
         }catch(err){toast(err.message||'Gerätedetails konnten nicht geladen werden',true);}
@@ -1166,7 +1170,7 @@
     case'request-time-correction':{
       const own=(state.timeTracking?.events||[]).filter(e=>!isEmployee()||e.employee_id===currentUser().employeeId);
       if(!own.length){toast('Es gibt kein eigenes Buchungsereignis für eine Korrektur.',true);break;}
-      showModal('Zeitkorrektur beantragen',`<div class="form-grid"><div class="form-field wide"><label for="f-eventId">Originalbuchung *</label><select id="f-eventId" name="eventId" required>${own.map(e=>`<option value="${e.id}">${fmtChangeTime(e.server_time)} · ${safe(e.event_type)} · ${safe(e.state_after)}</option>`).join('')}</select></div>${formField('Korrekte Zeit *','requestedTime','','datetime-local','required')}<div class="form-field wide"><label for="f-reason">Grund *</label><textarea id="f-reason" name="reason" required></textarea></div></div>`,`Korrektur beantragen`,{type:'time-correction'});
+      showModal('Zeitkorrektur beantragen',`<div class="form-grid"><div class="form-field wide"><label for="f-eventId">Originalbuchung *</label><select id="f-eventId" name="eventId" required>${own.map(e=>`<option value="${e.id}">${fmtEventChangeTime(e)} · ${safe(e.event_type)} · ${safe(e.state_after)}</option>`).join('')}</select></div>${formField('Korrekte Zeit *','requestedTime','','datetime-local','required')}<div class="form-field wide"><label for="f-reason">Grund *</label><textarea id="f-reason" name="reason" required></textarea></div></div>`,`Korrektur beantragen`,{type:'time-correction'});
       break;
     }
     case'approve-time-correction':
