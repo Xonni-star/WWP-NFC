@@ -607,8 +607,7 @@ class MainActivity : AppCompatActivity() {
         }
         // The terminal only books an explicit choice: never let the system
         // decide between Kommen, Gehen and Pause on its own.
-        val requestedAction = pendingRequestedAction
-        if (requestedAction == null) {
+        if (pendingRequestedAction == null) {
             findViewById<TextView>(R.id.statusText).text =
                 "Bitte zuerst Kommen, Gehen oder Pause auswählen."
             showFeedback(
@@ -619,6 +618,7 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+        val requestedAction = pendingRequestedAction
         val tagId = NfcReader.readTagId(tag)
         if (tagId.isBlank()) {
             findViewById<TextView>(R.id.statusText).text =
