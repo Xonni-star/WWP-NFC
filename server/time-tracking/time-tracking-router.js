@@ -1839,6 +1839,20 @@ function createTimeTrackingRouter(options) {
        { eventId: id, operationId, employeeId: tag.employee_id, deviceId: device.id, tagId: tag.id, shiftId: shift.id, eventType, stateAfter, source: 'terminal' }]
     );
     const next = determineTerminalNextAction(stateAfter);
+    // Eigene Zeiten des Mitarbeiters fuer die Anzeige am Terminal: letztes
+    // Kommen und letztes Gehen des laufenden Tages (servergestempelt).
+    // Nur zur Anzeige - der Zustand selbst bleibt Aufgabe des Servers.
+    const dayEvents = await client.query(
+      `SELECT event_type, COALESCE(effective_time, server_time) AS at_time
+         FROM time_tracking_events
+        WHERE employee_id=$1 AND status='accepted'
+          AND (COALESCE(effective_time, server_time) AT TIME ZONE $2)::date
+              = (COALESCE($3::timestamptz, now()) AT TIME ZONE $2)::date
+        ORDER BY COALESCE(effective_time, server_time)`,
+      [tag.employee_id, TIMEZONE, eventTime.iso]
+    );
+    const firstOf = (type) => dayEvents.rows.find((row) => row.event_type === type)?.at_time || null;
+    const lastOf = (type) => dayEvents.rows.filter((row) => row.event_type === type).pop()?.at_time || null;
     return {
       httpStatus: 201,
       ok: true,
@@ -1852,7 +1866,14 @@ function createTimeTrackingRouter(options) {
       serverTime,
       effectiveTime: eventTime.iso,
       nextAction: next.nextAction,
-      allowedActions: next.allowedActions
+      allowedActions: next.allowedActions,
+      today: {
+        date: zonedParts(eventTime.iso, TIMEZONE)?.date || null,
+        checkedInAt: firstOf('check_in'),
+        checkedOutAt: lastOf('check_out'),
+        breakStartedAt: lastOf('break_start'),
+        breakEndedAt: lastOf('break_end')
+      }
     };
   }
 

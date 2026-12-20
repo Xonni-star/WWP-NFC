@@ -281,6 +281,19 @@
                 android:textSize="13sp"
                 android:textColor="@color/wwp_accent" />
 
+            <!-- Eigene Zeiten nach einer Buchung: Kommen/Gehen des Tages.
+                 Wird nach wenigen Sekunden automatisch wieder ausgeblendet. -->
+            <TextView
+                android:id="@+id/todayTimesText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                android:textColor="@color/wwp_text"
+                android:visibility="gone" />
+
             <!-- Invisible NFC target: reader mode delivers tags to the
                  activity; this button keeps the previous enable/disable
                  state used by MainActivity and the source tests. -->
