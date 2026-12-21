@@ -93,7 +93,7 @@ for (const row of rows) {
     await client.query('BEGIN');
     try {
       const removedShifts = await client.query(
-        "DELETE FROM shifts WHERE date >= $1::date AND date < $2::date AND employee_id IS NULL",
+        "DELETE FROM shifts WHERE date >= $1::date AND date < $2::date",
         [`${YEAR}-01-01`, `${YEAR}-02-01`]);
       const removedAbsences = await client.query(
         "DELETE FROM absences WHERE date >= $1::date AND date < $2::date",
@@ -101,12 +101,25 @@ for (const row of rows) {
       let inserted = 0;
       for (const s of shifts) {
         const id = `sh-jan27-${s.employeeId}-${s.date}-${s.code}`;
+        // Die Schichtangaben liegen vollständig im JSONB-Feld `data`
+        // (daraus liest der Server den Zustand) – nicht nur die Spalten.
+        const record = {
+          id,
+          siteId: s.siteId,
+          date: s.date,
+          start: s.start.slice(0, 5),
+          end: s.end.slice(0, 5),
+          employeeId: s.employeeId,
+          code: s.code,
+          label: `${s.code} ${s.label}`,
+          note: 'Aus BIM-Dienstplan 01/2027 (Excel)',
+          source: 'januar-import-2027'
+        };
         await client.query(
           `INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data)
            VALUES ($1,$2,$3::date,$4,$5,$6,$7)
            ON CONFLICT (id) DO NOTHING`,
-          [id, s.siteId, s.date, s.start, s.end, s.employeeId,
-           { code: s.code, label: s.label, source: 'januar-import-2027' }]);
+          [id, s.siteId, s.date, s.start, s.end, s.employeeId, record]);
         inserted += 1;
       }
       for (const a of absences) {
