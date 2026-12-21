@@ -113,7 +113,7 @@
     const targetSites=selectedSiteIds.map(siteBy).filter(Boolean);
     const monthShifts=state.shifts.filter(s=>s.date.startsWith(monthKey));
     const visible=monthShifts.filter(s=>selectedSiteIds.includes(s.siteId));
-    const people=state.employees.filter(e=>isPlanable(e)&&(selectedSiteIds.some(id=>(e.sites||[]).includes(id)||tempOverlapsMonth(e,id))||monthShifts.some(s=>selectedSiteIds.includes(s.siteId)&&s.employeeId===e.id)));
+    const people=state.employees.filter(e=>isPlanable(e)&&selectedSiteIds.some(id=>(e.sites||[]).includes(id)||tempOverlapsMonth(e,id)));
     const filtered=people.filter(e=>(employeeFilter==='all'||e.id===employeeFilter)&&(`${fullName(e)} ${e.number} ${e.role}`).toLowerCase().includes(search.toLowerCase()));
     const shiftCode=s=>{const custom=String(s.code||'').trim().toUpperCase();if(custom)return custom.slice(0,3);const label=(s.label||'').toLocaleLowerCase('de-DE'),start=s.start||'';if(label.includes('früh')||start==='06:00')return'F';if(label.includes('spät')||start==='14:00')return'S';if(label.includes('nacht')||start==='22:00'||timeToMin(s.end)<=timeToMin(start))return'N';return'T';};
     const dayMeta=Array.from({length:days},(_,i)=>{const d=new Date(month.getFullYear(),month.getMonth(),i+1);return{date:ymd(d),day:i+1,weekday:['So','Mo','Di','Mi','Do','Fr','Sa'][d.getDay()],weekend:d.getDay()===0||d.getDay()===6};});
