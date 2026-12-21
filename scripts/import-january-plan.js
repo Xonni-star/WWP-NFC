@@ -47,10 +47,15 @@ const planned = [];
 for (const row of rows) {
   const number = String(row[0] || '').trim();
   const name = String(row[2] || '').trim();
-  if (!/^\d+$/.test(number) || !name.includes(',')) continue;
+  // Personalnummer darf fehlen (im Plan steht dann "-"): die Person wird
+  // trotzdem erfasst und später über den Nachnamen zugeordnet.
+  const hasNumber = /^\d+$/.test(number);
+  if ((number && !hasNumber && number !== '-') || !name.includes(',')) continue;
+  // Spaltenaufbau: 0 Personalnummer, 1 Anrede, 2 Name, 3 = Tag 1, 4 = Tag 2, ...
+  // (die Kopfzeile beginnt mit den Wochentagen direkt nach dem Namen)
   const days = {};
   for (let day = 1; day <= 31; day += 1) {
-    const value = String(row[day + 3] || '').trim();
+    const value = String(row[day + 2] || '').trim();
     if (value) days[day] = value;
   }
   planned.push({ number, name, days });
@@ -60,15 +65,22 @@ for (const row of rows) {
   const client = new Client({ connectionString: env.DATABASE_URL });
   await client.connect();
   try {
-    const employees = (await client.query("SELECT id, data->>'number' AS number FROM employees")).rows;
+    // Zuordnung: zuerst Personalnummer, sonst der Nachname - im Plan stehen
+    // einzelne Zeilen ohne Personalnummer (nur "-"), z. B. Kügler.
+    const employees = (await client.query("SELECT id, data->>'number' AS number, data->>'last' AS last FROM employees")).rows;
     const byNumber = new Map(employees.map((e) => [String(e.number).trim(), e.id]));
+    const normalizeName = (name) => String(name || '').toLowerCase()
+      .replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+      .replace(/[^a-z]/g, '');
+    const byName = new Map(employees.map((e) => [normalizeName(e.last), e.id]));
 
     const shifts = [];
     const absences = [];
     const unknownCodes = new Map();
     const missingEmployees = [];
     for (const person of planned) {
-      const employeeId = byNumber.get(person.number);
+      const lastName = person.name.split(',')[0].trim();
+      const employeeId = byNumber.get(person.number) || byName.get(normalizeName(lastName));
       if (!employeeId) { missingEmployees.push(`${person.number} ${person.name}`); continue; }
       for (const [dayText, code] of Object.entries(person.days)) {
         const day = Number(dayText);
