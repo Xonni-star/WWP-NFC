@@ -129,7 +129,9 @@ for (const row of rows) {
           `INSERT INTO absences (id, employee_id, date, data)
            VALUES ($1,$2,$3::date,$4)
            ON CONFLICT (id) DO NOTHING`,
-          [id, a.employeeId, a.date, { type: 'Urlaub', note: 'Januar-Dienstplan 2027' }]);
+          // Vollstaendiger Datensatz: der Server liest Abwesenheiten aus `data`.
+          [id, a.employeeId, a.date,
+           { id, employeeId: a.employeeId, date: a.date, type: 'Urlaub', note: 'Januar-Dienstplan 2027' }]);
       }
       await client.query('UPDATE meta SET version = version + 1 WHERE id = 1');
       await client.query('COMMIT');
