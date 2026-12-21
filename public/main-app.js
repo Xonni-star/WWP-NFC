@@ -7,7 +7,17 @@
   const currentRole=()=>currentUser().role;
   const isEmployee=()=>currentRole()==='employee';
   // Ausgeschiedene und archivierte Mitarbeiter erscheinen nicht mehr in der Planung.
-  const isPlanable=e=>e&&!['Ausgeschieden','Archiviert'].includes(e.status);
+  // Ausgeschiedene und archivierte Mitarbeiter erscheinen nicht mehr in der Planung.
+  // Ein Austrittsdatum wirkt ebenso: Wer zum Ende eines Monats gekündigt ist,
+  // wird ab dem Folgemonat nicht mehr eingeplant (Monatsende zählt noch dazu).
+  const isPlanable=e=>{
+    if(!e||['Ausgeschieden','Archiviert'].includes(e.status))return false;
+    if(!e.exitDate)return true;
+    const exit=dateObj(e.exitDate);
+    if(Number.isNaN(exit.getTime()))return true;
+    const monthEnd=new Date(month.getFullYear(),month.getMonth()+1,0);
+    return exit >= monthEnd;
+  };
   const canPlan=()=>['management','admin','dispatcher','site_lead'].includes(currentRole());
   const isFullScope=()=>['management','admin','dispatcher'].includes(currentRole());
   const canManageUsers=()=>['management','admin'].includes(currentRole());
