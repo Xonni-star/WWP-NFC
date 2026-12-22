@@ -12,7 +12,7 @@ const {
   authChallengeMessage
 } = require('../server/time-tracking/device-security');
 
-function createMemoryPool() {
+function createMemoryPool(overrides = {}) {
   const devices = new Map();
   const challenges = new Map();
   const tags = new Map();
@@ -198,6 +198,7 @@ function createMemoryPool() {
   }
 
   return {
+    ...overrides,
     devices,
     challenges,
     tags,

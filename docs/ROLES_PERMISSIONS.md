@@ -25,6 +25,24 @@ blendet nur zusätzlich aus.
 - NFC-Ausweise: anlegen/ändern/sperren/löschen nur Management und Admin.
 - Mitarbeiter erhalten keine Verwaltungsaktionen.
 
+## Verwaltung am Terminal (Admin-Ausweis + PIN)
+
+Der Admin-Modus wird am Terminal mit einem **Admin-Ausweis** und einer **PIN**
+geöffnet (PIN als scrypt-Hash gespeichert, Sperre nach 5 Fehlversuchen). Die
+Sitzung gilt 15 Minuten und ist **an das Terminal gebunden**, an dem die PIN
+eingegeben wurde; Rolle und Aktivstatus des Kontos werden bei jeder Aktion neu
+geprüft.
+
+| Rolle | Übersicht | Gerät sperren/freigeben | Ausweis sperren/zuordnen | Admin-Ausweis/PIN |
+|---|---|---|---|---|
+| management | vollständig | alle | ja | nein |
+| admin | vollständig | alle | ja | ja |
+| dispatcher | verweigert | nein | nein | nein |
+| site_lead | nur eigenes Objekt | nur eigenes Objekt | nein | nein |
+| employee | verweigert | nein | nein | nein |
+
+Details und Angriffstests: `docs/ROLE_SECURITY_AUDIT_REPORT.md`.
+
 ## Nachvollziehbarkeit
 
 Änderungen an Geräten, Ausweisen und Nachbuchungen werden im `audit_log` mit

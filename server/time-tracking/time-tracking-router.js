@@ -1650,13 +1650,29 @@ function createTimeTrackingRouter(options) {
     return entry;
   }
 
-  function requireAdminSession(req, res) {
+  async function requireAdminSession(req, res) {
     const session = adminSessionFromRequest(req);
     if (!session) {
       res.status(401).json({ error: 'Admin-Anmeldung am Terminal erforderlich', code: 'admin_session_required' });
       return null;
     }
-    if (!['management', 'admin', 'dispatcher', 'site_lead'].includes(session.role)) {
+    // Die Sitzung gehoert zu genau dem Terminal, an dem die PIN eingegeben wurde.
+    const deviceId = safeText(req.get('x-device-id'), 100).toLowerCase();
+    if (!session.deviceId || session.deviceId !== deviceId) {
+      res.status(403).json({ error: 'Admin-Sitzung gehört zu einem anderen Gerät', code: 'admin_session_device_mismatch' });
+      return null;
+    }
+    // Rolle und Aktivstatus des Kontos werden bei jeder Aktion frisch geprueft:
+    // ein inzwischen gesperrtes Konto verliert seine Verwaltungsrechte sofort.
+    const user = (await pool.query('SELECT id,role,status,site_ids FROM users WHERE id=$1', [session.userId])).rows[0];
+    if (!user || user.status !== 'Aktiv') {
+      adminSessions.delete(safeText(req.get('x-admin-session'), 200));
+      res.status(403).json({ error: 'Benutzerkonto ist nicht mehr aktiv', code: 'admin_user_inactive' });
+      return null;
+    }
+    session.role = user.role;
+    session.siteIds = user.site_ids || [];
+    if (!['management', 'admin', 'dispatcher', 'site_lead'].includes(user.role)) {
       res.status(403).json({ error: 'Diese Rolle darf die Verwaltung nicht nutzen', code: 'admin_role_not_allowed' });
       return null;
     }
@@ -1704,42 +1720,70 @@ function createTimeTrackingRouter(options) {
       await pool.query('UPDATE time_tracking_tags SET admin_failed_attempts=0, admin_locked_until=NULL WHERE id=$1', [tag.id]);
       const user = (await pool.query('SELECT id,name,role FROM users WHERE id=$1', [tag.admin_user_id])).rows[0];
       const token = crypto.randomBytes(32).toString('base64url');
-      adminSessions.set(token, { userId: user.id, role: user.role, tagId: tag.id, expiresAt: Date.now() + ADMIN_SESSION_MINUTES * 60000 });
+      adminSessions.set(token, { userId: user.id, role: user.role, tagId: tag.id, deviceId: safeText(req.get('x-device-id'), 100).toLowerCase(), expiresAt: Date.now() + ADMIN_SESSION_MINUTES * 60000 });
       await pool.query('INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
         [user.id, 'time_tracking_admin_login', { tagId: tag.id, deviceId: safeText(req.get('x-device-id'), 100) }]);
       return res.json({ ok: true, adminSession: token, expiresInMinutes: ADMIN_SESSION_MINUTES, user: { name: user.name, role: user.role } });
     } catch (error) { next(error); }
   });
 
-  // Verwaltungsdaten fuer das Terminal (nur mit Admin-Sitzung)
+  // Verwaltungsdaten fuer das Terminal (nur mit Admin-Sitzung).
+  // Rechteverteilung (serverseitig):
+  //   management, admin -> vollstaendig
+  //   site_lead          -> nur eigenes Objekt (Geräte/Ausweise des Bereichs)
+  //   dispatcher, employee -> kein Zugriff
   router.get('/terminal/admin/overview', terminalDeviceAuth, async (req, res, next) => {
     try {
-      const session = requireAdminSession(req, res);
+      const session = await requireAdminSession(req, res);
       if (!session) return;
+      if (!['management', 'admin', 'site_lead'].includes(session.role)) {
+        return res.status(403).json({ error: 'Keine Berechtigung für die Terminalverwaltung', code: 'admin_role_not_allowed' });
+      }
+      const full = await readState(pool);
+      const scope = scopedSiteAndEmployeeIds(full, { role: session.role, site_ids: session.siteIds || [], user_id: session.userId });
+      const restricted = !scope.full;
       const devices = (await pool.query(
-        `SELECT id,name,status,security_status,site_id,last_seen_at FROM time_tracking_devices ORDER BY created_at DESC LIMIT 50`)).rows;
+        restricted
+          ? `SELECT id,name,status,security_status,site_id,last_seen_at FROM time_tracking_devices WHERE site_id=ANY($1::text[]) ORDER BY created_at DESC LIMIT 50`
+          : `SELECT id,name,status,security_status,site_id,last_seen_at FROM time_tracking_devices ORDER BY created_at DESC LIMIT 50`,
+        restricted ? [scope.siteIds] : [])).rows;
       const tags = (await pool.query(
-        `SELECT id,status,employee_id,site_id,label,is_admin,admin_user_id FROM time_tracking_tags ORDER BY created_at DESC LIMIT 100`)).rows;
+        restricted
+          ? `SELECT id,status,employee_id,site_id,label,is_admin,admin_user_id FROM time_tracking_tags WHERE site_id=ANY($1::text[]) OR employee_id=ANY($2::text[]) ORDER BY created_at DESC LIMIT 100`
+          : `SELECT id,status,employee_id,site_id,label,is_admin,admin_user_id FROM time_tracking_tags ORDER BY created_at DESC LIMIT 100`,
+        restricted ? [scope.siteIds, scope.employeeIds] : [])).rows;
       const discoveries = (await pool.query(
-        `SELECT tag_id,scan_count,last_seen_at FROM time_tracking_tag_discoveries ORDER BY last_seen_at DESC LIMIT 50`)).rows;
+        restricted
+          ? `SELECT tag_id,scan_count,last_seen_at FROM time_tracking_tag_discoveries WHERE last_site_id=ANY($1::text[]) ORDER BY last_seen_at DESC LIMIT 50`
+          : `SELECT tag_id,scan_count,last_seen_at FROM time_tracking_tag_discoveries ORDER BY last_seen_at DESC LIMIT 50`,
+        restricted ? [scope.siteIds] : [])).rows;
       const employees = (await pool.query(
-        `SELECT id, data->>'first' AS first, data->>'last' AS last, data->>'number' AS number
-           FROM employees ORDER BY data->>'last'`)).rows;
-      res.json({ ok: true, role: session.role, devices, tags, discoveries, employees });
+        restricted
+          ? `SELECT id, data->>'first' AS first, data->>'last' AS last, data->>'number' AS number FROM employees WHERE id=ANY($1::text[]) ORDER BY data->>'last'`
+          : `SELECT id, data->>'first' AS first, data->>'last' AS last, data->>'number' AS number FROM employees ORDER BY data->>'last'`,
+        restricted ? [scope.employeeIds] : [])).rows;
+      res.json({ ok: true, role: session.role, scope: restricted ? 'own_sites' : 'all', devices, tags, discoveries, employees });
     } catch (error) { next(error); }
   });
 
-  // Aktion ausfuehren: Ausweis sperren/entsperren, Geraet sperren/freigeben
+  // Aktion ausfuehren: Ausweis sperren/entsperren, Geraet sperren/freigeben, Ausweis zuordnen.
+  // Ausweise verwalten: management, admin.
+  // Geräte verwalten:   management, admin (Objektleitung nur ihr eigenes Objekt, siehe unten).
+  // Zuordnen:           management, admin.
+  // Immer nur mit Admin-Sitzung, die zu diesem Terminal gehoert.
   router.post('/terminal/admin/action', terminalDeviceAuth, async (req, res, next) => {
     try {
-      const session = requireAdminSession(req, res);
+      const session = await requireAdminSession(req, res);
       if (!session) return;
       const target = safeText(req.body?.target, 20);
       const id = safeText(req.body?.id, 200);
       const action = safeText(req.body?.action, 30);
       if (!id || !['tag', 'device'].includes(target)) return res.status(400).json({ error: 'Ziel und ID erforderlich' });
-      if (!['management', 'admin', 'site_lead', 'dispatcher'].includes(session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       if (target === 'tag') {
+        // NFC-Ausweise verwaltet nur die Geschäftsführung / der Administrator.
+        if (!['management', 'admin'].includes(session.role)) {
+          return res.status(403).json({ error: 'NFC-Ausweise darf nur die Geschäftsführung oder ein Administrator verwalten' });
+        }
         // Admin-Ausweise darf nur ein Administrator veraendern.
         const adminField = await pool.query('SELECT is_admin FROM time_tracking_tags WHERE id=$1', [id]);
         if (adminField.rows[0]?.is_admin && session.role !== 'admin') {
@@ -1765,11 +1809,23 @@ function createTimeTrackingRouter(options) {
           [session.userId, 'time_tracking_tag_' + (action === 'lock' ? 'suspended' : 'activated') + '_terminal', { tagId: id }]);
         return res.json({ ok: true, id, status });
       }
-      if (!['management', 'admin'].includes(session.role)) return res.status(403).json({ error: 'Geräteverwaltung nur für Geschäftsführung/Administrator' });
+      // Geraete: nur Geschäftsführung/Administrator; Objektleitung nur das eigene Objekt.
+      if (!['management', 'admin', 'site_lead'].includes(session.role)) {
+        return res.status(403).json({ error: 'Geräteverwaltung nur für Geschäftsführung, Administrator oder Objektleitung' });
+      }
+      const device = (await pool.query('SELECT id,site_id FROM time_tracking_devices WHERE id=$1', [id])).rows[0];
+      if (!device) return res.status(404).json({ error: 'Gerät nicht gefunden' });
+      if (session.role === 'site_lead') {
+        // Der Objektbereich kommt aus dem Benutzerkonto, nie aus der Anfrage.
+        const full = await readState(pool);
+        const scope = scopedSiteAndEmployeeIds(full, { role: session.role, site_ids: session.siteIds || [], user_id: session.userId });
+        if (!scope.siteIds.includes(device.site_id)) {
+          return res.status(403).json({ error: 'Gerät liegt außerhalb des Objektbereichs' });
+        }
+      }
       if (!['block', 'activate'].includes(action)) return res.status(400).json({ error: 'Unbekannte Aktion' });
       const status = action === 'block' ? 'blocked' : 'active';
-      const { rowCount } = await pool.query('UPDATE time_tracking_devices SET security_status=$2, updated_at=now() WHERE id=$1', [id, status]);
-      if (!rowCount) return res.status(404).json({ error: 'Gerät nicht gefunden' });
+      await pool.query('UPDATE time_tracking_devices SET security_status=$2, updated_at=now() WHERE id=$1', [id, status]);
       await pool.query('INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
         [session.userId, 'time_tracking_device_terminal_' + action, { deviceId: id, status }]);
       return res.json({ ok: true, id, status });
