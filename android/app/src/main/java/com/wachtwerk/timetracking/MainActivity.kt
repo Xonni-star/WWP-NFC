@@ -683,10 +683,13 @@ class MainActivity : AppCompatActivity() {
                     TimeTrackingApi(this@MainActivity).adminIdentify(tagId).optBoolean("isAdmin")
                 }
             }.getOrDefault(false)
+            android.util.Log.d("Wachtwerk", "Scan: tag=$tagId requestedAction=null isAdminTag=$isAdminTag")
             if (isAdminTag) {
                 showAdminPinDialog(tagId)
                 return
             }
+        } else {
+            android.util.Log.d("Wachtwerk", "Scan: tag=$tagId requestedAction=$pendingRequestedAction")
         }
         // The terminal only books an explicit choice: never let the system
         // decide between Kommen, Gehen and Pause on its own.
@@ -728,17 +731,6 @@ class MainActivity : AppCompatActivity() {
                     val resolved = withContext(Dispatchers.IO) {
                         TimeTrackingApi(this@MainActivity).resolveTag(tagId)
                     }
-                // Admin-Ausweis? Dann keine normale Buchung, sondern PIN-Abfrage.
-                // Normale Ausweise lösen keine PIN-Abfrage aus.
-                val adminCheck = withContext(Dispatchers.IO) {
-                    runCatching { TimeTrackingApi(this@MainActivity).adminIdentify(tagId) }.getOrNull()
-                }
-                if (adminCheck?.optBoolean("isAdmin") == true) {
-                    adminTagId = tagId
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Admin-Ausweis erkannt – bitte PIN eingeben."
-                    return@withTimeout
-                }
                 tagType = resolved.optString("tagType").ifBlank { tagType }
                 if (!tagType.isNullOrBlank()) {
                     auth.setTagType(tagId, tagType!!)
