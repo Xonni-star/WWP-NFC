@@ -13,6 +13,31 @@ umgesetzt und geprüft wurden.
   zugeordnet; Schließ-Events nach dem Schichtende können die Schicht des
   vorherigen Events nutzen. Keine oder mehrdeutige Zuordnung wird abgelehnt.
 
+## Version 2.5.0 (Web) / 1.3.0 (Android-Terminal)
+
+### Zeiterfassung
+- Einbuchen an einem neuen Schichttag wieder möglich: Nach einem abgeschlossenen Dienst war jede weitere Buchung dauerhaft gesperrt. Die Regel gilt jetzt einheitlich am Terminal, beim Nachbuchen und in der Web-Buchung.
+- Automatisches Ausbuchen nach zu langer Pause, einstellbar in der Zeiterfassung (Standard 30 Minuten, 0 = aus).
+- Buchungen erscheinen mit der gebuchten Zeit statt der Aufnahmezeit.
+- NFC-Ausweis: Bezeichnung lässt sich im Zuweisungsdialog pflegen.
+
+### Mitarbeiter
+- Ausscheiden eintragen (Status und Austrittsdatum); ausgeschiedene Mitarbeiter verschwinden aus Dienst-Auswahl, Stammdiensten und Monatsmatrix.
+- Austrittsdatum wirkt ab dem Folgemonat, auch bei Status „Aktiv".
+- Krankheitstage je Jahr direkt in der Kartei (z. B. 2026 = 10 Tage).
+- Qualifikationskatalog pflegbar: neue Qualifikationen in der Kartei und den Einstellungen anlegen, in den Einstellungen entfernen.
+- Kartei breiter und übersichtlicher; Hinweis zum Austrittsdatum.
+
+### Dienstplanung
+- Frei-, Wunschfrei- und Krankheitstage werden unterschieden (F/W/K/U).
+- Datumsspalten breiter (Druck/PDF).
+- Januar-Dienstplan 2027 vollständig importiert (253 Schichten, 19 Personen, RD bei der Feuerwehr).
+
+### Behoben
+- Nachtschichten wurden einen Tag zu früh zugeordnet – Buchungen ab 18:00 wurden abgelehnt (Schichtdatum aus der Datenbank wurde als UTC gelesen).
+- Monatsmatrix brach bei unvollständigen Schichtdaten ab.
+- Abwesenheits-Einträge ohne vollständiges Datenfeld blockierten das Speichern der Kartei.
+
 ## Version 2.4.0 (Web) / 1.2.8 (Android-Terminal)
 
 ### Terminal
