@@ -13,6 +13,19 @@ umgesetzt und geprüft wurden.
   zugeordnet; Schließ-Events nach dem Schichtende können die Schicht des
   vorherigen Events nutzen. Keine oder mehrdeutige Zuordnung wird abgelehnt.
 
+## Version 2.6.0 (Web) / 1.4.0 (Android-Terminal)
+
+### Terminal
+- **Verwaltung direkt am Terminal** nach Admin-Ausweis + PIN: eigene Ansicht mit Geräten und Ausweisen als Karten, Status in Klartext, Mitarbeiternamen statt IDs, Sperren/Freigeben und Mitarbeiter-Zuordnung.
+- **Admin-Ausweis**: im System als Admin markierbar, mit eigener PIN (Hash, Sperre nach 5 Fehlversuchen). Nur ein Administrator darf Admin-Ausweise vergeben.
+- **Pause in zwei Knöpfen**: „Pause gehen" und „Aus Pause kommen" (mehrzeilig, kein abgeschnittener Text).
+- **Klare Rückmeldung** statt verwirrender Ablehnung, wenn eine Buchungsart nicht zum Zustand passt.
+- Admin-Ausweis bucht weiterhin normal; die PIN-Abfrage erscheint nur ohne gewählte Buchungsart.
+
+### Webverwaltung
+- Ausweise am Terminal einem Mitarbeiter zuordnen; Admin-Ausweis, PIN und Admin-Konto in der Webansicht pflegen.
+- Qualifikationskatalog pflegbar; Krankheitstage je Jahr in der Mitarbeiterkartei.
+
 ## Version 2.5.0 (Web) / 1.3.0 (Android-Terminal)
 
 ### Zeiterfassung
