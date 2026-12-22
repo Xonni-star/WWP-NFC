@@ -739,7 +739,7 @@
           const res=await fetch(`/api/time-tracking/tags/${encodeURIComponent(modalMode.tagId)}`,{
             method:'PATCH',
             headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},
-            body:JSON.stringify({employeeId:v.employeeId||null})
+            body:JSON.stringify({employeeId:v.employeeId||null,label:v.label??''})
           });
           const data=await res.json().catch(()=>({}));
           if(!res.ok)throw new Error(data.error||'NFC-Ausweis konnte nicht zugewiesen werden');
@@ -1197,7 +1197,7 @@
       const tag=(state.timeTracking?.tags||[]).find(t=>String(t.id).toUpperCase()===String(idv).toUpperCase());
       if(!tag){toast('NFC-Ausweis nicht gefunden.',true);break;}
       const options=scopedEmployees().map(e=>`<option value="${safe(e.id)}" ${tag.employee_id===e.id?'selected':''}>${safe(fullName(e))}</option>`).join('');
-      showModal('NFC-Ausweis zuweisen',`<div class="form-grid"><div class="form-field wide"><div class="validation-box"><b>Tag-UID:</b> ${safe(tag.id)}<br><b>Tag-Typ:</b> ${safe(tag.tag_type==='secure'?'Sicherer NFC-Tag':'Standard-NFC-Tag')}<br><b>Objekt:</b> ${safe(tag.site_id?siteLabel(tag.site_id):'Nicht objektgebunden')}</div></div><div class="form-field wide"><label for="f-employeeId">Mitarbeiter *</label><select id="f-employeeId" name="employeeId"><option value="">Nicht persönlich gebunden</option>${options}</select><div class="form-help">Die Zuordnung kann später geändert oder entfernt werden.</div></div></div>`,`Zuordnung speichern`,{type:'time-tag-assign',tagId:tag.id});
+      showModal('NFC-Ausweis zuweisen',`<div class="form-grid"><div class="form-field wide"><div class="validation-box"><b>Tag-UID:</b> ${safe(tag.id)}<br><b>Tag-Typ:</b> ${safe(tag.tag_type==='secure'?'Sicherer NFC-Tag':'Standard-NFC-Tag')}<br><b>Objekt:</b> ${safe(tag.site_id?siteLabel(tag.site_id):'Nicht objektgebunden')}</div></div><div class="form-field wide"><label for="f-employeeId">Mitarbeiter *</label><select id="f-employeeId" name="employeeId"><option value="">Nicht persönlich gebunden</option>${options}</select><div class="form-help">Die Zuordnung kann später geändert oder entfernt werden.</div></div><div class="form-field wide"><label for="f-tagLabel">Bezeichnung</label><input id="f-tagLabel" name="label" type="text" maxlength="200" value="${safe(tag.label||'')}" placeholder="z. B. Ausweis Elstermann"><div class="form-help">Freitext zur Kennzeichnung des Ausweises – hilft bei der Zuordnung in Listen.</div></div></div>`,`Zuordnung speichern`,{type:'time-tag-assign',tagId:tag.id});
       break;
     }
     case'register-discovered-tag':{
