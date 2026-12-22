@@ -25,6 +25,19 @@ Samsung-Kette und des offiziellen Android-Schemas bestätigt:
 
 ## Korrektur
 
+- **Eine einzige Registrierungs-Challenge:** `/devices/enrollment/attestation-challenge`
+  erzeugt die Challenge, mit der der Android-Keystore-Schlüssel gebaut wird, und
+  **speichert sie serverseitig** (32 Bytes, an die Geräte-ID gebunden, 5 Minuten
+  gültig, einmalig). `/devices/enrollment/challenge` erzeugt keine zweite Challenge
+  mehr, sondern verweist auf die Attestation-Challenge. Die abschließende Prüfung
+  vergleicht die Challenge aus dem Zertifikat **bytegenau** mit der gespeicherten.
+  Der Verbrauch erfolgt atomar (`FOR UPDATE`) in derselben Transaktion wie die
+  Registrierung; bei Fehlern wird alles zurückgerollt.
+- **Besitznachweis** bindet Geräte-ID, Challenge-ID, Nonce, öffentlichen Schlüssel
+  und die normalisierten Metadaten (interne Felder wie `publicKey` oder
+  `attestationChain` gehören nicht dazu).
+- **Fail-closed:** `verified` wird nur bei tatsächlich erfolgreicher Prüfung
+  gespeichert; die Sicherheitsstufe stammt aus der attestierten KeyDescription.
 - **Strenger DER-Leser/-Schreiber** (`server/time-tracking/der.js`): vollständige
   Auswertung von Tag-Klasse, Konstruktionseigenschaft und mehrbyteigen
   Tag-Nummern, kurze und lange Längen, Ablehnung nicht-kanonischer/abgeschnittener

@@ -5,6 +5,13 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### Key Attestation: einheitliche Registrierungs-Challenge
+- Der Server speichert die Attestation-Challenge, mit der der Android-Keystore-
+  Schlüssel erzeugt wird, und prüft sie bytegenau – keine zweite, abweichende
+  Challenge mehr. Verbrauch atomar mit der Registrierung.
+- Besitznachweis über normalisierte Metadaten; Fail-closed bei „verified".
+- Details: `docs/KEY_ATTESTATION_IMPLEMENTATION_REPORT.md`.
+
 ### Unreleased
 
 ### Zeiterfassung

@@ -22,15 +22,32 @@ class TimeTrackingApi(private val context: Context) {
     fun registerDevice(): JSONObject {
         requireHttps()
         val deviceId = identity.deviceId()
+
+        // 1. Attestation-Challenge vom Server holen. Sie wird zur Erzeugung des
+        //    Keystore-Schlüssels verwendet und später bytegenau geprüft - deshalb
+        //    muss genau diese Challenge (und ihre ID) bis zum Abschluss mitgeführt
+        //    werden. Eine zweite, abweichende Challenge gibt es nicht mehr.
+        val attestation = requestJson(
+            "POST",
+            "/api/time-tracking/devices/enrollment/attestation-challenge",
+            JSONObject()
+                .put("deviceId", deviceId)
+                .put("publicKey", identity.publicKeyBase64Url())
+                .toString()
+        )
+        val attestationChallengeId = attestation.optString("challengeId")
+        if (attestationChallengeId.isBlank()) {
+            throw IllegalStateException("Attestation-Challenge vom Server ist unvollständig")
+        }
+        // Abgelaufene Registrierung: Schlüssel ist nicht registriert -> neuen
+        // Schlüssel mit der neuen Challenge erzeugen. Ein bereits registriertes
+        // Gerät erhält nie eine neue Identität (der Server antwortet mit 409).
         if (!identity.hasKeyPair()) {
-            val attestation = requestJson(
-                "POST",
-                "/api/time-tracking/devices/enrollment/attestation-challenge",
-                JSONObject().put("deviceId", deviceId).toString()
-            )
-            val encodedChallenge = attestation.optString("challenge")
             val challengeBytes = runCatching {
-                Base64.decode(encodedChallenge, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+                Base64.decode(
+                    attestation.optString("challenge"),
+                    Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+                )
             }.getOrNull()
             identity.ensureKeyPair(challengeBytes)
         }
@@ -41,6 +58,7 @@ class TimeTrackingApi(private val context: Context) {
         val attestationChain = JSONArray().apply {
             identity.attestationChain().forEach { put(it) }
         }
+        // 2. Registrierungs-Challenge anfordern - mit Verweis auf die Attestation-Challenge.
         val enrollmentChallenge = try {
             requestJson(
                 "POST",
@@ -50,9 +68,11 @@ class TimeTrackingApi(private val context: Context) {
                     .put("publicKey", publicKey)
                     .put("metadata", metadata)
                     .put("attestationChain", attestationChain)
+                    .put("attestationChallengeId", attestationChallengeId)
                     .toString()
             )
         } catch (error: ApiException) {
+            // Bereits registriert: echten Status prüfen statt eine neue Identität anzunehmen.
             if (error.httpStatus == 409) {
                 val status = terminalStatus()
                 auth.setEnrollmentComplete(true)
@@ -80,8 +100,8 @@ class TimeTrackingApi(private val context: Context) {
             auth.setEnrollmentComplete(true)
             result
         } catch (error: ApiException) {
-            // A response may be lost after the server commits registration. Verify
-            // the existing key instead of creating a new identity or trusting ID alone.
+            // Eine verlorene Antwort nach erfolgreicher Registrierung: Status prüfen,
+            // nicht die Geräte-ID allein als Beweis nehmen.
             if (error.httpStatus == 409) {
                 val status = terminalStatus()
                 auth.setEnrollmentComplete(true)
