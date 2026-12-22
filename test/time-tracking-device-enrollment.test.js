@@ -245,7 +245,7 @@ test('enrollment starts pending, proves private-key possession, and consumes its
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const deviceId = 'c71b1648-46ae-49eb-b6f4-5167e96b5980';
   const publicKeyRaw = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
-  const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One', appVersion: '1.0' });
+  const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One', appVersion: '1.4.0', versionCode: 14 });
 
   try {
     // Schritt 1: Attestation-Challenge (dieselbe wird später bytegenau geprüft).
@@ -291,7 +291,7 @@ test('pending device can read its authenticated status but cannot use its challe
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const deviceId = 'c71b1648-46ae-49eb-b6f4-5167e96b5980';
   const publicKeyRaw = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
-  const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One' });
+  const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One', appVersion: '1.4.0', versionCode: 14 });
 
   try {
     // Schritt 1: Attestation-Challenge; Schritt 2 verweist darauf.
@@ -345,7 +345,7 @@ test('device manager must approve before activation; blocking is reversible and 
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const deviceId = 'c71b1648-46ae-49eb-b6f4-5167e96b5980';
   const publicKeyRaw = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
-  const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One' });
+  const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One', appVersion: '1.4.0', versionCode: 14 });
 
   try {
     // Schritt 1: Attestation-Challenge; Schritt 2 verweist darauf.

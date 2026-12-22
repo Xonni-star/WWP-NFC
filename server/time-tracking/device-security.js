@@ -59,6 +59,13 @@ function normalizeDeviceMetadata(input = {}) {
     androidVersion: text(input.androidVersion, 40),
     appVersion: text(input.appVersion, 40),
     securityPatch: text(input.securityPatch, 20),
+    // versionCode dient der Versionskontrolle (nur freigegebene Versionen
+    // dürfen sich registrieren). Er kommt aus der attestierten App-ID, wenn
+    // vorhanden, sonst aus dem Client - und wird serverseitig gegen die
+    // Mindestversion geprüft.
+    versionCode: Number.isFinite(Number(input.versionCode)) && Number(input.versionCode) > 0
+      ? Number(input.versionCode)
+      : null,
     keySecurityLevel: ['software', 'hardware', 'strongbox', 'unknown'].includes(input.keySecurityLevel)
       ? input.keySecurityLevel
       : 'unknown'

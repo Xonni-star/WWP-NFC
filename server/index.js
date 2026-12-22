@@ -10,6 +10,7 @@ const path = require('path');
 const { readState, filterStateForUser, applyStatePatch, stripSecrets, scopeFor } = require('./state');
 const { sendMatrices, sendTestMail, smtpConfig } = require('./mail');
 const { getServerSettings, saveServerSettings } = require('./settings');
+const { productionConfigError } = require('./time-tracking/production-config');
 const QRCode = require('qrcode');
 const { generateTotpSecret, verifyTotp } = require('./totp');
 const { createTimeTrackingRouter } = require('./time-tracking/time-tracking-router');
@@ -587,6 +588,10 @@ async function waitForDb() {
 }
 
 (async () => {
+  // Fail-closed: In der Produktion darf der Server ohne gültigen
+  // Signatur-Digest der Terminal-App nicht starten.
+  const configError = productionConfigError();
+  if (configError) throw new Error(configError);
   await waitForDb();
   await migrate();
   await seed();

@@ -26,18 +26,46 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Release-Signatur aus einer lokalen Datei ausserhalb des Repos.
-            // Der Schluessel und das Passwort gehoeren NICHT ins Repository.
-            val keystoreFile = File(System.getProperty("user.home"), ".config/wachtwerk/keys/wachtwerk-release.keystore")
-            val passwordFile = File(System.getProperty("user.home"), ".config/wachtwerk/keys/release-keystore.pw")
-            if (keystoreFile.exists() && passwordFile.exists()) {
-                val keystorePassword = passwordFile.readText().trim()
-                signingConfig = signingConfigs.create("release").apply {
-                    storeFile = keystoreFile
-                    storePassword = keystorePassword
-                    keyAlias = "wachtwerk"
-                    keyPassword = keystorePassword
-                }
+            // Produktions-Release: Signierung ist VERBINDLICH.
+            //
+            // Zugangsdaten kommen aus Umgebungsvariablen (bevorzugt) oder aus
+            // der bisherigen lokalen Schlüsselkonfiguration ausserhalb des
+            // Repositories (~/.config/wachtwerk/keys). Sie stehen nie im Code.
+            //
+            // Fehlt der Schlüssel, bricht der Release-Build ab - es entsteht
+            // niemals stillschweigend eine unsignierte "Release"-APK.
+            val envKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
+            val envStorePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val envAlias = System.getenv("ANDROID_KEY_ALIAS")
+            val envKeyPass = System.getenv("ANDROID_KEY_PASSWORD")
+            val localKeystore = File(System.getProperty("user.home"), ".config/wachtwerk/keys/wachtwerk-release.keystore")
+            val localPassword = File(System.getProperty("user.home"), ".config/wachtwerk/keys/release-keystore.pw")
+            val keystoreFile = when {
+                !envKeystore.isNullOrBlank() -> File(envKeystore)
+                localKeystore.exists() -> localKeystore
+                else -> null
+            }
+            val keystorePassword = when {
+                !envStorePass.isNullOrBlank() -> envStorePass
+                localPassword.exists() -> localPassword.readText().trim()
+                else -> null
+            }
+            val keyAliasValue = envAlias?.takeIf { it.isNotBlank() } ?: "wachtwerk"
+            // Schlüssel- und Keystore-Passwort dürfen verschieden sein.
+            val keyPasswordValue = envKeyPass?.takeIf { it.isNotBlank() } ?: keystorePassword
+            if (keystoreFile == null || !keystoreFile.exists() || keystorePassword.isNullOrBlank() || keyPasswordValue.isNullOrBlank()) {
+                throw GradleException(
+                    "Release-Signierung nicht möglich: Keystore oder Passwort fehlt. " +
+                    "Entweder ANDROID_KEYSTORE_PATH/ANDROID_KEYSTORE_PASSWORD/ANDROID_KEY_ALIAS/ANDROID_KEY_PASSWORD setzen " +
+                    "oder ~/.config/wachtwerk/keys mit Keystore und Passwortdatei bereitstellen. " +
+                    "Ein unsignierter Release-Build wird nicht erzeugt."
+                )
+            }
+            signingConfig = signingConfigs.create("release").apply {
+                storeFile = keystoreFile
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
             }
         }
     }

@@ -18,6 +18,7 @@ const { verifyAttestation } = require('./attestation');
 const { getServerSettings } = require('../settings');
 const { verifyPin, hashPin, isValidPinFormat, isLocked, nextFailureState } = require('./admin-access');
 const { breakReminder, shouldAutoCheckOut } = require('./break-reminder');
+const { checkAndroidVersion } = require('./production-config');
 const { CHECK_IN_LEAD_MINUTES, minutesBeforeShiftStart, isEarlyCheckInAllowed, shiftStartIso } = require('./shift-window');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
@@ -682,6 +683,14 @@ function createTimeTrackingRouter(options) {
       // Fail-closed: Nur eine wirklich geprüfte Attestation darf "verified" sein.
       if (attestationResult.verified !== true && attestationResult.status === 'verified') {
         attestationResult.status = 'failed';
+      }
+      // Nur freigegebene App-Versionen dürfen neue Geräte registrieren.
+      // Die Version stammt aus der attestierten App-ID (wenn verfügbar), nicht
+      // aus einem frei übermittelten Client-Text.
+      const versionCheck = checkAndroidVersion(attestationResult.appVersionCode ?? metadata.appVersionCode ?? metadata.versionCode);
+      if (!versionCheck.ok) {
+        await client.query('ROLLBACK');
+        return res.status(426).json({ error: versionCheck.reason, code: versionCheck.code });
       }
       const attestationStatus = attestationResult.status;
       // Die Sicherheitsstufe des Schlüssels stammt aus der attestierten
