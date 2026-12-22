@@ -541,4 +541,61 @@
                 android:layout_marginTop="26dp" />
         </LinearLayout>
     </FrameLayout>
+
+    <!-- Verwaltung (Admin-Modus): eigene Ansicht ueber dem Terminal-Panel.
+         Erscheint nur nach Admin-Ausweis + PIN. -->
+    <LinearLayout
+        android:id="@+id/adminPanel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/adminTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Verwaltung"
+                android:textSize="20sp"
+                android:textStyle="bold"
+                android:textColor="@color/wwp_text" />
+
+            <Button
+                android:id="@+id/adminCloseButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Beenden" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/adminSubtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textSize="13sp"
+            android:textColor="@color/wwp_text_muted" />
+
+        <ScrollView
+            android:id="@+id/adminScroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="12dp"
+            android:fillViewport="true">
+
+            <LinearLayout
+                android:id="@+id/adminList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </ScrollView>
+    </LinearLayout>
 </LinearLayout>

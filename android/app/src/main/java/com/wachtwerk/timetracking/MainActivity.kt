@@ -998,89 +998,168 @@ class MainActivity : AppCompatActivity() {
     }
 
     // Verwaltungsansicht: Geräte, Ausweise und Scan-Log mit Sperren/Freigeben.
+    // Verwaltung: eigene Ansicht mit Karten statt einer langen Textliste.
+    // Namen statt IDs, sichtbarer Status und je Eintrag genau eine Aktion.
     private fun openAdminView() {
         lifecycleScope.launch {
             try {
                 val data = withContext(Dispatchers.IO) {
                     TimeTrackingApi(this@MainActivity).adminOverview(adminSession ?: "")
                 }
-                val devices = data.optJSONArray("devices") ?: org.json.JSONArray()
-                val tags = data.optJSONArray("tags") ?: org.json.JSONArray()
-                val labels = mutableListOf<String>()
-                val handlers = mutableListOf<() -> Unit>()
-                // Geräte: Sperren oder Freigeben
-                for (i in 0 until devices.length()) {
-                    val d = devices.getJSONObject(i)
-                    val id = d.optString("id")
-                    val status = d.optString("security_status")
-                    val lock = status != "blocked"
-                    labels += "${d.optString("name")} (${status}) – ${if (lock) "sperren" else "freigeben"}"
-                    handlers += { adminAction("device", id, if (lock) "block" else "activate") }
-                }
-                // Ausweise: Sperren oder Freigeben
-                for (i in 0 until tags.length()) {
-                    val t = tags.getJSONObject(i)
-                    val id = t.optString("id")
-                    val status = t.optString("status")
-                    val isAdminTag = t.optBoolean("is_admin")
-                    val lock = status == "active"
-                    labels += "Ausweis $id${if (isAdminTag) " [Admin]" else ""} (${status}) – ${if (lock) "sperren" else "freigeben"}"
-                    handlers += { adminAction("tag", id, if (lock) "lock" else "unlock") }
-                }
-                // Ausweise einem Mitarbeiter zuordnen (am Terminal direkt möglich).
-                val employees = data.optJSONArray("employees") ?: org.json.JSONArray()
-                for (i in 0 until tags.length()) {
-                    val t = tags.getJSONObject(i)
-                    val id = t.optString("id")
-                    val assigned = t.optString("employee_id")
-                    labels += "Ausweis $id – Mitarbeiter zuordnen${if (assigned.isNotBlank()) " (aktuell: $assigned)" else ""}"
-                    handlers += {
-                        val names = ArrayList<String>()
-                        val ids = ArrayList<String>()
-                        names += "– keine Zuordnung –"; ids += ""
-                        for (j in 0 until employees.length()) {
-                            val e = employees.getJSONObject(j)
-                            names += "${e.optString("first")} ${e.optString("last")} (${e.optString("number")})"
-                            ids += e.optString("id")
-                        }
-                        androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
-                            .setTitle("Ausweis $id zuordnen")
-                            .setItems(names.toTypedArray()) { d2, which ->
-                                d2.dismiss()
-                                lifecycleScope.launch {
-                                    try {
-                                        withContext(Dispatchers.IO) {
-                                            TimeTrackingApi(this@MainActivity).adminAssignTag(adminSession ?: "", id, ids[which])
-                                        }
-                                        findViewById<TextView>(R.id.statusText).text = "Zuordnung gespeichert."
-                                        openAdminView()
-                                    } catch (error: Exception) {
-                                        findViewById<TextView>(R.id.statusText).text = "Zuordnung fehlgeschlagen: ${error.message}"
-                                    }
-                                }
-                            }.show()
-                    }
-                }
-                findViewById<TextView>(R.id.statusText).text =
-                    "Admin-Modus aktiv (${data.optString("role")}) – läuft nach Inaktivität ab."
-                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Verwaltung am Terminal")
-                    .setItems(labels.toTypedArray()) { dialog, which ->
-                        dialog.dismiss()
-                        handlers.getOrNull(which)?.invoke()
-                    }
-                    .setNegativeButton("Schließen") { d, _ ->
-                        d.dismiss()
-                        adminSession = null
-                        findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
-                    }
-                    .show()
+                renderAdminView(data)
             } catch (error: Exception) {
                 adminSession = null
                 findViewById<TextView>(R.id.statusText).text =
                     "Verwaltung nicht möglich: ${error.message}"
             }
         }
+    }
+
+    private fun renderAdminView(data: JSONObject) {
+        val devices = data.optJSONArray("devices") ?: org.json.JSONArray()
+        val tags = data.optJSONArray("tags") ?: org.json.JSONArray()
+        val employees = data.optJSONArray("employees") ?: org.json.JSONArray()
+        val employeeNames = HashMap<String, String>()
+        for (j in 0 until employees.length()) {
+            val e = employees.getJSONObject(j)
+            employeeNames[e.optString("id")] = "${e.optString("first")} ${e.optString("last")}".trim()
+        }
+
+        findViewById<View>(R.id.adminPanel).visibility = View.VISIBLE
+        findViewById<TextView>(R.id.adminTitle).text = "Verwaltung"
+        findViewById<TextView>(R.id.adminSubtitle).text =
+            "Angemeldet als ${data.optString("role")} · Sitzung läuft nach Inaktivität ab"
+        findViewById<Button>(R.id.adminCloseButton).setOnClickListener { closeAdminView() }
+
+        val list = findViewById<LinearLayout>(R.id.adminList)
+        list.removeAllViews()
+        addAdminSection(list, "Geräte")
+        for (i in 0 until devices.length()) {
+            val d = devices.getJSONObject(i)
+            val status = d.optString("security_status")
+            val lock = status != "blocked"
+            addAdminCard(
+                list,
+                title = d.optString("name").ifBlank { "Terminal" },
+                subtitle = "Status: ${adminStatusLabel(status)}",
+                actionLabel = if (lock) "Sperren" else "Freigeben",
+                danger = lock
+            ) { adminAction("device", d.optString("id"), if (lock) "block" else "activate") }
+        }
+        addAdminSection(list, "Ausweise")
+        for (i in 0 until tags.length()) {
+            val t = tags.getJSONObject(i)
+            val id = t.optString("id")
+            val status = t.optString("status")
+            val lock = status == "active"
+            val assigned = t.optString("employee_id")
+            val assignedName = if (assigned.isNotBlank()) employeeNames[assigned] ?: assigned else "nicht zugeordnet"
+            addAdminCard(
+                list,
+                title = "Ausweis ${id}",
+                subtitle = "Status: ${adminStatusLabel(status)} · ${assignedName}",
+                actionLabel = if (lock) "Sperren" else "Freigeben",
+                danger = lock
+            ) { adminAction("tag", id, if (lock) "lock" else "unlock") }
+            addAdminCard(
+                list,
+                title = "Zuordnung ändern",
+                subtitle = "Ausweis ${id} · aktuell: ${assignedName}",
+                actionLabel = "Mitarbeiter wählen",
+                danger = false
+            ) { showEmployeeChoice(id, employees) }
+        }
+    }
+
+    private fun adminStatusLabel(status: String): String = when (status) {
+        "active" -> "aktiv"
+        "blocked" -> "gesperrt"
+        "suspended" -> "gesperrt"
+        "pending", "approved" -> "ausstehend"
+        "revoked" -> "widerrufen"
+        else -> status.ifBlank { "unbekannt" }
+    }
+
+    private fun addAdminSection(parent: LinearLayout, title: String) {
+        val view = TextView(this).apply {
+            text = title.uppercase()
+            textSize = 12f
+            letterSpacing = 0.08f
+            setTextColor(getColor(R.color.wwp_text_muted))
+            setPadding(4, 18, 4, 6)
+        }
+        parent.addView(view)
+    }
+
+    private fun addAdminCard(
+        parent: LinearLayout,
+        title: String,
+        subtitle: String,
+        actionLabel: String,
+        danger: Boolean,
+        onAction: () -> Unit
+    ) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 14, 18, 14)
+            setBackgroundResource(R.drawable.bg_card)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10 }
+        }
+        card.addView(TextView(this).apply {
+            text = title
+            textSize = 16f
+            setTextColor(getColor(R.color.wwp_text))
+        })
+        card.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 13f
+            setTextColor(getColor(R.color.wwp_text_muted))
+            setPadding(0, 4, 0, 10)
+        })
+        card.addView(Button(this).apply {
+            text = actionLabel
+            setOnClickListener { onAction() }
+        })
+        parent.addView(card)
+    }
+
+    // Auswahl eines Mitarbeiters fuer die Ausweis-Zuordnung.
+    private fun showEmployeeChoice(tagId: String, employees: org.json.JSONArray) {
+        val names = ArrayList<String>()
+        val ids = ArrayList<String>()
+        names += "– keine Zuordnung –"; ids += ""
+        for (j in 0 until employees.length()) {
+            val e = employees.getJSONObject(j)
+            names += "${e.optString("first")} ${e.optString("last")} (${e.optString("number")})"
+            ids += e.optString("id")
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Ausweis $tagId zuordnen")
+            .setItems(names.toTypedArray()) { dialog, which ->
+                dialog.dismiss()
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            TimeTrackingApi(this@MainActivity).adminAssignTag(adminSession ?: "", tagId, ids[which])
+                        }
+                        openAdminView()
+                    } catch (error: Exception) {
+                        findViewById<TextView>(R.id.statusText).text =
+                            "Zuordnung fehlgeschlagen: ${error.message}"
+                    }
+                }
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun closeAdminView() {
+        adminSession = null
+        findViewById<View>(R.id.adminPanel).visibility = View.GONE
+        findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
     }
 
     // Führt eine Verwaltungsaktion aus und lädt die Übersicht neu.
