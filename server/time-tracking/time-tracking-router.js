@@ -120,12 +120,13 @@ function determineTerminalNextAction(currentState, requestedAction = null) {
   };
   const action = base();
   if (!requestedAction) return action;
-  // "break" is a single button: the server state decides whether it starts
-  // or ends the pause, so it maps to the break event that is valid right now.
+  // "break" ist die alte Sammelaktion (ein Knopf): Der Serverzustand entscheidet,
+  // ob die Pause beginnt oder endet. "break_start"/"break_end" kommen von den
+  // getrennten Knöpfen und werden direkt geprüft.
   const requested = requestedAction === 'break'
     ? (action.allowedActions.includes('break_start') ? 'break_start'
       : action.allowedActions.includes('break_end') ? 'break_end' : null)
-    : (['check_in', 'check_out'].includes(requestedAction) ? requestedAction : null);
+    : (['check_in', 'check_out', 'break_start', 'break_end'].includes(requestedAction) ? requestedAction : null);
   if (requested && action.allowedActions.includes(requested)) {
     return { ...action, nextAction: requested, requestedAction: requested };
   }
@@ -2019,7 +2020,7 @@ function createTimeTrackingRouter(options) {
     const shift = shiftResult.matching[0];
     const previous = await latestEvent(client, tag.employee_id);
     const requestedAction = body?.requestedAction ? safeText(body.requestedAction, 20) : null;
-    if (requestedAction && !['check_in', 'check_out', 'break'].includes(requestedAction)) {
+    if (requestedAction && !['check_in', 'check_out', 'break', 'break_start', 'break_end'].includes(requestedAction)) {
       return { httpStatus: 400, code: 'invalid_requested_action', error: 'Unbekannte Aktion. Erlaubt sind Kommen, Gehen oder Pause.' };
     }
     const action = determineTerminalNextAction(previous?.state_after || null, requestedAction);

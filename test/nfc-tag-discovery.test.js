@@ -76,12 +76,14 @@ test('Android terminal offers explicit Kommen/Gehen selection before scanning', 
   assert.match(api, /requestedAction/);
 });
 
-test('the terminal offers a Pause button and never books without an explicit choice', () => {
+test('the terminal offers separate Pause start/end buttons and never books without an explicit choice', () => {
   const layout = fs.readFileSync(
     path.join(repo, 'android', 'app', 'src', 'main', 'res', 'layout', 'activity_main.xml'),
     'utf8'
   );
-  assert.match(layout, /android:id="@\+id\/pauseButton"[\s\S]*?android:text="Pause"/);
+  // Zwei getrennte Knöpfe: Pause beginnen und Pause beenden.
+  assert.match(layout, /android:id="@\+id\/breakStartButton"[\s\S]*?android:text="Pause AN"/);
+  assert.match(layout, /android:id="@\+id\/breakEndButton"[\s\S]*?android:text="Pause ENDE"/);
   const scanHandler = activity.slice(activity.indexOf('private fun handleTag'), activity.indexOf('private fun terminalActionLabel'));
   // The scan must abort before submitting when no action was selected.
   const guard = scanHandler.indexOf('pendingRequestedAction == null');

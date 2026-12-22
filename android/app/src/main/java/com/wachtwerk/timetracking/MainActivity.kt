@@ -284,7 +284,8 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.checkInButton).setOnClickListener { selectRequestedAction("check_in") }
         findViewById<Button>(R.id.checkOutButton).setOnClickListener { selectRequestedAction("check_out") }
-        findViewById<Button>(R.id.pauseButton).setOnClickListener { selectRequestedAction("break") }
+        findViewById<Button>(R.id.breakStartButton).setOnClickListener { selectRequestedAction("break_start") }
+        findViewById<Button>(R.id.breakEndButton).setOnClickListener { selectRequestedAction("break_end") }
     }
 
     private fun playStartSequence() {
@@ -336,7 +337,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.pendingActionText).text = when (pendingRequestedAction) {
             "check_in" -> getString(R.string.action_hint_check_in)
             "check_out" -> getString(R.string.action_hint_check_out)
-            "break" -> getString(R.string.action_hint_break)
+            "break_start" -> "Pause beginnen – jetzt Ausweis vorhalten."
+            "break_end" -> "Pause beenden – jetzt Ausweis vorhalten."
             else -> getString(R.string.action_hint_auto)
         }
         val enabled = terminalReady
@@ -348,14 +350,18 @@ class MainActivity : AppCompatActivity() {
             isEnabled = enabled
             isSelected = pendingRequestedAction == "check_out"
         }
-        findViewById<Button>(R.id.pauseButton).apply {
+        findViewById<Button>(R.id.breakStartButton).apply {
             isEnabled = enabled
-            isSelected = pendingRequestedAction == "break"
+            isSelected = pendingRequestedAction == "break_start"
+        }
+        findViewById<Button>(R.id.breakEndButton).apply {
+            isEnabled = enabled
+            isSelected = pendingRequestedAction == "break_end"
         }
         val tone = when (pendingRequestedAction) {
             "check_in" -> "success"
             "check_out" -> "warning"
-            "break" -> "neutral"
+            "break_start", "break_end" -> "neutral"
             else -> "neutral"
         }
         val accent = when (tone) {
@@ -365,7 +371,8 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.checkInButton).setTextColor(getColor(if (pendingRequestedAction == "check_in") R.color.wwp_success else R.color.wwp_text))
         findViewById<Button>(R.id.checkOutButton).setTextColor(getColor(if (pendingRequestedAction == "check_out") R.color.wwp_orange else R.color.wwp_text))
-        findViewById<Button>(R.id.pauseButton).setTextColor(getColor(if (pendingRequestedAction == "break") R.color.wwp_accent else R.color.wwp_text))
+        findViewById<Button>(R.id.breakStartButton).setTextColor(getColor(if (pendingRequestedAction == "break_start") R.color.wwp_accent else R.color.wwp_text))
+        findViewById<Button>(R.id.breakEndButton).setTextColor(getColor(if (pendingRequestedAction == "break_end") R.color.wwp_accent else R.color.wwp_text))
         findViewById<TextView>(R.id.pendingActionText).setTextColor(getColor(accent))
     }
 
