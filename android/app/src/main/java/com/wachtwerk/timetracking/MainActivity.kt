@@ -337,8 +337,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.pendingActionText).text = when (pendingRequestedAction) {
             "check_in" -> getString(R.string.action_hint_check_in)
             "check_out" -> getString(R.string.action_hint_check_out)
-            "break_start" -> "Pause beginnen – jetzt Ausweis vorhalten."
-            "break_end" -> "Pause beenden – jetzt Ausweis vorhalten."
+            "break_start" -> "Pause gehen – jetzt Ausweis vorhalten."
+            "break_end" -> "Aus Pause kommen – jetzt Ausweis vorhalten."
             else -> getString(R.string.action_hint_auto)
         }
         val enabled = terminalReady
