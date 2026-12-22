@@ -16,6 +16,7 @@ const {
 } = require('./device-security');
 const { verifyAttestation } = require('./attestation');
 const { getServerSettings } = require('../settings');
+const { verifyPin, isValidPinFormat, isLocked, nextFailureState } = require('./admin-access');
 const { breakReminder, shouldAutoCheckOut } = require('./break-reminder');
 const { CHECK_IN_LEAD_MINUTES, minutesBeforeShiftStart, isEarlyCheckInAllowed, shiftStartIso } = require('./shift-window');
 
@@ -1608,6 +1609,129 @@ function createTimeTrackingRouter(options) {
     } catch (error) {
       next(error);
     }
+  });
+
+  // ---- Admin-Ausweis am Terminal (Karte + PIN) -------------------------
+  // Der Admin haelt seinen Ausweis an das Terminal. Nur bei einem
+  // Admin-Ausweis fragt das Terminal nach der PIN (isAdmin in der Antwort).
+  // Erst Ausweis + richtige PIN ergeben eine Admin-Sitzung mit beschraenkten
+  // Verwaltungsrechten (Freigeben/Sperren von Geraeten und Ausweisen, Scan-Log).
+  const ADMIN_SESSION_MINUTES = 15;
+  const adminSessions = new Map(); // token -> { userId, role, tagId, expiresAt }
+
+  function adminSessionFromRequest(req) {
+    const token = safeText(req.get('x-admin-session'), 200);
+    if (!token) return null;
+    const entry = adminSessions.get(token);
+    if (!entry) return null;
+    if (entry.expiresAt < Date.now()) { adminSessions.delete(token); return null; }
+    return entry;
+  }
+
+  function requireAdminSession(req, res) {
+    const session = adminSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: 'Admin-Anmeldung am Terminal erforderlich', code: 'admin_session_required' });
+      return null;
+    }
+    if (!['management', 'admin', 'dispatcher', 'site_lead'].includes(session.role)) {
+      res.status(403).json({ error: 'Diese Rolle darf die Verwaltung nicht nutzen', code: 'admin_role_not_allowed' });
+      return null;
+    }
+    return session;
+  }
+
+  // Schritt 1: Ausweis erkannt - ist es ein Admin-Ausweis?
+  router.post('/terminal/admin/identify', terminalDeviceAuth, async (req, res, next) => {
+    try {
+      const tagId = safeText(req.body?.tagId, 200).toUpperCase();
+      if (!tagId) return res.status(400).json({ error: 'Ausweis-ID fehlt' });
+      const { rows } = await pool.query(
+        'SELECT id,is_admin,admin_user_id,status FROM time_tracking_tags WHERE upper(id)=$1', [tagId]);
+      const tag = rows[0];
+      // Normale Ausweise: keine PIN-Abfrage, keine Admin-Anmeldung.
+      if (!tag || !tag.is_admin) return res.json({ ok: true, isAdmin: false });
+      if (tag.status !== 'active') return res.status(403).json({ error: 'Admin-Ausweis ist gesperrt', code: 'admin_tag_suspended' });
+      const user = (await pool.query('SELECT id,name,role,status FROM users WHERE id=$1', [tag.admin_user_id])).rows[0];
+      if (!user || user.status !== 'Aktiv') return res.status(403).json({ error: 'Kein aktives Benutzerkonto am Admin-Ausweis', code: 'admin_user_inactive' });
+      return res.json({ ok: true, isAdmin: true, pinRequired: true, userName: user.name, role: user.role });
+    } catch (error) { next(error); }
+  });
+
+  // Schritt 2: PIN eingeben -> Admin-Sitzung
+  router.post('/terminal/admin/login', terminalDeviceAuth, async (req, res, next) => {
+    try {
+      const tagId = safeText(req.body?.tagId, 200).toUpperCase();
+      const pin = String(req.body?.pin || '');
+      if (!tagId || !isValidPinFormat(pin)) return res.status(400).json({ error: 'PIN mit 4 bis 12 Ziffern erforderlich' });
+      const { rows } = await pool.query(
+        'SELECT id,is_admin,admin_user_id,admin_pin_hash,status,admin_failed_attempts,admin_locked_until FROM time_tracking_tags WHERE upper(id)=$1', [tagId]);
+      const tag = rows[0];
+      if (!tag || !tag.is_admin || tag.status !== 'active') return res.status(403).json({ error: 'Kein gültiger Admin-Ausweis' });
+      if (isLocked(tag.admin_failed_attempts, tag.admin_locked_until)) {
+        return res.status(429).json({ error: 'Zu viele Fehlversuche – bitte einige Minuten warten', code: 'admin_pin_locked' });
+      }
+      if (!verifyPin(pin, tag.admin_pin_hash)) {
+        const next = nextFailureState(tag.admin_failed_attempts);
+        await pool.query('UPDATE time_tracking_tags SET admin_failed_attempts=$2, admin_locked_until=$3 WHERE id=$1',
+          [tag.id, next.failedAttempts, next.lockedUntil]);
+        await pool.query('INSERT INTO audit_log (actor_id,action,detail) VALUES (NULL,$1,$2)',
+          ['time_tracking_admin_pin_failed', { tagId: tag.id }]);
+        return res.status(401).json({ error: 'PIN falsch', code: 'admin_pin_invalid' });
+      }
+      await pool.query('UPDATE time_tracking_tags SET admin_failed_attempts=0, admin_locked_until=NULL WHERE id=$1', [tag.id]);
+      const user = (await pool.query('SELECT id,name,role FROM users WHERE id=$1', [tag.admin_user_id])).rows[0];
+      const token = crypto.randomBytes(32).toString('base64url');
+      adminSessions.set(token, { userId: user.id, role: user.role, tagId: tag.id, expiresAt: Date.now() + ADMIN_SESSION_MINUTES * 60000 });
+      await pool.query('INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+        [user.id, 'time_tracking_admin_login', { tagId: tag.id, deviceId: safeText(req.get('x-device-id'), 100) }]);
+      return res.json({ ok: true, adminSession: token, expiresInMinutes: ADMIN_SESSION_MINUTES, user: { name: user.name, role: user.role } });
+    } catch (error) { next(error); }
+  });
+
+  // Verwaltungsdaten fuer das Terminal (nur mit Admin-Sitzung)
+  router.get('/terminal/admin/overview', terminalDeviceAuth, async (req, res, next) => {
+    try {
+      const session = requireAdminSession(req, res);
+      if (!session) return;
+      const devices = (await pool.query(
+        `SELECT id,name,status,security_status,site_id,last_seen_at FROM time_tracking_devices ORDER BY created_at DESC LIMIT 50`)).rows;
+      const tags = (await pool.query(
+        `SELECT id,status,employee_id,site_id,label,is_admin FROM time_tracking_tags ORDER BY created_at DESC LIMIT 100`)).rows;
+      const discoveries = (await pool.query(
+        `SELECT tag_id,scan_count,last_seen_at FROM time_tracking_tag_discoveries ORDER BY last_seen_at DESC LIMIT 50`)).rows;
+      res.json({ ok: true, role: session.role, devices, tags, discoveries });
+    } catch (error) { next(error); }
+  });
+
+  // Aktion ausfuehren: Ausweis sperren/entsperren, Geraet sperren/freigeben
+  router.post('/terminal/admin/action', terminalDeviceAuth, async (req, res, next) => {
+    try {
+      const session = requireAdminSession(req, res);
+      if (!session) return;
+      const target = safeText(req.body?.target, 20);
+      const id = safeText(req.body?.id, 200);
+      const action = safeText(req.body?.action, 30);
+      if (!id || !['tag', 'device'].includes(target)) return res.status(400).json({ error: 'Ziel und ID erforderlich' });
+      if (!['management', 'admin', 'site_lead', 'dispatcher'].includes(session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      if (target === 'tag') {
+        if (!['lock', 'unlock'].includes(action)) return res.status(400).json({ error: 'Unbekannte Aktion' });
+        const status = action === 'lock' ? 'suspended' : 'active';
+        const { rowCount } = await pool.query('UPDATE time_tracking_tags SET status=$2, updated_at=now() WHERE id=$1', [id, status]);
+        if (!rowCount) return res.status(404).json({ error: 'Ausweis nicht gefunden' });
+        await pool.query('INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+          [session.userId, 'time_tracking_tag_' + (action === 'lock' ? 'suspended' : 'activated') + '_terminal', { tagId: id }]);
+        return res.json({ ok: true, id, status });
+      }
+      if (!['management', 'admin'].includes(session.role)) return res.status(403).json({ error: 'Geräteverwaltung nur für Geschäftsführung/Administrator' });
+      if (!['block', 'activate'].includes(action)) return res.status(400).json({ error: 'Unbekannte Aktion' });
+      const status = action === 'block' ? 'blocked' : 'active';
+      const { rowCount } = await pool.query('UPDATE time_tracking_devices SET security_status=$2, updated_at=now() WHERE id=$1', [id, status]);
+      if (!rowCount) return res.status(404).json({ error: 'Gerät nicht gefunden' });
+      await pool.query('INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+        [session.userId, 'time_tracking_device_terminal_' + action, { deviceId: id, status }]);
+      return res.json({ ok: true, id, status });
+    } catch (error) { next(error); }
   });
 
   router.post('/terminal/device/info', terminalDeviceAuth, async (req, res, next) => {

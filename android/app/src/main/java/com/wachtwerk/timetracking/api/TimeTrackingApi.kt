@@ -124,12 +124,38 @@ class TimeTrackingApi(private val context: Context) {
         return terminalMutation("POST", "/api/time-tracking/terminal/sync/batch", body)
     }
 
-    private fun terminalMutation(method: String, path: String, bodyText: String?): JSONObject {
+    // ---- Admin-Ausweis (Karte + PIN) ----
+    // Meldet den gescannten Ausweis an: Nur bei einem Admin-Ausweis ist
+    // isAdmin=true und das Terminal fragt anschliessend nach der PIN.
+    fun adminIdentify(tagId: String): JSONObject {
+        val body = JSONObject().put("tagId", tagId).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/admin/identify", body)
+    }
+
+    // PIN-Eingabe; liefert bei Erfolg eine Admin-Sitzung (adminSession).
+    fun adminLogin(tagId: String, pin: String): JSONObject {
+        val body = JSONObject().put("tagId", tagId).put("pin", pin).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/admin/login", body)
+    }
+
+    // Verwaltungsdaten (Geraete, Ausweise, Scan-Log) - nur mit Admin-Sitzung.
+    fun adminOverview(adminSession: String): JSONObject =
+        terminalMutation("GET", "/api/time-tracking/terminal/admin/overview", null, adminSession)
+
+    // Aktion aus der Verwaltung (Ausweis/Geraet sperren oder freigeben).
+    fun adminAction(adminSession: String, target: String, id: String, action: String): JSONObject {
+        val body = JSONObject().put("target", target).put("id", id).put("action", action).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/admin/action", body, adminSession)
+    }
+
+    private fun terminalMutation(method: String, path: String, bodyText: String?, adminSession: String? = null): JSONObject {
         requireHttps()
         val deviceId = auth.deviceId()
         if (deviceId.isBlank()) throw IllegalStateException("Geräte-ID fehlt; Gerät bitte registrieren.")
         val bodyBytes = bodyText?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
         val headers = linkedMapOf("X-Device-Id" to deviceId)
+        // Admin-Sitzung (nach Ausweis + PIN) wird bei Verwaltungsaufrufen mitgeschickt.
+        if (!adminSession.isNullOrBlank()) headers["X-Admin-Session"] = adminSession
         if (identity.hasKeyPair()) {
             val bodyHash = sha256Hex(bodyBytes)
             val challengeRequest = JSONObject()

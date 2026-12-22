@@ -78,6 +78,10 @@ class MainActivity : AppCompatActivity() {
     // Mindestpause zwischen zwei Scans.
     private var scanInProgress = false
     private var lastScanHandledAt = 0L
+    // Admin-Ausweis: Erkannter Ausweis und Sitzung nach erfolgreicher PIN-Eingabe.
+    private var adminTagId: String? = null
+    private var adminSession: String? = null
+    private var adminSessionExpiresAt = 0L
     // Blendet die zuletzt angezeigten eigenen Zeiten nach 5 Sekunden wieder aus.
     private val todayTimesHide = Runnable {
         findViewById<TextView>(R.id.todayTimesText).apply {
@@ -710,6 +714,17 @@ class MainActivity : AppCompatActivity() {
                     val resolved = withContext(Dispatchers.IO) {
                         TimeTrackingApi(this@MainActivity).resolveTag(tagId)
                     }
+                // Admin-Ausweis? Dann keine normale Buchung, sondern PIN-Abfrage.
+                // Normale Ausweise lösen keine PIN-Abfrage aus.
+                val adminCheck = withContext(Dispatchers.IO) {
+                    runCatching { TimeTrackingApi(this@MainActivity).adminIdentify(tagId) }.getOrNull()
+                }
+                if (adminCheck?.optBoolean("isAdmin") == true) {
+                    adminTagId = tagId
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Admin-Ausweis erkannt – bitte PIN eingeben."
+                    return@withTimeout
+                }
                 tagType = resolved.optString("tagType").ifBlank { tagType }
                 if (!tagType.isNullOrBlank()) {
                     auth.setTagType(tagId, tagType!!)
@@ -866,6 +881,11 @@ class MainActivity : AppCompatActivity() {
                 // Sperre immer freigeben – auch bei Fehlern, damit das Terminal
                 // nach einem abgelehnten Scan wieder buchbar ist.
                 scanInProgress = false
+                // Ein Admin-Ausweis wurde erkannt: jetzt nach der PIN fragen.
+                adminTagId?.let { adminTag ->
+                    adminTagId = null
+                    showAdminPinDialog(adminTag)
+                }
             }
         }
     }
@@ -925,6 +945,86 @@ class MainActivity : AppCompatActivity() {
         view.text = parts.joinToString("  ·  ")
         view.visibility = View.VISIBLE
         clockHandler.postDelayed(todayTimesHide, TODAY_TIMES_VISIBLE_MS)
+    }
+
+    // Fragt die PIN für einen Admin-Ausweis ab (nur Admin-Ausweise!).
+    // Erst Ausweis + richtige PIN ergeben eine Admin-Sitzung; die Ansicht
+    // fällt nach Inaktivität automatisch in den Terminalbetrieb zurück.
+    private fun showAdminPinDialog(tagId: String) {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "PIN (4–12 Ziffern)"
+            setPadding(32, 24, 32, 24)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Admin-Anmeldung")
+            .setMessage("Ausweis erkannt. Bitte PIN eingeben.")
+            .setView(input)
+            .setNegativeButton("Abbrechen") { d, _ -> d.dismiss() }
+            .setPositiveButton("Anmelden", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val pin = input.text.toString().trim()
+                if (pin.length < 4) { input.error = "Mindestens 4 Ziffern"; return@setOnClickListener }
+                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).isEnabled = false
+                lifecycleScope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            TimeTrackingApi(this@MainActivity).adminLogin(tagId, pin)
+                        }
+                        adminSession = result.optString("adminSession")
+                        adminSessionExpiresAt = System.currentTimeMillis() + result.optInt("expiresInMinutes", 15) * 60000L
+                        dialog.dismiss()
+                        openAdminView()
+                    } catch (error: Exception) {
+                        input.error = error.message ?: "Anmeldung fehlgeschlagen"
+                        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).isEnabled = true
+                    }
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    // Verwaltungsansicht: Geräte, Ausweise und Scan-Log mit Sperren/Freigeben.
+    private fun openAdminView() {
+        lifecycleScope.launch {
+            try {
+                val data = withContext(Dispatchers.IO) {
+                    TimeTrackingApi(this@MainActivity).adminOverview(adminSession ?: "")
+                }
+                val devices = data.optJSONArray("devices") ?: org.json.JSONArray()
+                val tags = data.optJSONArray("tags") ?: org.json.JSONArray()
+                val lines = StringBuilder()
+                lines.append("Geräte:\n")
+                for (i in 0 until devices.length()) {
+                    val d = devices.getJSONObject(i)
+                    lines.append("· ${d.optString("name")} – ${d.optString("security_status")} (${d.optString("id").take(8)})\n")
+                }
+                lines.append("\nAusweise:\n")
+                for (i in 0 until tags.length()) {
+                    val t = tags.getJSONObject(i)
+                    val admin = if (t.optBoolean("is_admin")) " [Admin]" else ""
+                    lines.append("· ${t.optString("id")} – ${t.optString("status")}${admin}\n")
+                }
+                findViewById<TextView>(R.id.statusText).text =
+                    "Admin-Modus aktiv (${data.optString("role")}) – läuft nach Inaktivität ab."
+                androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Verwaltung am Terminal")
+                    .setMessage(lines.toString())
+                    .setPositiveButton("Schließen") { d, _ ->
+                        d.dismiss()
+                        adminSession = null
+                        findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
+                    }
+                    .show()
+            } catch (error: Exception) {
+                adminSession = null
+                findViewById<TextView>(R.id.statusText).text =
+                    "Verwaltung nicht möglich: ${error.message}"
+            }
+        }
     }
 
     private fun terminalActionLabel(action: String): String = when (action) {
