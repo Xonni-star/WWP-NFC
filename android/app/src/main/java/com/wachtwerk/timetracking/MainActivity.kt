@@ -1006,24 +1006,36 @@ class MainActivity : AppCompatActivity() {
                 }
                 val devices = data.optJSONArray("devices") ?: org.json.JSONArray()
                 val tags = data.optJSONArray("tags") ?: org.json.JSONArray()
-                val lines = StringBuilder()
-                lines.append("Geräte:\n")
+                val labels = mutableListOf<String>()
+                val handlers = mutableListOf<() -> Unit>()
+                // Geräte: Sperren oder Freigeben
                 for (i in 0 until devices.length()) {
                     val d = devices.getJSONObject(i)
-                    lines.append("· ${d.optString("name")} – ${d.optString("security_status")} (${d.optString("id").take(8)})\n")
+                    val id = d.optString("id")
+                    val status = d.optString("security_status")
+                    val lock = status != "blocked"
+                    labels += "${d.optString("name")} (${status}) – ${if (lock) "sperren" else "freigeben"}"
+                    handlers += { adminAction("device", id, if (lock) "block" else "activate") }
                 }
-                lines.append("\nAusweise:\n")
+                // Ausweise: Sperren oder Freigeben
                 for (i in 0 until tags.length()) {
                     val t = tags.getJSONObject(i)
-                    val admin = if (t.optBoolean("is_admin")) " [Admin]" else ""
-                    lines.append("· ${t.optString("id")} – ${t.optString("status")}${admin}\n")
+                    val id = t.optString("id")
+                    val status = t.optString("status")
+                    val isAdminTag = t.optBoolean("is_admin")
+                    val lock = status == "active"
+                    labels += "Ausweis $id${if (isAdminTag) " [Admin]" else ""} (${status}) – ${if (lock) "sperren" else "freigeben"}"
+                    handlers += { adminAction("tag", id, if (lock) "lock" else "unlock") }
                 }
                 findViewById<TextView>(R.id.statusText).text =
                     "Admin-Modus aktiv (${data.optString("role")}) – läuft nach Inaktivität ab."
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setTitle("Verwaltung am Terminal")
-                    .setMessage(lines.toString())
-                    .setPositiveButton("Schließen") { d, _ ->
+                    .setItems(labels.toTypedArray()) { dialog, which ->
+                        dialog.dismiss()
+                        handlers.getOrNull(which)?.invoke()
+                    }
+                    .setNegativeButton("Schließen") { d, _ ->
                         d.dismiss()
                         adminSession = null
                         findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
@@ -1033,6 +1045,23 @@ class MainActivity : AppCompatActivity() {
                 adminSession = null
                 findViewById<TextView>(R.id.statusText).text =
                     "Verwaltung nicht möglich: ${error.message}"
+            }
+        }
+    }
+
+    // Führt eine Verwaltungsaktion aus und lädt die Übersicht neu.
+    private fun adminAction(target: String, id: String, action: String) {
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    TimeTrackingApi(this@MainActivity).adminAction(adminSession ?: "", target, id, action)
+                }
+                findViewById<TextView>(R.id.statusText).text =
+                    "Gespeichert: ${result.optString("status")}"
+                openAdminView()
+            } catch (error: Exception) {
+                findViewById<TextView>(R.id.statusText).text =
+                    "Aktion fehlgeschlagen: ${error.message}"
             }
         }
     }
