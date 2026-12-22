@@ -13,7 +13,25 @@ const path = require('path');
 const { chromium } = require('playwright-core');
 
 const BASE_URL = process.env.BROWSER_TEST_BASE_URL || 'http://127.0.0.1:8099';
-const CHROME = process.env.CHROME_PATH || '/home/xonni/.hermes/tools/chromium-1254/chrome-linux64/chrome';
+// Chromium-Pfad: CHROME_PATH (CI/Server) oder automatisch gesucht -
+// nie an einen benutzerspezifischen Pfad gebunden.
+function findChrome() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const fs = require('fs');
+  const candidates = [
+    // Von Playwright installierte Browser
+    ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? [process.env.PLAYWRIGHT_BROWSERS_PATH] : [])
+      .flatMap((dir) => fs.existsSync(dir)
+        ? fs.readdirSync(dir).filter((n) => n.startsWith('chromium')).map((n) => `${dir}/${n}/chrome-linux/chrome`)
+        : []),
+    // Systemeigene Browser
+    '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'
+  ];
+  const found = candidates.find((file) => fs.existsSync(file));
+  if (!found) throw new Error('Kein Chromium gefunden. Bitte CHROME_PATH setzen oder Playwright-Browser installieren.');
+  return found;
+}
+const CHROME = findChrome();
 const SHOTS = path.join(__dirname, '..', '..', 'docs', 'screenshots');
 
 // Testkonten der Testinstanz (synthetische Demo-Daten, keine echten Personen).
