@@ -2246,7 +2246,11 @@ function createTimeTrackingRouter(options) {
     if (isDuplicateTap(previous, eventType, body?.clientTime)) {
       return { httpStatus: 409, result: { error: 'Dieses Ereignis wurde gerade eben schon gebucht.', code: 'duplicate_scan', state: previous?.state_after || null } };
     }
-    if (!isValidTransition(previous?.state_after || null, eventType)) {
+    // Ein neuer Schichttag beginnt wieder mit Kommen (gleiche Regel wie am
+    // Terminal und beim Nachbuchen); maßgeblich ist der gebuchte Zeitpunkt.
+    const newShiftDay = previous?.state_after === 'checked_out' &&
+      startsNewShiftDay(previous?.effective_time, body?.clientTime);
+    if (!isValidTransition(previous?.state_after || null, eventType, { newShiftDay })) {
       return { httpStatus: 409, result: { error: 'Zeiterfassungszustand erlaubt diesen Übergang nicht', code: 'invalid_state_transition', state: previous?.state_after || null } };
     }
 
