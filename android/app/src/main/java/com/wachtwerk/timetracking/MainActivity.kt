@@ -667,22 +667,26 @@ class MainActivity : AppCompatActivity() {
                 "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
             return
         }
-        // Zuerst den Ausweis lesen: Ein Admin-Ausweis öffnet die PIN-Abfrage –
-        // unabhängig davon, ob eine Buchungsart gewählt ist.
+        // Zuerst den Ausweis lesen.
         val tagId = NfcReader.readTagId(tag)
         if (tagId.isBlank()) {
             findViewById<TextView>(R.id.statusText).text =
                 "NFC-Tag konnte nicht gelesen werden."
             return
         }
-        val isAdminTag = runCatching {
-            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                TimeTrackingApi(this@MainActivity).adminIdentify(tagId).optBoolean("isAdmin")
+        // Admin-Ausweis UND keine Buchungsart gewählt: PIN-Abfrage für die
+        // Verwaltung. Mit gewählter Buchungsart (Kommen/Gehen/Pause) bucht
+        // derselbe Ausweis ganz normal - der Inhaber ist ja auch Mitarbeiter.
+        if (pendingRequestedAction == null) {
+            val isAdminTag = runCatching {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    TimeTrackingApi(this@MainActivity).adminIdentify(tagId).optBoolean("isAdmin")
+                }
+            }.getOrDefault(false)
+            if (isAdminTag) {
+                showAdminPinDialog(tagId)
+                return
             }
-        }.getOrDefault(false)
-        if (isAdminTag) {
-            showAdminPinDialog(tagId)
-            return
         }
         // The terminal only books an explicit choice: never let the system
         // decide between Kommen, Gehen and Pause on its own.
