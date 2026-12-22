@@ -770,9 +770,23 @@ class MainActivity : AppCompatActivity() {
                         .put("secureProof", secureProof)
                 }
 
+                // Ist die gewaehlte Buchungsart in diesem Zustand gar nicht
+                // erlaubt? Dann nicht "Ja, buchen" anbieten (das wuerde nur
+                // abgelehnt), sondern direkt erklaeren, was moeglich ist.
+                val allowed = resolved.optJSONArray("allowedActions")
+                    ?.let { list -> (0 until list.length()).map { list.getString(it) } } ?: emptyList()
+                if (!allowed.contains(pendingRequestedAction) && !allowed.contains(nextAction)) {
+                    val possible = allowed.map {
+                        mapOf("check_in" to "Kommen", "break_start" to "Pause gehen",
+                              "break_end" to "Aus Pause kommen", "check_out" to "Gehen")[it] ?: it
+                    }.joinToString(" oder ")
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Buchung nicht möglich – möglich ist: $possible."
+                    return@withTimeout
+                }
                 // Bestätigung am Gerät: Der Scan allein bucht nichts. Erst
                 // "Ja, buchen" sendet die Buchung an den Server.
-                val confirmed = askConfirmation(nextAction, tagId, tagType)
+                val confirmed = askConfirmation(pendingRequestedAction ?: nextAction, nextAction, tagId, tagType)
                 if (!confirmed) {
                     findViewById<TextView>(R.id.statusText).text =
                         "Buchung abgebrochen – nichts wurde gebucht."
@@ -909,13 +923,22 @@ class MainActivity : AppCompatActivity() {
     // „Abbrechen“ verwirft den Vorgang. Suspendiert, bis der Mitarbeiter
     // entschieden hat – solange bleibt die Scan-Sperre aktiv.
     private suspend fun askConfirmation(
+        requestedAction: String,
         nextAction: String,
         tagId: String,
         tagType: String?
     ): Boolean = suspendCancellableCoroutine { continuation ->
         val panel = findViewById<LinearLayout>(R.id.confirmPanel)
-        findViewById<TextView>(R.id.confirmTitle).text =
-            "Buchung bestätigen: ${terminalActionLabel(nextAction)}"
+        // Anzeigen, was der Mitarbeiter gedrueckt hat (nicht den Servervorschlag):
+        // sonst steht bei "Kommen" ploetzlich "Pause beginnen".
+        val requestedLabel = when (requestedAction) {
+            "check_in" -> "Kommen"
+            "check_out" -> "Gehen"
+            "break_start" -> "Pause gehen"
+            "break_end" -> "Aus Pause kommen"
+            else -> terminalActionLabel(nextAction)
+        }
+        findViewById<TextView>(R.id.confirmTitle).text = "Buchung bestätigen: $requestedLabel"
         findViewById<TextView>(R.id.confirmDetail).text =
             "Ausweis ${tagId.takeLast(6)} · ${if (tagType == "secure") "sicherer Ausweis" else "Standard-Ausweis"}"
         panel.visibility = View.VISIBLE
