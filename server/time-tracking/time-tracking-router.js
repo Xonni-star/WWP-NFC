@@ -16,6 +16,7 @@ const {
 } = require('./device-security');
 const { verifyAttestation } = require('./attestation');
 const { breakReminder } = require('./break-reminder');
+const { CHECK_IN_LEAD_MINUTES, minutesBeforeShiftStart, isEarlyCheckInAllowed, shiftStartIso } = require('./shift-window');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
 const MAX_EARLY_CHECKOUT_MINUTES = 30;
@@ -51,11 +52,39 @@ function fingerprint(payload) {
   return crypto.createHash('sha256').update(canonicalStringify(stable)).digest('hex');
 }
 
-function isValidTransition(currentState, eventType) {
+// Prüft, ob ein Kommen zeitlich erlaubt ist: ab 30 Minuten vor Schichtbeginn.
+// Liefert null, wenn alles passt, sonst die Ablehnung für das Terminal.
+function earlyCheckInRejection(shift, referenceIso) {
+  const startIso = shiftStartIso(shiftDayKey(shift.date), shift.start_time ?? shift.start);
+  if (!startIso) return null;
+  const minutesBefore = minutesBeforeShiftStart(startIso, referenceIso);
+  if (isEarlyCheckInAllowed(minutesBefore)) return null;
+  return {
+    httpStatus: 409,
+    code: 'check_in_too_early',
+    error: `Kommen ist erst ab ${CHECK_IN_LEAD_MINUTES} Minuten vor Schichtbeginn möglich (noch ${minutesBefore} Minuten).`,
+    minutesUntilShiftStart: minutesBefore
+  };
+}
+
+function isValidTransition(currentState, eventType, context = {}) {
   if (!currentState) return eventType === 'check_in';
   if (currentState === 'checked_in') return eventType === 'break_start' || eventType === 'check_out';
   if (currentState === 'on_break') return eventType === 'break_end' || eventType === 'check_out';
+  // checked_out: kein neues Einbuchen am selben Dienst (Schutz vor
+  // versehentlichem Doppel-Einbuchen), aber ein neuer Schichttag beginnt
+  // wieder mit Kommen.
+  if (currentState === 'checked_out' && eventType === 'check_in' && context.newShiftDay === true) return true;
   return false;
+}
+
+// True, wenn der neue Zeitpunkt in der Firmenzeitzone auf einen anderen Tag
+// faellt als der letzte Dienstabschluss.
+function startsNewShiftDay(previousIso, referenceIso, timeZone = TIMEZONE) {
+  const previous = zonedParts(previousIso, timeZone);
+  const reference = zonedParts(referenceIso, timeZone);
+  if (!previous || !reference) return false;
+  return previous.date !== reference.date;
 }
 
 function determineTerminalNextAction(currentState, requestedAction = null) {
@@ -1695,6 +1724,14 @@ function createTimeTrackingRouter(options) {
             code: 'shift_assignment_conflict'
           });
         }
+        // Einbuchen höchstens 30 Minuten vor Schichtbeginn.
+        const earlyResolve = earlyCheckInRejection(shiftResult.matching[0], new Date().toISOString());
+        if (earlyResolve && earlyResolve.code === 'check_in_too_early') {
+          const previousResolve = await latestEvent(client, tag.employee_id);
+          if (!previousResolve || previousResolve.state_after === 'checked_out') {
+            return res.status(earlyResolve.httpStatus).json({ error: earlyResolve.error, code: earlyResolve.code, minutesUntilShiftStart: earlyResolve.minutesUntilShiftStart });
+          }
+        }
         const previous = await latestEvent(client, tag.employee_id);
         const action = determineTerminalNextAction(previous?.state_after || null);
         await client.query(
@@ -1800,8 +1837,28 @@ function createTimeTrackingRouter(options) {
       };
     }
     const eventType = action.nextAction;
-    if (!isValidTransition(previous?.state_after || null, eventType)) {
+    const newShiftDay = previous?.state_after === 'checked_out' &&
+      startsNewShiftDay(previous?.effective_time, body?.clientTime);
+    if (!isValidTransition(previous?.state_after || null, eventType, { newShiftDay })) {
+      // Diagnose: berechneter Zustand, gewuenschte Aktion und letzte Buchung
+      // mitschreiben, damit die Ablehnung nachvollziehbar ist.
+      console.warn('invalid_state_transition', JSON.stringify({
+        employeeId: tag.employee_id,
+        tagId: tag.id,
+        previousState: previous?.state_after || null,
+        previousEvent: previous?.event_type || null,
+        previousTime: previous?.effective_time || null,
+        requestedAction,
+        nextAction: eventType,
+        newShiftDay,
+        shiftId: shift.id
+      }));
       return { httpStatus: 409, code: 'invalid_state_transition', error: 'Zeiterfassungszustand erlaubt keinen Serverübergang', state: previous?.state_after || null };
+    }
+    // Einbuchen hoechstens 30 Minuten vor Schichtbeginn.
+    if (eventType === 'check_in') {
+      const early = earlyCheckInRejection(shift, body?.clientTime);
+      if (early) return early;
     }
     if (isDuplicateTap(previous, eventType, body?.clientTime)) {
       return {
