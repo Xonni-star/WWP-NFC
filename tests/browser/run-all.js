@@ -10,7 +10,9 @@ const groups = [
   ['login', require('./login.test')],
   ['navigation', require('./navigation.test')],
   ['roles', require('./roles.test')],
-  ['responsive', require('./responsive.test')]
+  ['responsive', require('./responsive.test')],
+  ['views', require('./views.test')],
+  ['absence-persistence', require('./absence-persistence.test')]
 ];
 
 (async () => {

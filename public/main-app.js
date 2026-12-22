@@ -1374,7 +1374,7 @@
     // Use the attribute: a form containing an input named "id" (the tag UID)
     // makes form.id resolve to that input instead of the form id.
     const formId=e.target.getAttribute?.('id');
-    if(formId==='entity-form'){e.preventDefault();await submitForm(e.target);}
+    if(formId==='entity-form'){e.preventDefault();try{await submitForm(e.target);}catch(err){console.error('Formular-Fehler:',err);toast(err?.message||'Speichern fehlgeschlagen.',true);}}
     else if(formId==='server-form'){e.preventDefault();saveServerSettingsForm(e.target);}
     else if(formId==='company-form'){e.preventDefault();const v=Object.fromEntries(new FormData(e.target).entries());v.emailEnabled=e.target.elements.emailEnabled?.checked?'1':'';state.company={...(state.company||{}),...v,emailEnabled:!!v.emailEnabled};save();render();toast('Unternehmensdaten gespeichert.');}
   });

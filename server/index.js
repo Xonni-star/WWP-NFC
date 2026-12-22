@@ -56,7 +56,10 @@ app.use(express.json({
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: 10,
+  // Schutz gegen Passwort-Raten. Die Testinstanz darf ein eigenes Limit setzen
+  // (LOGIN_RATE_LIMIT), damit automatisierte Browser-Tests nicht ausgebremst
+  // werden - die Produktion bleibt beim strengen Standard von 10.
+  limit: Number(process.env.LOGIN_RATE_LIMIT) || 10,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { error: 'Zu viele Login-Versuche. Bitte später erneut versuchen.' }
