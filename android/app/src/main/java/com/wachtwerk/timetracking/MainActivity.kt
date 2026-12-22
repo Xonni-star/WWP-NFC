@@ -668,25 +668,25 @@ class MainActivity : AppCompatActivity() {
             return
         }
         // Zuerst den Ausweis lesen: Ein Admin-Ausweis öffnet die PIN-Abfrage –
-        // dafür darf keine Buchungsart nötig sein.
+        // unabhängig davon, ob eine Buchungsart gewählt ist.
         val tagId = NfcReader.readTagId(tag)
         if (tagId.isBlank()) {
             findViewById<TextView>(R.id.statusText).text =
                 "NFC-Tag konnte nicht gelesen werden."
             return
         }
+        val isAdminTag = runCatching {
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                TimeTrackingApi(this@MainActivity).adminIdentify(tagId).optBoolean("isAdmin")
+            }
+        }.getOrDefault(false)
+        if (isAdminTag) {
+            showAdminPinDialog(tagId)
+            return
+        }
         // The terminal only books an explicit choice: never let the system
         // decide between Kommen, Gehen and Pause on its own.
         if (pendingRequestedAction == null) {
-            val isAdminTag = runCatching {
-                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                    TimeTrackingApi(this@MainActivity).adminIdentify(tagId).optBoolean("isAdmin")
-                }
-            }.getOrDefault(false)
-            if (isAdminTag) {
-                showAdminPinDialog(tagId)
-                return
-            }
             findViewById<TextView>(R.id.statusText).text =
                 "Bitte zuerst Kommen, Gehen oder Pause auswählen."
             showFeedback(
