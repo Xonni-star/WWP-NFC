@@ -674,7 +674,12 @@ function createTimeTrackingRouter(options) {
         'POST /api/time-tracking/terminal/nfc/challenge',
         'POST /api/time-tracking/terminal/nfc/discover',
         'POST /api/time-tracking/terminal/events/book',
-        'POST /api/time-tracking/terminal/sync/batch'
+        'POST /api/time-tracking/terminal/sync/batch',
+        // Admin-Modus am Terminal (Ausweis + PIN)
+        'POST /api/time-tracking/terminal/admin/identify',
+        'POST /api/time-tracking/terminal/admin/login',
+        'GET /api/time-tracking/terminal/admin/overview',
+        'POST /api/time-tracking/terminal/admin/action'
       ]);
       if (!deviceId || !allowedTargets.has(`${method} ${requestPath}`) || !/^[a-f0-9]{64}$/.test(bodyHash)) {
         return res.status(400).json({ error: 'Ungültiges Authentifizierungsziel', code: 'invalid_auth_target' });

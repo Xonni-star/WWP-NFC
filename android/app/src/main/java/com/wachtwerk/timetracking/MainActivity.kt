@@ -667,9 +667,26 @@ class MainActivity : AppCompatActivity() {
                 "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
             return
         }
+        // Zuerst den Ausweis lesen: Ein Admin-Ausweis öffnet die PIN-Abfrage –
+        // dafür darf keine Buchungsart nötig sein.
+        val tagId = NfcReader.readTagId(tag)
+        if (tagId.isBlank()) {
+            findViewById<TextView>(R.id.statusText).text =
+                "NFC-Tag konnte nicht gelesen werden."
+            return
+        }
         // The terminal only books an explicit choice: never let the system
         // decide between Kommen, Gehen and Pause on its own.
         if (pendingRequestedAction == null) {
+            val isAdminTag = runCatching {
+                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                    TimeTrackingApi(this@MainActivity).adminIdentify(tagId).optBoolean("isAdmin")
+                }
+            }.getOrDefault(false)
+            if (isAdminTag) {
+                showAdminPinDialog(tagId)
+                return
+            }
             findViewById<TextView>(R.id.statusText).text =
                 "Bitte zuerst Kommen, Gehen oder Pause auswählen."
             showFeedback(
@@ -678,13 +695,6 @@ class MainActivity : AppCompatActivity() {
                 R.drawable.ic_feedback_processing,
                 "warning"
             )
-            return
-        }
-        val requestedAction = pendingRequestedAction
-        val tagId = NfcReader.readTagId(tag)
-        if (tagId.isBlank()) {
-            findViewById<TextView>(R.id.statusText).text =
-                "NFC-Tag konnte nicht gelesen werden."
             return
         }
         // Erst ab hier läuft ein Vorgang: Die Sperre wird gesetzt und in der
