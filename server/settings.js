@@ -39,6 +39,8 @@ async function getServerSettings(pool, reveal = false) {
     hasSmtpPass: Boolean(r.smtp_pass_enc),
     mailFrom: r.mail_from || '',
     mailFromName: r.mail_from_name || '',
+    // Automatisches Ausbuchen nach zu langer Pause (0 = aus).
+    breakAutoCheckoutMinutes: r.break_auto_checkout_minutes ?? 30,
     updatedAt: r.updated_at || null
   };
 }
@@ -52,10 +54,10 @@ async function saveServerSettings(pool, input) {
   }
   const passEnc = input.smtpPass ? encrypt(input.smtpPass) : (input.clearSmtpPass ? null : (current.smtpPass ? encrypt(current.smtpPass) : null));
   await pool.query(
-    `INSERT INTO server_settings (id, public_url, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass_enc, mail_from, mail_from_name, updated_at)
-     VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,now())
-     ON CONFLICT (id) DO UPDATE SET public_url=EXCLUDED.public_url, smtp_host=EXCLUDED.smtp_host, smtp_port=EXCLUDED.smtp_port, smtp_secure=EXCLUDED.smtp_secure, smtp_user=EXCLUDED.smtp_user, smtp_pass_enc=EXCLUDED.smtp_pass_enc, mail_from=EXCLUDED.mail_from, mail_from_name=EXCLUDED.mail_from_name, updated_at=now()`,
-    [input.publicUrl || null, input.smtpHost || null, Number(input.smtpPort) || 587, Boolean(input.smtpSecure), input.smtpUser || null, passEnc, input.mailFrom || null, input.mailFromName || null]
+    `INSERT INTO server_settings (id, public_url, smtp_host, smtp_port, smtp_secure, smtp_user, smtp_pass_enc, mail_from, mail_from_name, break_auto_checkout_minutes, updated_at)
+     VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,now())
+     ON CONFLICT (id) DO UPDATE SET public_url=EXCLUDED.public_url, smtp_host=EXCLUDED.smtp_host, smtp_port=EXCLUDED.smtp_port, smtp_secure=EXCLUDED.smtp_secure, smtp_user=EXCLUDED.smtp_user, smtp_pass_enc=EXCLUDED.smtp_pass_enc, mail_from=EXCLUDED.mail_from, mail_from_name=EXCLUDED.mail_from_name, break_auto_checkout_minutes=EXCLUDED.break_auto_checkout_minutes, updated_at=now()`,
+    [input.publicUrl || null, input.smtpHost || null, Number(input.smtpPort) || 587, Boolean(input.smtpSecure), input.smtpUser || null, passEnc, input.mailFrom || null, input.mailFromName || null, Number.isFinite(Number(input.breakAutoCheckoutMinutes)) ? Number(input.breakAutoCheckoutMinutes) : 30]
   );
   return getServerSettings(pool, false);
 }
