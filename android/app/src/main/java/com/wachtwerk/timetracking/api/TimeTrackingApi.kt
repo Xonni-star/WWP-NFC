@@ -27,12 +27,13 @@ class TimeTrackingApi(private val context: Context) {
         //    Keystore-Schlüssels verwendet und später bytegenau geprüft - deshalb
         //    muss genau diese Challenge (und ihre ID) bis zum Abschluss mitgeführt
         //    werden. Eine zweite, abweichende Challenge gibt es nicht mehr.
+        //    Der öffentliche Schlüssel wird erst nach der Schlüsselerzeugung
+        //    mitgesendet (beim ersten Start gibt es noch keinen).
         val attestation = requestJson(
             "POST",
             "/api/time-tracking/devices/enrollment/attestation-challenge",
             JSONObject()
                 .put("deviceId", deviceId)
-                .put("publicKey", identity.publicKeyBase64Url())
                 .toString()
         )
         val attestationChallengeId = attestation.optString("challengeId")

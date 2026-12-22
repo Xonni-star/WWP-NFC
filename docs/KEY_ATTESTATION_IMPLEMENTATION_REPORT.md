@@ -100,14 +100,35 @@ Keine. Die Challenge-Tabelle hatte alle nötigen Spalten
 
 ## 10. Tatsächliche Hardwaretestergebnisse
 
-**Offen.** Ein vollständiger Registrierungsdurchlauf am Samsung SM-S901B
-(Challenge → Keystore → Zertifikatskette → Attestation → `verified` → Freigabe →
-Aktivierung) wurde in diesem Durchgang nicht ausgeführt. Ein erfolgreicher
-Parser- oder Unit-Test ist kein Hardware-Nachweis.
+**Durchgeführt am Xiaomi 24117RN76E (Android-Terminal), 22.12.2026.**
+
+| Schritt | Ergebnis |
+|---|---|
+| Neue Registrierung (App-Daten zuvor gesichert und zurückgesetzt) | gestartet |
+| Server-Challenge | 32 Bytes, `challengeId` + `challenge` erhalten |
+| Android-Keystore-Schlüssel und Attestation-Kette | erzeugt |
+| Servervalidierung der Attestation | **`verified`** |
+| Sicherheitsstufe | **`hardware`** |
+| Status nach der Registrierung | `pending` (keine automatische Freigabe) |
+| Manuelle Freigabe und Aktivierung durch einen Administrator | durchgeführt |
+| Terminal danach | „Gerät: aktiv", „Server: online", Sync 0 wartend |
+
+Damit ist auf echter Hardware belegt, dass die Challenge, mit der der Schlüssel
+erzeugt wurde, dieselbe ist, die der Server abschließend verifiziert.
+
+Nebenbefunde, die dabei behoben wurden:
+- Der Produktionsprozess lief noch mit altem Code → neu gestartet.
+- Die Datenbank erlaubte den Challenge-Zweck `attestation` nicht →
+  Migration `012_attestation_challenge_purpose.sql`.
+- Der erste Registrierungsversuch las den öffentlichen Schlüssel vor der
+  Schlüsselerzeugung („öffentlicher Geräteschlüssel fehlt") → korrigiert.
+
+Nicht am Samsung SM-S901B wiederholt (dort hängen 140 Buchungen an der
+Geräte-ID); das Xiaomi diente als Testgerät.
 
 ## 11. Offene Punkte und Restrisiken
 
-- **Hardware-Test am Samsung** noch offen (Gerät war nicht jederzeit verfügbar).
+- Der alte Geräteeintrag des Xiaomi (vor dem Test) bleibt aktiv – bewusst nicht geändert.
 - `ANDROID_SIGNING_SHA256` muss in der Produktionsumgebung **verbindlich** gesetzt
   sein – fehlt er, prüft der Server den Signatur-Digest nicht.
 - Das Update der gepinnten Google-Attestation-Roots ist ein manueller, dokumentierter Vorgang.
