@@ -390,15 +390,16 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
+            android:orientation="horizontal"
             android:baselineAligned="false"
             android:layout_marginTop="8dp">
 
             <Button
                 android:id="@+id/breakStartButton"
                 style="@style/WwpActionButton"
-                android:layout_width="match_parent"
-                android:layout_marginBottom="7dp"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_marginEnd="7dp"
                 android:text="Pause gehen"
                 android:contentDescription="Pause beginnen"
                 android:enabled="false" />
@@ -406,7 +407,9 @@
             <Button
                 android:id="@+id/breakEndButton"
                 style="@style/WwpActionButton"
-                android:layout_width="match_parent"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_marginStart="7dp"
                 android:text="Aus Pause kommen"
                 android:contentDescription="Pause beenden"
                 android:enabled="false" />
