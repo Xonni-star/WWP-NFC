@@ -495,13 +495,15 @@ function createTimeTrackingRouter(options) {
     if (now - lastDeviceChallengeCleanup < 10 * 60 * 1000) return;
     lastDeviceChallengeCleanup = now;
     try {
+      // Aufraeumen abgelaufener Challenges: sofort nach Ablauf loeschen,
+      // damit alte Registrierungs-Challenges nicht wieder verwendet werden.
       await pool.query(
         `DELETE FROM time_tracking_device_auth_challenges
-          WHERE expires_at < now()-interval '1 hour'`
+          WHERE expires_at < now()`
       );
       await pool.query(
         `DELETE FROM time_tracking_tag_challenges
-          WHERE expires_at < now()-interval '1 hour'`
+          WHERE expires_at < now()`
       );
     } catch (error) {
       lastDeviceChallengeCleanup = 0;
@@ -516,12 +518,38 @@ function createTimeTrackingRouter(options) {
     next();
   };
 
-  router.post('/devices/enrollment/attestation-challenge', requireSecureTransport, deviceEnrollmentLimiter, (req, res) => {
-    const deviceId = safeText(req.body?.deviceId, 100).toLowerCase();
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId)) {
-      return res.status(400).json({ error: 'Ungültige Geräte-ID', code: 'invalid_device_id' });
+  // Einheitliche Registrierungs-Challenge.
+  //
+  // WICHTIG: Diese Challenge wird zur Erzeugung des Android-Keystore-Schlüssels
+  // verwendet und später bytegenau gegen die Attestation geprüft. Sie muss
+  // deshalb serverseitig gespeichert werden - früher wurde sie nur zufällig
+  // erzeugt und war dem Server unbekannt, während die Endprüfung eine andere
+  // (zweite) Challenge erwartete. Attestation schlug dadurch immer fehl.
+  router.post('/devices/enrollment/attestation-challenge', requireSecureTransport, deviceEnrollmentLimiter, async (req, res, next) => {
+    try {
+      await cleanupExpiredDeviceChallenges();
+      const deviceId = safeText(req.body?.deviceId, 100).toLowerCase();
+      const publicKeyInput = safeText(req.body?.publicKey, 8192);
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId)) {
+        return res.status(400).json({ error: 'Ungültige Geräte-ID', code: 'invalid_device_id' });
+      }
+      const existing = await pool.query('SELECT id FROM time_tracking_devices WHERE id=$1', [deviceId]);
+      if (existing.rows.length) return res.status(409).json({ error: 'Geräte-ID ist bereits registriert', code: 'device_already_registered' });
+      // Der öffentliche Schlüssel wird mitgebunden, damit die Challenge nicht
+      // mit einem anderen Schlüssel weiterverwendet werden kann.
+      const publicKey = publicKeyInput ? parseDevicePublicKey(publicKeyInput) : null;
+      const challengeId = crypto.randomUUID();
+      const nonce = crypto.randomBytes(32).toString('base64url');
+      await pool.query(
+        `INSERT INTO time_tracking_device_auth_challenges
+           (id,device_id,purpose,nonce,public_key_pem,metadata,expires_at,created_at)
+         VALUES ($1,$2,'attestation',$3,$4,'{}'::jsonb,now()+interval '5 minutes',now())`,
+        [challengeId, deviceId, nonce, publicKey ? publicKey.export({ type: 'spki', format: 'pem' }).toString() : null]
+      );
+      res.json({ challengeId, challenge: nonce, expiresInSeconds: 300 });
+    } catch (error) {
+      next(error);
     }
-    res.json({ challenge: crypto.randomBytes(32).toString('base64url'), expiresInSeconds: 300 });
   });
 
   router.post('/devices/enrollment/challenge', requireSecureTransport, deviceEnrollmentLimiter, async (req, res, next) => {
@@ -543,15 +571,32 @@ function createTimeTrackingRouter(options) {
       if (!publicKey) return res.status(400).json({ error: 'Ungültiger oder nicht unterstützter öffentlicher Schlüssel', code: 'invalid_public_key' });
       const existing = await pool.query('SELECT id FROM time_tracking_devices WHERE id=$1', [deviceId]);
       if (existing.rows.length) return res.status(409).json({ error: 'Geräte-ID ist bereits registriert', code: 'device_already_registered' });
+      // Die maßgebliche Challenge ist die Attestation-Challenge aus Schritt 1:
+      // Sie steckt im Android-Zertifikat und wird abschließend geprüft.
+      // Hier wird KEINE neue Challenge erzeugt - nur eine Registrierungs-Challenge
+      // angelegt, die auf die Attestation-Challenge verweist.
+      const attestationChallengeId = safeText(req.body?.attestationChallengeId, 100);
+      if (!attestationChallengeId) {
+        return res.status(400).json({ error: 'Attestation-Challenge fehlt', code: 'attestation_challenge_required' });
+      }
+      const attestationChallenge = await pool.query(
+        `SELECT id, nonce FROM time_tracking_device_auth_challenges
+          WHERE id=$1 AND device_id=$2 AND purpose='attestation'
+            AND consumed_at IS NULL AND expires_at>now()`,
+        [attestationChallengeId, deviceId]
+      );
+      if (!attestationChallenge.rows.length) {
+        return res.status(409).json({ error: 'Attestation-Challenge abgelaufen oder bereits verwendet', code: 'attestation_challenge_invalid' });
+      }
       const challengeId = crypto.randomUUID();
-      const nonce = crypto.randomBytes(32).toString('base64url');
+      const nonce = attestationChallenge.rows[0].nonce;
       const normalizedDer = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
       const pem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
       await pool.query(
         `INSERT INTO time_tracking_device_auth_challenges
            (id,device_id,purpose,nonce,public_key_pem,metadata,expires_at,created_at)
          VALUES ($1,$2,'enrollment',$3,$4,$5::jsonb,now()+interval '5 minutes',now())`,
-        [challengeId, deviceId, nonce, pem, JSON.stringify({ ...metadata, publicKey: normalizedDer, attestationChain })]
+        [challengeId, deviceId, nonce, pem, JSON.stringify({ ...metadata, publicKey: normalizedDer, attestationChain, attestationChallengeId })]
       );
       res.status(201).json({ challengeId, nonce, expiresInSeconds: 300 });
     } catch (error) {
@@ -584,12 +629,16 @@ function createTimeTrackingRouter(options) {
       const metadata = row.metadata || {};
       const publicKey = parseDevicePublicKey(row.public_key_pem);
       const canonicalPublicKey = publicKey?.export({ type: 'spki', format: 'der' }).toString('base64url') || '';
+      // Der Besitznachweis bindet die normalisierten Metadaten. Beim Speichern
+      // wurden zusätzlich interne Felder (publicKey, attestationChain, ...)
+      // abgelegt; sie gehören nicht zum Nachweis und werden entfernt.
+      const { publicKey: _storedKey, attestationChain: _storedChain, attestationChallengeId: _storedChallenge, ...proofMetadata } = metadata;
       const message = enrollmentProofMessage({
         deviceId,
         challengeId,
         nonce: row.nonce,
         publicKey: canonicalPublicKey,
-        metadata
+        metadata: proofMetadata
       });
       if (!publicKey || !verifyDeviceSignature(row.public_key_pem, message, signature)) {
         await client.query('ROLLBACK');
@@ -606,15 +655,34 @@ function createTimeTrackingRouter(options) {
       const attestationChain = Array.isArray(metadata.attestationChain) ? metadata.attestationChain : [];
       // Verify against the pinned Google roots and this enrollment's challenge.
       // A chain is never treated as trusted just because the client sent it.
+      // Die Attestation-Challenge aus Schritt 1 ist maßgeblich: Sie steckt im
+      // Android-Zertifikat und muss bytegenau mit dem serverseitig gespeicherten
+      // Wert übereinstimmen. Sie darf nicht durch eine zweite Challenge ersetzt werden.
+      const attestationChallengeId = metadata.attestationChallengeId;
+      const attestationChallengeRow = attestationChallengeId
+        ? (await client.query(
+            `SELECT id, nonce FROM time_tracking_device_auth_challenges
+              WHERE id=$1 AND device_id=$2 AND purpose='attestation'
+                AND consumed_at IS NULL AND expires_at>now() FOR UPDATE`,
+            [attestationChallengeId, deviceId])).rows[0]
+        : null;
+      if (!attestationChallengeRow) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Attestation-Challenge fehlt, abgelaufen oder bereits verwendet', code: 'attestation_challenge_invalid' });
+      }
       const attestationResult = attestationChain.length
         ? verifyAttestation({
             chain: attestationChain,
-            challenge: challenge.rows[0].nonce,
-            expectedChallenge: challenge.rows[0].nonce,
+            challenge: attestationChallengeRow.nonce,
+            expectedChallenge: attestationChallengeRow.nonce,
             packageName: 'com.wachtwerk.timetracking',
             signingDigest: process.env.ANDROID_SIGNING_SHA256 || null
           })
         : { status: 'unsupported', verified: false, securityLevel: 'unknown', reason: 'Keine Attestation-Kette übermittelt' };
+      // Fail-closed: Nur eine wirklich geprüfte Attestation darf "verified" sein.
+      if (attestationResult.verified !== true && attestationResult.status === 'verified') {
+        attestationResult.status = 'failed';
+      }
       const attestationStatus = attestationResult.status;
       // Die Sicherheitsstufe des Schlüssels stammt aus der attestierten
       // KeyDescription, sofern eine gültige Attestation vorliegt. Die vom
@@ -640,6 +708,10 @@ function createTimeTrackingRouter(options) {
         [deviceId, deviceName, appVersion, publicKeyPem, metadata.androidId, metadata.manufacturer,
          metadata.model, metadata.androidVersion, metadata.securityPatch, keySecurityLevel,
          attestationStatus, attestation]
+      );
+      await client.query(
+        `UPDATE time_tracking_device_auth_challenges SET consumed_at=now() WHERE id=$1 AND consumed_at IS NULL`,
+        [attestationChallengeId]
       );
       await client.query(
         `UPDATE time_tracking_device_auth_challenges SET consumed_at=now() WHERE id=$1`,
