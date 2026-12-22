@@ -1026,6 +1026,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<View>(R.id.adminPanel).visibility = View.VISIBLE
+        // Das Terminal-Panel ausblenden: beide belegen die volle Höhe,
+        // sonst läge die Verwaltung unterhalb des sichtbaren Bereichs.
+        findViewById<View>(R.id.terminalPanel).visibility = View.GONE
         findViewById<TextView>(R.id.adminTitle).text = "Verwaltung"
         findViewById<TextView>(R.id.adminSubtitle).text =
             "Angemeldet als ${data.optString("role")} · Sitzung läuft nach Inaktivität ab"
@@ -1159,6 +1162,9 @@ class MainActivity : AppCompatActivity() {
     private fun closeAdminView() {
         adminSession = null
         findViewById<View>(R.id.adminPanel).visibility = View.GONE
+        // Terminal wieder einblenden und Status neu laden.
+        findViewById<View>(R.id.terminalPanel).visibility = View.VISIBLE
+        refreshTerminalStatus()
         findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
     }
 
