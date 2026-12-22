@@ -48,7 +48,13 @@ Stand: 22.12.2026 · Geprüft gegen den Quellcode (`server/time-tracking/time-tr
 | 8 | Ausweis-Aktion als Disposition/Objektleitung | **403** |
 | 9 | Ohne Admin-Sitzung | **401** |
 
-Nicht simuliert (bräuchte ein reales gesperrtes Terminal): gesperrtes/widerrufenes Gerät. Das ist durch `terminalDeviceAuth` abgedeckt – ein gesperrtes Gerät wird dort mit 403 abgewiesen (bestehender Code, bereits getestet in `time-tracking-device-enrollment.test.js`).
+Gesperrtes Terminal (Xiaomi 24117RN76E, live beobachtet): Das Gerät zeigt „Gerät: gesperrt“ und
+liest keine NFC-Ausweise mehr. Da der Admin-Modus einen Ausweis-Scan voraussetzt, lässt er sich
+auf einem gesperrten Terminal gar nicht erst öffnen – Buchungen und Verwaltungsaktionen sind damit
+doppelt verwehrt (Oberfläche und `terminalDeviceAuth` mit 403, siehe
+`time-tracking-device-enrollment.test.js`).
+Nicht live durchgespielt: eine bereits bestehende Admin-Sitzung auf einem Terminal, das währenddessen
+gesperrt wird – das deckt die erneute Statusprüfung bei jeder Aktion ab.
 
 ## 5. Testergebnisse
 
