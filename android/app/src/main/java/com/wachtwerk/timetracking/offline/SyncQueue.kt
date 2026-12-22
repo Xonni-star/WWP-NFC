@@ -16,20 +16,12 @@ object SyncQueue {
 
     suspend fun enqueue(context: Context, operationId: String, payload: JSONObject) {
         val dao = OfflineDatabase.get(context).pendingOperations()
-        // Monotonic sequence so the server can detect out-of-order batches
-        // and so the queue keeps the order in which the badges were scanned.
-        val sequenceNo = (dao.maxSequenceNo() ?: 0L) + 1L
-        dao.insert(
-            PendingOperation(
-                operationId = operationId,
-                payloadJson = payload.toString(),
-                status = "pending",
-                createdAt = System.currentTimeMillis(),
-                deviceStatus = "device_bound",
-                serverStatus = "not_confirmed",
-                sequenceNo = sequenceNo
-            )
-        )
+        // Dieselbe Operation darf nur EINMAL in der Warteschlange stehen - auch
+        // wenn derselbe Scan erneut verarbeitet wird (Operation-ID ist stabil).
+        if (dao.exists(operationId) > 0) return
+        // Fortlaufende Sequenznummer, atomar in der Datenbank vergeben:
+        // spaetere Buchungen koennen fruehere nie ueberholen.
+        dao.insertWithNextSequence(operationId, payload.toString(), System.currentTimeMillis())
     }
 
     suspend fun pendingCount(context: Context): Int =

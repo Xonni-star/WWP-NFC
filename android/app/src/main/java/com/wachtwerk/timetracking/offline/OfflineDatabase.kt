@@ -59,6 +59,19 @@ interface PendingOperationDao {
     @Query("SELECT MAX(sequenceNo) FROM pending_operations")
     suspend fun maxSequenceNo(): Long?
 
+    // Naechste Sequenznummer atomar: MAX+1 in einer einzigen Anweisung.
+    // Zwei parallele Scans koennen so nicht dieselbe Nummer bekommen.
+    @Query("INSERT INTO pending_operations (operationId, payloadJson, status, createdAt, deviceStatus, serverStatus, sequenceNo) SELECT :operationId, :payloadJson, 'pending', :createdAt, 'device_bound', 'not_confirmed', COALESCE(MAX(sequenceNo), 0) + 1 FROM pending_operations")
+    suspend fun insertWithNextSequence(operationId: String, payloadJson: String, createdAt: Long)
+
+    // Offene und konfliktbehaftete Buchungen (fuer die Anzeige).
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE status IN ('pending','conflict','rejected')")
+    suspend fun openCount(): Int
+
+    // Wurde diese Operation-ID schon einmal angelegt? (gegen doppelte Scans)
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE operationId = :operationId")
+    suspend fun exists(operationId: String): Int
+
     // Rejected operations are kept briefly for the terminal log, then pruned.
     @Query("DELETE FROM pending_operations WHERE status = 'conflict' AND createdAt < :cutoff")
     suspend fun deleteOldConflicts(cutoff: Long)

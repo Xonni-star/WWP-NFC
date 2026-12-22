@@ -42,9 +42,18 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
                 val accepted = httpStatus in 200..299 && (status == "accepted" || item.optBoolean("duplicate"))
 
                 if (accepted) {
-                    // The server receipt is the confirmation; do not keep a
-                    // growing trail of confirmed operations on the device.
-                    dao.delete(operationId)
+                    // Das Server-Receipt ist der Nachweis: erst als bestaetigt
+                    // markieren (mit Receipt-ID), dann aufraeumen. Eine lokale
+                    // Buchung gilt nie ohne Serverantwort als bestaetigt.
+                    dao.update(
+                        operation.copy(
+                            status = "confirmed",
+                            serverStatus = "accepted",
+                            receiptId = item.optString("eventId").ifBlank { operation.receiptId },
+                            serverResponse = item.toString(),
+                            lastAttemptAt = System.currentTimeMillis()
+                        )
+                    )
                 } else {
                     // Only transient server errors are retried. Deterministic
                     // rejections (no shift, invalid state, no location, ...)
@@ -79,7 +88,21 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             if (handled.size != payloadById.size) shouldRetry = true
             dao.deleteConfirmed()
             if (shouldRetry) Result.retry() else Result.success()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            // Gesperrtes/widerrufenes Geraet: nicht wie ein Netzfehler behandeln.
+            // Die Warteschlange bleibt erhalten (nichts wird geloescht), die
+            // Buchungen werden zur Pruefung zurueckgehalten.
+            val httpStatus = (error as? TimeTrackingApi.ApiException)?.httpStatus
+            if (httpStatus == 401 || httpStatus == 403) {
+                SyncQueue.recordLastError("Gerät nicht freigegeben: Buchungen zur Prüfung zurückgehalten")
+                pending.forEach { operation ->
+                    if (operation.status == "pending") {
+                        dao.update(operation.copy(status = "conflict", serverStatus = "device_rejected",
+                            errorCode = "device_not_authorized", lastAttemptAt = System.currentTimeMillis()))
+                    }
+                }
+                return Result.failure()
+            }
             Result.retry()
         }
     }

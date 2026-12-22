@@ -23,8 +23,10 @@ test('a booking is queued on any server/network failure, not only on HTTP 5xx', 
 });
 
 test('queued operations carry an incrementing sequence number and keep their order', () => {
-  assert.match(queue, /sequenceNo/);
-  assert.match(queue, /maxSequenceNo/);
+  assert.match(queue, /sequenceNo|insertWithNextSequence/);
+  // Die Sequenz wird atomar in der Datenbank vergeben (MAX+1 in einer Anweisung),
+  // damit zwei parallele Scans nie dieselbe Nummer erhalten.
+  assert.match(dao, /COALESCE\(MAX\(sequenceNo\), 0\) \+ 1/);
   assert.match(dao, /ORDER BY sequenceNo/);
 });
 
