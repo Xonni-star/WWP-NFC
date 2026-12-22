@@ -542,7 +542,7 @@
     const exportActions=`<button class="btn" data-action="print-time-report">▣ Drucken</button><button class="btn" data-action="export-time-csv">⇩ CSV</button><button class="btn" data-action="export-time-pdf">▣ PDF</button>`;
     const ownActions=isEmployee()?`<button class="btn btn-primary" data-action="request-time-correction">＋ Zeitkorrektur beantragen</button>${exportActions}`:exportActions;
     const manualBookingAction=staff&&['management','admin','dispatcher','site_lead'].includes(currentRole())?'<button class="btn" data-action="manual-time-event">＋ Nachbuchung</button>':'';
-    const managementActions=staff&&['management','admin'].includes(currentRole())?'<button class="btn" data-action="new-time-tag">＋ NFC-Tag</button><button class="btn" data-action="new-time-account">＋ Zeitkonto</button>':'';
+    const managementActions=staff&&['management','admin'].includes(currentRole())?'<button class="btn" data-action="new-time-tag">＋ NFC-Tag</button><button class="btn" data-action="new-time-account">＋ Zeitkonto</button><button class="btn" data-action="time-settings">⚙ Zeiterfassungs-Einstellungen</button>':'';
     return `${pageTitle('ZEITERFASSUNG','Zeiterfassung','Serverbestätigte Kommen-/Gehen-/Pausenbuchungen, Geräte und Korrekturen.',`${managementActions}${manualBookingAction}${ownActions}`)}
       ${scopeHint()}
       ${staff?`<div class="grid stats-grid">
@@ -831,6 +831,18 @@
         }
       }
       if(existing)state.employees=state.employees.map(x=>x.id===existing.id?obj:x);else state.employees.push(obj);save();closeModal();render();toast(existing?'Mitarbeiterprofil aktualisiert.':'Mitarbeiter angelegt.');
+    }else if(modalMode?.type==='time-settings'){
+      // Nur die Pausen-Einstellung aendern; die uebrigen Serverwerte bleiben.
+      (async()=>{
+        try{
+          const currentRes=await fetch('/api/admin/settings');
+          const current=(await currentRes.json().catch(()=>({}))).settings||{};
+          const res=await fetch('/api/admin/settings',{method:'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({...current,breakAutoCheckoutMinutes:Number(v.breakAutoCheckoutMinutes)})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Einstellung konnte nicht gespeichert werden');
+          closeModal();render();toast('Zeiterfassungs-Einstellung gespeichert.');
+        }catch(err){toast(err.message||'Einstellung konnte nicht gespeichert werden',true);}
+      })();
     }else if(modalMode?.type==='user'){
       const existing=(state.users||[]).find(x=>x.id===modalMode.id);
       if((state.users||[]).some(x=>x.email.toLocaleLowerCase('de-DE')===v.email.trim().toLocaleLowerCase('de-DE')&&x.id!==modalMode.id)){toast('Diese Login-E-Mail ist bereits vergeben.',true);return;}
@@ -1238,6 +1250,19 @@
           if(emp)employeeForm(emp);else render();
           toast('Buchung geloescht.');
         }catch(err){toast(err.message||'Buchung konnte nicht geloescht werden',true);}
+      })();
+      break;
+    }
+    case'time-settings':{
+      // Einstellungen der Zeiterfassung (Verwaltung): automatisches Ausbuchen.
+      (async()=>{
+        try{
+          const res=await fetch('/api/admin/settings');
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Einstellungen konnten nicht geladen werden');
+          const minutes=data.settings?.breakAutoCheckoutMinutes ?? 30;
+          showModal('Zeiterfassungs-Einstellungen',`<div class="form-grid"><div class="form-field wide"><label for="f-breakAuto">Automatisch ausbuchen nach Pause (Minuten)</label><input id="f-breakAuto" name="breakAutoCheckoutMinutes" type="number" min="0" max="480" value="${minutes}"><div class="form-help">Ist eine Pause länger als diese Zeit, wird der Mitarbeiter automatisch ausgebucht (0 = aus). Der Server entscheidet anhand seiner eigenen Buchungszeiten – die Uhr des Terminals zählt nicht mit.</div></div></div>`,'Speichern',{type:'time-settings'});
+        }catch(err){toast(err.message||'Einstellungen konnten nicht geladen werden',true);}
       })();
       break;
     }

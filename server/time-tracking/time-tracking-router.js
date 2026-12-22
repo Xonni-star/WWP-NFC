@@ -15,7 +15,8 @@ const {
   canTransitionDeviceStatus
 } = require('./device-security');
 const { verifyAttestation } = require('./attestation');
-const { breakReminder } = require('./break-reminder');
+const { getServerSettings } = require('../settings');
+const { breakReminder, shouldAutoCheckOut } = require('./break-reminder');
 const { CHECK_IN_LEAD_MINUTES, minutesBeforeShiftStart, isEarlyCheckInAllowed, shiftStartIso } = require('./shift-window');
 
 const ACCEPTED_EVENTS = new Set(['check_in', 'break_start', 'break_end', 'check_out']);
@@ -1526,23 +1527,58 @@ function createTimeTrackingRouter(options) {
         const openBreak = await client.query(
           `WITH last_state AS (
              SELECT DISTINCT ON (employee_id)
-                    employee_id, state_after,
+                    employee_id, id AS event_id, state_after,
                     COALESCE(effective_time, server_time) AS at_time
                FROM time_tracking_events
               WHERE site_id=$1 AND status='accepted'
               ORDER BY employee_id, COALESCE(effective_time, server_time) DESC, server_time DESC
            )
-           SELECT at_time AS started_at
+           SELECT event_id, at_time AS started_at
              FROM last_state
             WHERE state_after='on_break'
             ORDER BY at_time ASC
             LIMIT 1`,
           [device.site_id]
         );
-        const breakInfo = breakReminder(
+        let breakInfo = breakReminder(
           openBreak.rows.length ? 'on_break' : null,
           openBreak.rows[0]?.started_at
         );
+        // Automatisches Ausbuchen nach zu langer Pause (Einstellung in der
+        // Zeiterfassung, Standard 30 Minuten). Der Server bucht selbst aus -
+        // mit derselben Buchung wie ein manuelles Gehen, damit der
+        // Stundenzettel stimmt.
+        let autoCheckedOutAt = null;
+        try {
+          const autoLimit = Number((await getServerSettings(pool, false)).breakAutoCheckoutMinutes);
+          if (openBreak.rows.length && shouldAutoCheckOut('on_break', openBreak.rows[0].started_at, new Date().toISOString(), autoLimit)) {
+            const employeeId = (await client.query(
+              `SELECT employee_id FROM time_tracking_events WHERE id=$1`, [openBreak.rows[0].event_id])).rows[0]?.employee_id;
+            if (employeeId) {
+              await lockEmployee(client, employeeId);
+              const latestForEmployee = await latestEvent(client, employeeId);
+              if (latestForEmployee?.state_after === 'on_break') {
+                const id = crypto.randomUUID();
+                const operationId = 'auto-break-' + id;
+                const hash = sha256(operationId);
+                const at = new Date().toISOString();
+                await client.query(
+                  `INSERT INTO time_tracking_events
+                     (id,operation_id,payload_hash,sequence_no,employee_id,site_id,shift_id,device_id,tag_id,event_type,client_time,server_time,effective_time,state_after,status,source)
+                   VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8,'check_out',$9,$9,$9,'checked_out','accepted','auto_break_limit')`,
+                  [id, operationId, hash, employeeId, latestForEmployee.site_id, latestForEmployee.shift_id || null,
+                   latestForEmployee.device_id, latestForEmployee.tag_id, at]);
+                await client.query(
+                  'INSERT INTO audit_log (actor_id,action,detail) VALUES (NULL,$1,$2)',
+                  ['time_tracking_auto_checkout', { eventId: id, employeeId, at, reason: `Pause laenger als ${autoLimit} Minuten`, limitMinutes: autoLimit }]);
+                autoCheckedOutAt = at;
+                breakInfo = { ...breakInfo, overdue: false, autoCheckedOut: true };
+              }
+            }
+          }
+        } catch (autoError) {
+          console.error('Automatisches Ausbuchen fehlgeschlagen:', autoError.message);
+        }
         res.json({
           ok: true,
           serverTime: new Date().toISOString(),

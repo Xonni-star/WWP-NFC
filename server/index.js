@@ -317,10 +317,19 @@ app.put('/api/admin/settings', requireSession(true), requireCsrf, requireSameOri
     if (smtpUser && !body.smtpPass && !body.clearSmtpPass && !current.hasSmtpPass) {
       return res.status(400).json({ error: 'Für den SMTP-Benutzer fehlt das Passwort' });
     }
+    // Automatisches Ausbuchen nach zu langer Pause: 0 bis 480 Minuten (0 = aus).
+    const breakAutoRaw = body.breakAutoCheckoutMinutes;
+    const breakAutoCheckoutMinutes = breakAutoRaw === undefined || breakAutoRaw === null || breakAutoRaw === ''
+      ? current.breakAutoCheckoutMinutes
+      : Number(breakAutoRaw);
+    if (!Number.isInteger(breakAutoCheckoutMinutes) || breakAutoCheckoutMinutes < 0 || breakAutoCheckoutMinutes > 480) {
+      return res.status(400).json({ error: 'Automatisches Ausbuchen muss zwischen 0 (aus) und 480 Minuten liegen' });
+    }
     const settings = await saveServerSettings(pool, {
       publicUrl, smtpHost, smtpPort, smtpSecure: Boolean(body.smtpSecure), smtpUser,
       smtpPass: String(body.smtpPass || ''), clearSmtpPass: Boolean(body.clearSmtpPass),
-      mailFrom, mailFromName: String(body.mailFromName || '').trim()
+      mailFrom, mailFromName: String(body.mailFromName || '').trim(),
+      breakAutoCheckoutMinutes
     });
     res.json({ ok: true, settings: { ...settings, effectivePublicUrl: settings.publicUrl || process.env.PUBLIC_ORIGIN || '', smtpConfigured: Boolean(smtpConfig({ ...settings, smtpPass: '' })) } });
   } catch (err) { next(err); }

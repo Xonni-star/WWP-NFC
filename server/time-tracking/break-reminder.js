@@ -43,4 +43,25 @@ function breakReminder(stateAfter, breakStart, now = new Date().toISOString()) {
   };
 }
 
-module.exports = { breakReminder, BREAK_REMINDER_MINUTES, BREAK_REMINDER_MAX_HOURS };
+// Automatisches Ausbuchen nach einer zu langen Pause.
+//
+// Vom Betreiber gewuenscht: Ist eine Pause laenger als die eingestellte Zeit
+// (Standard 30 Minuten), gilt der Mitarbeiter als ausgebucht - die Pause
+// endet damit automatisch.
+//
+// Regeln:
+//  - 0 oder leer schaltet die Funktion ab.
+//  - Der Server entscheidet (servergestempelte Buchungszeiten), nie die Handy-Uhr.
+//  - Es wird hoechstens einmal ausgebucht: ist der letzte Zustand bereits
+//    checked_out, passiert nichts mehr.
+function shouldAutoCheckOut(stateAfter, breakStart, now, limitMinutes) {
+  const limit = Number(limitMinutes);
+  if (!Number.isFinite(limit) || limit <= 0) return false;
+  if (stateAfter !== 'on_break' || !breakStart) return false;
+  const started = Date.parse(breakStart);
+  const reference = Date.parse(now || new Date().toISOString());
+  if (!Number.isFinite(started) || !Number.isFinite(reference)) return false;
+  return reference - started >= limit * 60000;
+}
+
+module.exports = { breakReminder, shouldAutoCheckOut, BREAK_REMINDER_MINUTES, BREAK_REMINDER_MAX_HOURS };
