@@ -129,6 +129,9 @@ Geräte-ID); das Xiaomi diente als Testgerät.
 ## 11. Offene Punkte und Restrisiken
 
 - Der alte Geräteeintrag des Xiaomi (vor dem Test) bleibt aktiv – bewusst nicht geändert.
-- `ANDROID_SIGNING_SHA256` muss in der Produktionsumgebung **verbindlich** gesetzt
-  sein – fehlt er, prüft der Server den Signatur-Digest nicht.
+- `ANDROID_SIGNING_SHA256` ist jetzt in der Produktionskonfiguration gesetzt
+  (Digest der Release-APK: `2e01701c…2943`). Fehlt der Wert, prüft der Server
+  den Signatur-Digest nicht – deshalb muss er bei jedem Schlüsselwechsel angepasst werden.
+  Konsequenz: Nur noch die Release-APK verteilen; die Debug-APK (Debug-Schlüssel)
+  kann sich mit gesetztem Digest nicht mehr registrieren.
 - Das Update der gepinnten Google-Attestation-Roots ist ein manueller, dokumentierter Vorgang.
