@@ -398,7 +398,6 @@
                 android:id="@+id/breakStartButton"
                 style="@style/WwpActionButton"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
                 android:layout_marginBottom="7dp"
                 android:text="Pause gehen"
                 android:contentDescription="Pause beginnen"
@@ -408,7 +407,6 @@
                 android:id="@+id/breakEndButton"
                 style="@style/WwpActionButton"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
                 android:text="Aus Pause kommen"
                 android:contentDescription="Pause beenden"
                 android:enabled="false" />
