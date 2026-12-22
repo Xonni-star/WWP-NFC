@@ -761,7 +761,9 @@ function createTimeTrackingRouter(options) {
         'POST /api/time-tracking/terminal/admin/identify',
         'POST /api/time-tracking/terminal/admin/login',
         'GET /api/time-tracking/terminal/admin/overview',
-        'POST /api/time-tracking/terminal/admin/action'
+        'POST /api/time-tracking/terminal/admin/action',
+        // Schluesselrotation: bestehender Geraeteschluessel autorisiert den Wechsel.
+        'POST /api/time-tracking/terminal/key/rotate'
       ]);
       if (!deviceId || !allowedTargets.has(`${method} ${requestPath}`) || !/^[a-f0-9]{64}$/.test(bodyHash)) {
         return res.status(400).json({ error: 'Ungültiges Authentifizierungsziel', code: 'invalid_auth_target' });
@@ -1911,6 +1913,102 @@ function createTimeTrackingRouter(options) {
         [session.userId, 'time_tracking_device_terminal_' + action, { deviceId: id, status }]);
       return res.json({ ok: true, id, status });
     } catch (error) { next(error); }
+  });
+
+  // ---- Schlüsselrotation -------------------------------------------------
+  // Ein bereits registriertes Terminal kann seinen Keystore-Schlüssel
+  // erneuern (z. B. nach einem App-Update), ohne Geräte-ID, Objektzuordnung
+  // oder Freigabestatus zu verlieren.
+  //
+  // Ablauf (alles in einer Transaktion):
+  //  1. Der Aufruf ist mit dem BESTEHENDEN Geräteschlüssel signiert
+  //     (terminalDeviceAuth).
+  //  2. Der neue öffentliche Schlüssel und die Attestation-Kette kommen mit.
+  //  3. Die Attestation wird gegen die Rotations-Challenge geprüft
+  //     (purpose 'attestation', an die Geräte-ID gebunden).
+  //  4. Signatur-Digest und App-Version werden geprüft.
+  //  5. Erst dann wird public_key_pem atomar ersetzt; die Challenge wird
+  //     verbraucht. Schlägt etwas fehl, bleibt der alte Schlüssel gültig.
+  router.post('/terminal/key/rotate', terminalDeviceAuth, async (req, res, next) => {
+    const client = await pool.connect();
+    try {
+      const deviceId = safeText(req.get('x-device-id'), 100).toLowerCase();
+      const attestationChallengeId = safeText(req.body?.attestationChallengeId, 100);
+      const newPublicKeyInput = safeText(req.body?.publicKey, 8192);
+      const attestationChain = Array.isArray(req.body?.attestationChain)
+        ? req.body.attestationChain.slice(0, 8).map((c) => safeText(c, 16000)) : [];
+      if (!attestationChallengeId || !newPublicKeyInput) {
+        return res.status(400).json({ error: 'Neuer Schlüssel und Attestation-Challenge sind erforderlich' });
+      }
+      const newPublicKey = parseDevicePublicKey(newPublicKeyInput);
+      if (!newPublicKey) return res.status(400).json({ error: 'Ungültiger neuer Geräteschlüssel', code: 'invalid_public_key' });
+
+      await client.query('BEGIN');
+      const device = (await client.query(
+        'SELECT id,public_key_pem,security_status,status,activation_status FROM time_tracking_devices WHERE id=$1 FOR UPDATE',
+        [deviceId])).rows[0];
+      if (!device) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Gerät nicht gefunden' }); }
+      if (device.security_status !== 'active' || device.status !== 'active') {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Gerät ist nicht aktiv', code: 'device_not_active' });
+      }
+
+      // Rotations-Challenge prüfen (einmalig, frisch, gerätegebunden).
+      const challenge = (await client.query(
+        `SELECT id, nonce FROM time_tracking_device_auth_challenges
+          WHERE id=$1 AND device_id=$2 AND purpose='attestation'
+            AND consumed_at IS NULL AND expires_at>now() FOR UPDATE`,
+        [attestationChallengeId, deviceId])).rows[0];
+      if (!challenge) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'Rotations-Challenge fehlt, abgelaufen oder bereits verwendet', code: 'rotation_challenge_invalid' });
+      }
+
+      const attestationResult = attestationChain.length
+        ? verifyAttestation({
+            chain: attestationChain,
+            challenge: challenge.nonce,
+            expectedChallenge: challenge.nonce,
+            packageName: 'com.wachtwerk.timetracking',
+            signingDigest: process.env.ANDROID_SIGNING_SHA256 || null
+          })
+        : { status: 'unsupported', verified: false, securityLevel: 'unknown', reason: 'Keine Attestation-Kette übermittelt' };
+      if (!attestationResult.verified) {
+        await client.query('ROLLBACK');
+        return res.status(401).json({
+          error: 'Attestation des neuen Schlüssels fehlgeschlagen: ' + (attestationResult.reason || attestationResult.status),
+          code: 'rotation_attestation_failed'
+        });
+      }
+      const versionCheck = checkAndroidVersion(attestationResult.appVersionCode ?? req.body?.versionCode);
+      if (!versionCheck.ok) {
+        await client.query('ROLLBACK');
+        return res.status(426).json({ error: versionCheck.reason, code: versionCheck.code });
+      }
+
+      // Atomarer Wechsel: nur der öffentliche Schlüssel ändert sich.
+      await client.query(
+        'UPDATE time_tracking_devices SET public_key_pem=$2, key_security_level=$3, attestation_status=$4, updated_at=now() WHERE id=$1',
+        [deviceId, newPublicKey.export({ type: 'spki', format: 'pem' }).toString(),
+         attestationResult.securityLevel, attestationResult.status]);
+      await client.query(
+        'UPDATE time_tracking_device_auth_challenges SET consumed_at=now() WHERE id=$1 AND consumed_at IS NULL',
+        [attestationChallengeId]);
+      await client.query(
+        'INSERT INTO audit_log (actor_id,action,detail) VALUES (NULL,$1,$2)',
+        ['time_tracking_device_key_rotated', {
+          deviceId, attestationChallengeId,
+          securityLevel: attestationResult.securityLevel,
+          previousKeySha256: crypto.createHash('sha256').update(String(device.public_key_pem)).digest('hex').slice(0, 16)
+        }]);
+      await client.query('COMMIT');
+      res.json({ ok: true, deviceId, securityLevel: attestationResult.securityLevel });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client.release();
+    }
   });
 
   router.post('/terminal/device/info', terminalDeviceAuth, async (req, res, next) => {

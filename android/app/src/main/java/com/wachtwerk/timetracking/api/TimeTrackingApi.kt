@@ -111,6 +111,43 @@ class TimeTrackingApi(private val context: Context) {
         }
     }
 
+    // Schlüsselrotation: neuer Keystore-Schlüssel mit frischer Server-Challenge,
+    // signiert vom BESTEHENDEN Schlüssel. Erst nach Serverbestätigung wird der
+    // neue Schlüssel übernommen; bei Fehlern bleibt der alte gültig.
+    fun rotateDeviceKey(): JSONObject {
+        requireHttps()
+        val deviceId = identity.deviceId()
+        val attestation = requestJson(
+            "POST",
+            "/api/time-tracking/devices/enrollment/attestation-challenge",
+            JSONObject().put("deviceId", deviceId).toString()
+        )
+        val attestationChallengeId = attestation.optString("challengeId")
+        if (attestationChallengeId.isBlank()) throw IllegalStateException("Attestation-Challenge fehlt")
+        val challengeBytes = runCatching {
+            Base64.decode(attestation.optString("challenge"), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        }.getOrNull()
+        identity.createRotationKey(challengeBytes)
+        try {
+            val newPublicKey = identity.rotationPublicKeyBase64Url()
+            val chain = JSONArray().apply { identity.rotationAttestationChain().forEach { put(it) } }
+            val result = terminalMutation(
+                "POST",
+                "/api/time-tracking/terminal/key/rotate",
+                JSONObject()
+                    .put("attestationChallengeId", attestationChallengeId)
+                    .put("publicKey", newPublicKey)
+                    .put("attestationChain", chain)
+                    .toString()
+            )
+            identity.finishRotation()
+            return result
+        } catch (error: Exception) {
+            identity.abortRotation()
+            throw error
+        }
+    }
+
     fun terminalStatus(): JSONObject = terminalMutation("GET", "/api/time-tracking/terminal/status", null)
 
     fun updateDeviceInfo(): JSONObject {

@@ -57,6 +57,64 @@ class DeviceIdentity(private val context: Context, private val auth: AuthSession
         generator.generateKeyPair()
     }
 
+    // ---- Schlüsselrotation -------------------------------------------------
+    // Der neue Schlüssel wird unter einem eigenen Alias erzeugt. Der alte
+    // Schlüssel bleibt gültig, bis die Rotation vom Server bestätigt ist –
+    // bei einem Fehler ist das Terminal also weiter nutzbar.
+    private val rotationAlias = "wachtwerk_device_signing_key_rotation"
+
+    fun hasPendingRotationKey(): Boolean = runCatching {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        store.containsAlias(rotationAlias)
+    }.getOrDefault(false)
+
+    // Erzeugt den neuen Schlüssel mit der Server-Challenge (Attestation).
+    fun createRotationKey(attestationChallenge: ByteArray?) {
+        runCatching {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(rotationAlias)
+        }
+        val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+        val builder = KeyGenParameterSpec.Builder(rotationAlias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && attestationChallenge != null) {
+            builder.setAttestationChallenge(attestationChallenge)
+        }
+        generator.initialize(builder.build())
+        generator.generateKeyPair()
+    }
+
+    fun rotationPublicKeyBase64Url(): String {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val encoded = store.getCertificate(rotationAlias)?.publicKey?.encoded
+            ?: throw IllegalStateException("Öffentlicher Schlüssel der Rotation fehlt")
+        return Base64.encodeToString(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+
+    fun rotationAttestationChain(): List<String> = runCatching {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getCertificateChain(rotationAlias) ?: emptyArray()).map { certificate ->
+            Base64.encodeToString(certificate.encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        }
+    }.getOrDefault(emptyList())
+
+    // Übernimmt den neuen Schlüssel erst nach erfolgreicher Serverbestätigung.
+    fun finishRotation() {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val newEntry = store.getEntry(rotationAlias, null) ?: throw IllegalStateException("Rotationsschlüssel fehlt")
+        store.setEntry(alias, newEntry, null)
+        store.deleteEntry(rotationAlias)
+        auth.setAttestationRequested(true)
+    }
+
+    // Verwirft einen nicht bestätigten Rotationsschlüssel.
+    fun abortRotation() {
+        runCatching {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(rotationAlias)
+        }
+    }
+
     private fun deleteKeyPair() {
         runCatching {
             KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)

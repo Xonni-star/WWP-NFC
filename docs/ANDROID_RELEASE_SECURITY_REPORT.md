@@ -84,10 +84,15 @@ das ist eine Einstellung im GitHub-Konto und nicht im Repository ablegbar.
 - **Schlüsselrotation:** Der Auftrag verlangt eine sichere Rotation, wenn die
   Attestation nur die Version zum Zeitpunkt der Schlüsselerstellung nachweist.
   Das ist hier der Fall (die Attestation steckt im Keystore-Schlüssel).
-  Eine vollständige Rotationsstrecke (alter Schlüssel autorisiert den Wechsel,
-  neue Challenge, atomarer Wechsel) ist **noch nicht umgesetzt** – sie ist ein
-  eigener Entwicklungsschritt und wird als offen dokumentiert.
-  Bereits registrierte Terminals funktionieren weiter (keine Neuinstallation nötig).
+  **Umgesetzt:** `POST /terminal/key/rotate` – der bestehende Geräteschlüssel
+  autorisiert den Wechsel, die neue Attestation wird bytegenau gegen eine
+  frische, gerätegebundene Challenge geprüft (plus Signatur-Digest und
+  App-Version), und erst danach wird `public_key_pem` atomar ersetzt. Geräte-ID,
+  Objektzuordnung und Freigabestatus bleiben erhalten; bei Fehlern bleibt der
+  alte Schlüssel gültig. Im Terminal erzeugt `DeviceIdentity.createRotationKey`
+  den neuen Schlüssel unter einem eigenen Alias, `finishRotation` übernimmt ihn
+  erst nach Serverbestätigung, `abortRotation` verwirft ihn sonst.
+  Regressionstest: `test/key-rotation.test.js`.
 
 ## 9. Testergebnisse
 
@@ -106,7 +111,6 @@ aber YAML-geprüft.
 
 ## 10. Offene Sicherheitsrisiken
 
-- **Schlüsselrotation** für bereits registrierte Terminals noch nicht umgesetzt (siehe Abschnitt 8).
 - GitHub-Secrets müssen im Environment `android-production` noch hinterlegt werden.
 - Die Version stammt in der Attestation aus `AttestationApplicationId`; ein Client ohne diese Angabe fällt auf den übermittelten `versionCode` zurück (serverseitig geprüft, aber schwächer).
 - Der alte Xiaomi-Geräteeintrag aus dem Attestation-Test bleibt aktiv (bewusst nicht geändert).
