@@ -26,6 +26,12 @@ function createMemoryPool(overrides = {}) {
     if (statement === 'begin' || statement === 'commit' || statement === 'rollback' ||
         statement.startsWith('savepoint ') || statement.startsWith('rollback to savepoint ') ||
         statement.startsWith('release savepoint ') || statement.startsWith('delete from time_tracking_device_auth_challenges') || statement.startsWith('delete from time_tracking_tag_challenges')) return { rows: [] };
+    if (statement.startsWith('select id, nonce from time_tracking_device_auth_challenges where id=$1 and device_id=$2 and purpose=\'attestation\'')) {
+      const record = challenges.get(params[0]);
+      return { rows: record && record.purpose === 'attestation' && record.device_id === params[1] && !record.consumed_at
+        && (!record.expires_at || record.expires_at > new Date())
+        ? [{ id: params[0], nonce: record.nonce }] : [] };
+    }
     if (statement.includes('select id from time_tracking_devices where id=$1')) {
       return { rows: devices.has(params[0]) ? [{ id: params[0] }] : [] };
     }
@@ -117,23 +123,24 @@ function createMemoryPool(overrides = {}) {
       return { rows: row ? [{ ...row }] : [] };
     }
     if (statement.startsWith('insert into time_tracking_device_auth_challenges')) {
-      if (statement.includes("'enrollment'")) {
-        challenges.set(params[0], {
-          id: params[0], device_id: params[1], purpose: 'enrollment', nonce: params[2],
-          public_key_pem: params[3], metadata: JSON.parse(params[4]), consumed_at: null
-        });
-      } else {
-        challenges.set(params[0], {
-          id: params[0], device_id: params[1], purpose: 'request', nonce: params[2],
-          request_method: params[3], request_path: params[4], request_body_hash: params[5], consumed_at: null
-        });
-      }
+      challenges.set(params[0], statement.includes("'request'")
+        ? { id: params[0], device_id: params[1], purpose: 'request', nonce: params[2],
+            request_method: params[3], request_path: params[4], request_body_hash: params[5], consumed_at: null,
+            expires_at: new Date(Date.now() + 45000) }
+        : { id: params[0], device_id: params[1],
+            // Attestation wird mit der Nichtce der Registrierung angelegt.
+            purpose: statement.includes("'attestation'") ? 'attestation' : 'enrollment',
+            nonce: params[2], public_key_pem: params[3],
+            metadata: typeof params[4] === 'string' && params[4].trim().startsWith('{') ? JSON.parse(params[4]) : {},
+            consumed_at: null, expires_at: new Date(Date.now() + 300000) });
       return { rows: [] };
     }
     if (statement.includes('select * from time_tracking_device_auth_challenges')) {
       const row = challenges.get(params[0]);
-      const purpose = statement.includes("purpose='enrollment'") ? 'enrollment' : 'request';
-      return { rows: row && row.device_id === params[1] && row.purpose === purpose && !row.consumed_at ? [{ ...row }] : [] };
+      const purpose = statement.includes("purpose='enrollment'") ? 'enrollment'
+        : statement.includes("purpose='attestation'") ? 'attestation' : 'request';
+      return { rows: row && row.device_id === params[1] && row.purpose === purpose && !row.consumed_at
+        && (!row.expires_at || row.expires_at > new Date()) ? [{ ...row }] : [] };
     }
     if (statement.startsWith('insert into time_tracking_devices')) {
       devices.set(params[0], {
@@ -241,9 +248,16 @@ test('enrollment starts pending, proves private-key possession, and consumes its
   const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One', appVersion: '1.0' });
 
   try {
+    // Schritt 1: Attestation-Challenge (dieselbe wird später bytegenau geprüft).
+    const attestationResponse = await fetch(`${server.baseUrl}/api/time-tracking/devices/enrollment/attestation-challenge`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw })
+    });
+    assert.equal(attestationResponse.status, 200);
+    const attestation = await attestationResponse.json();
     const challengeResponse = await fetch(`${server.baseUrl}/api/time-tracking/devices/enrollment/challenge`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw, metadata })
+      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw, metadata, attestationChallengeId: attestation.challengeId })
     });
     assert.equal(challengeResponse.status, 201);
     const challenge = await challengeResponse.json();
@@ -280,9 +294,15 @@ test('pending device can read its authenticated status but cannot use its challe
   const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One' });
 
   try {
+    // Schritt 1: Attestation-Challenge; Schritt 2 verweist darauf.
+    const attestationResponse = await fetch(`${server.baseUrl}/api/time-tracking/devices/enrollment/attestation-challenge`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw })
+    });
+    const attestation = await attestationResponse.json();
     const enrollmentChallengeResponse = await fetch(`${server.baseUrl}/api/time-tracking/devices/enrollment/challenge`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw, metadata })
+      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw, metadata, attestationChallengeId: attestation.challengeId })
     });
     const enrollmentChallenge = await enrollmentChallengeResponse.json();
     const proof = enrollmentProofMessage({ deviceId, challengeId: enrollmentChallenge.challengeId, nonce: enrollmentChallenge.nonce, publicKey: publicKeyRaw, metadata });
@@ -328,9 +348,15 @@ test('device manager must approve before activation; blocking is reversible and 
   const metadata = normalizeDeviceMetadata({ manufacturer: 'Acme', model: 'Phone One' });
 
   try {
+    // Schritt 1: Attestation-Challenge; Schritt 2 verweist darauf.
+    const attestationResponse = await fetch(`${server.baseUrl}/api/time-tracking/devices/enrollment/attestation-challenge`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw })
+    });
+    const attestation = await attestationResponse.json();
     const request = await fetch(`${server.baseUrl}/api/time-tracking/devices/enrollment/challenge`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw, metadata })
+      body: JSON.stringify({ deviceId, publicKey: publicKeyRaw, metadata, attestationChallengeId: attestation.challengeId })
     });
     const challenge = await request.json();
     const proof = enrollmentProofMessage({ deviceId, challengeId: challenge.challengeId, nonce: challenge.nonce, publicKey: publicKeyRaw, metadata });
