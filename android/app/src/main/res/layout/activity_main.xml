@@ -400,6 +400,10 @@
                 android:layout_width="0dp"
                 android:layout_weight="1"
                 android:layout_marginEnd="7dp"
+                android:singleLine="false"
+                android:maxLines="3"
+                android:autoSizeTextType="none"
+                android:ellipsize="none"
                 android:text="Pause gehen"
                 android:contentDescription="Pause beginnen"
                 android:enabled="false" />
@@ -410,7 +414,11 @@
                 android:layout_width="0dp"
                 android:layout_weight="1"
                 android:layout_marginStart="7dp"
-                android:text="Weiter"
+                android:singleLine="false"
+                android:maxLines="3"
+                android:autoSizeTextType="none"
+                android:ellipsize="none"
+                android:text="Aus Pause kommen"
                 android:contentDescription="Pause beenden"
                 android:enabled="false" />
         </LinearLayout>
