@@ -2024,14 +2024,22 @@ function createTimeTrackingRouter(options) {
     }
     const action = determineTerminalNextAction(previous?.state_after || null, requestedAction);
     if (action.requestedRejected) {
+      // Klar sagen, was jetzt möglich ist, statt nur abzulehnen: Der Vorschlag
+      // "Pause beginnen" bei gedrücktem Kommen verwirrt (es wird nichts gebucht).
+      const possible = action.allowedActions
+        .map((a) => ({ check_in: 'Kommen', break_start: 'Pause beginnen', break_end: 'Pause beenden', check_out: 'Gehen' }[a] || a))
+        .join(' oder ');
+      const reason = requestedAction === 'check_in'
+        ? (previous?.state_after === 'on_break'
+          ? 'Sie sind in der Pause'
+          : 'Sie sind bereits eingebucht')
+        : requestedAction === 'break'
+          ? 'Sie sind nicht eingebucht'
+          : 'Sie sind nicht eingebucht';
       return {
         httpStatus: 409,
         code: 'requested_action_not_allowed',
-        error: requestedAction === 'check_in'
-          ? 'Kommen nicht möglich: Der Mitarbeiter ist bereits eingebucht.'
-          : requestedAction === 'break'
-            ? 'Pause nicht möglich: Der Mitarbeiter ist nicht eingebucht.'
-            : 'Gehen nicht möglich: Der Mitarbeiter ist nicht eingebucht.',
+        error: `${reason} – möglich ist: ${possible}.`,
         state: previous?.state_after || null,
         nextAction: action.nextAction,
         allowedActions: action.allowedActions
