@@ -2050,7 +2050,11 @@ function createTimeTrackingRouter(options) {
       await client.query('BEGIN');
       await lockEmployee(client, employeeId);
       const previous = await latestEvent(client, employeeId);
-      if (!isValidTransition(previous?.state_after || null, eventType)) {
+      // Ein neuer Schichttag beginnt wieder mit Kommen (auch beim Nachbuchen):
+      // Maßgeblich ist der GEBUCHTE Zeitpunkt, nicht wann die Buchung erfasst wird.
+      const newShiftDay = previous?.state_after === 'checked_out' &&
+        startsNewShiftDay(previous?.effective_time, eventTime.iso);
+      if (!isValidTransition(previous?.state_after || null, eventType, { newShiftDay })) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Buchungsart passt nicht zum aktuellen Zustand des Mitarbeiters', state: previous?.state_after || null });
       }
