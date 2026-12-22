@@ -16,7 +16,7 @@ const {
 } = require('./device-security');
 const { verifyAttestation } = require('./attestation');
 const { getServerSettings } = require('../settings');
-const { verifyPin, isValidPinFormat, isLocked, nextFailureState } = require('./admin-access');
+const { verifyPin, hashPin, isValidPinFormat, isLocked, nextFailureState } = require('./admin-access');
 const { breakReminder, shouldAutoCheckOut } = require('./break-reminder');
 const { CHECK_IN_LEAD_MINUTES, minutesBeforeShiftStart, isEarlyCheckInAllowed, shiftStartIso } = require('./shift-window');
 
@@ -1222,11 +1222,20 @@ function createTimeTrackingRouter(options) {
                label=COALESCE($3,label),
                site_id=CASE WHEN $4::boolean THEN $5 ELSE site_id END,
                employee_id=CASE WHEN $6::boolean THEN $7 ELSE employee_id END,
+               is_admin=CASE WHEN $8::boolean THEN $9 ELSE is_admin END,
+               admin_user_id=CASE WHEN $8::boolean THEN $10 ELSE admin_user_id END,
+               admin_pin_hash=CASE WHEN $8::boolean AND $11::text IS NOT NULL THEN $11 ELSE admin_pin_hash END,
+               admin_failed_attempts=CASE WHEN $8::boolean THEN 0 ELSE admin_failed_attempts END,
+               admin_locked_until=CASE WHEN $8::boolean THEN NULL ELSE admin_locked_until END,
                updated_at=now()
          WHERE id=$1`,
         [id, status || null, req.body?.label === undefined ? null : safeText(req.body.label, 200),
          Object.prototype.hasOwnProperty.call(req.body || {}, 'siteId'), req.body?.siteId ? safeText(req.body.siteId, 100) : null,
-         Object.prototype.hasOwnProperty.call(req.body || {}, 'employeeId'), req.body?.employeeId ? safeText(req.body.employeeId, 100) : null]
+         Object.prototype.hasOwnProperty.call(req.body || {}, 'employeeId'), req.body?.employeeId ? safeText(req.body.employeeId, 100) : null,
+         Object.prototype.hasOwnProperty.call(req.body || {}, 'isAdmin'),
+         Boolean(req.body?.isAdmin),
+         req.body?.adminUserId ? safeText(req.body.adminUserId, 100) : null,
+         req.body?.adminPin ? hashPin(String(req.body.adminPin)) : null]
       );
       await pool.query(
         'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
@@ -1702,10 +1711,13 @@ function createTimeTrackingRouter(options) {
       const devices = (await pool.query(
         `SELECT id,name,status,security_status,site_id,last_seen_at FROM time_tracking_devices ORDER BY created_at DESC LIMIT 50`)).rows;
       const tags = (await pool.query(
-        `SELECT id,status,employee_id,site_id,label,is_admin FROM time_tracking_tags ORDER BY created_at DESC LIMIT 100`)).rows;
+        `SELECT id,status,employee_id,site_id,label,is_admin,admin_user_id FROM time_tracking_tags ORDER BY created_at DESC LIMIT 100`)).rows;
       const discoveries = (await pool.query(
         `SELECT tag_id,scan_count,last_seen_at FROM time_tracking_tag_discoveries ORDER BY last_seen_at DESC LIMIT 50`)).rows;
-      res.json({ ok: true, role: session.role, devices, tags, discoveries });
+      const employees = (await pool.query(
+        `SELECT id, data->>'first' AS first, data->>'last' AS last, data->>'number' AS number
+           FROM employees ORDER BY data->>'last'`)).rows;
+      res.json({ ok: true, role: session.role, devices, tags, discoveries, employees });
     } catch (error) { next(error); }
   });
 
@@ -1720,6 +1732,18 @@ function createTimeTrackingRouter(options) {
       if (!id || !['tag', 'device'].includes(target)) return res.status(400).json({ error: 'Ziel und ID erforderlich' });
       if (!['management', 'admin', 'site_lead', 'dispatcher'].includes(session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       if (target === 'tag') {
+        if (action === 'assign') {
+          // Ausweis einem Mitarbeiter zuordnen (leere ID entfernt die Zuordnung).
+          const employeeId = safeText(req.body?.employeeId, 100) || null;
+          if (employeeId) {
+            const exists = await pool.query('SELECT id FROM employees WHERE id=$1', [employeeId]);
+            if (!exists.rows.length) return res.status(404).json({ error: 'Mitarbeiter nicht gefunden' });
+          }
+          await pool.query('UPDATE time_tracking_tags SET employee_id=$2, updated_at=now() WHERE id=$1', [id, employeeId]);
+          await pool.query('INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+            [session.userId, 'time_tracking_tag_assigned_terminal', { tagId: id, employeeId }]);
+          return res.json({ ok: true, id, employeeId });
+        }
         if (!['lock', 'unlock'].includes(action)) return res.status(400).json({ error: 'Unbekannte Aktion' });
         const status = action === 'lock' ? 'suspended' : 'active';
         const { rowCount } = await pool.query('UPDATE time_tracking_tags SET status=$2, updated_at=now() WHERE id=$1', [id, status]);

@@ -148,6 +148,12 @@ class TimeTrackingApi(private val context: Context) {
         return terminalMutation("POST", "/api/time-tracking/terminal/admin/action", body, adminSession)
     }
 
+    // Ausweis einem Mitarbeiter zuordnen (leere ID entfernt die Zuordnung).
+    fun adminAssignTag(adminSession: String, id: String, employeeId: String): JSONObject {
+        val body = JSONObject().put("target", "tag").put("id", id).put("action", "assign").put("employeeId", employeeId).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/admin/action", body, adminSession)
+    }
+
     private fun terminalMutation(method: String, path: String, bodyText: String?, adminSession: String? = null): JSONObject {
         requireHttps()
         val deviceId = auth.deviceId()

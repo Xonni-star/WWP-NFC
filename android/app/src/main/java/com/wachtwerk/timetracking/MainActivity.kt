@@ -1027,6 +1027,40 @@ class MainActivity : AppCompatActivity() {
                     labels += "Ausweis $id${if (isAdminTag) " [Admin]" else ""} (${status}) – ${if (lock) "sperren" else "freigeben"}"
                     handlers += { adminAction("tag", id, if (lock) "lock" else "unlock") }
                 }
+                // Ausweise einem Mitarbeiter zuordnen (am Terminal direkt möglich).
+                val employees = data.optJSONArray("employees") ?: org.json.JSONArray()
+                for (i in 0 until tags.length()) {
+                    val t = tags.getJSONObject(i)
+                    val id = t.optString("id")
+                    val assigned = t.optString("employee_id")
+                    labels += "Ausweis $id – Mitarbeiter zuordnen${if (assigned.isNotBlank()) " (aktuell: $assigned)" else ""}"
+                    handlers += {
+                        val names = ArrayList<String>()
+                        val ids = ArrayList<String>()
+                        names += "– keine Zuordnung –"; ids += ""
+                        for (j in 0 until employees.length()) {
+                            val e = employees.getJSONObject(j)
+                            names += "${e.optString("first")} ${e.optString("last")} (${e.optString("number")})"
+                            ids += e.optString("id")
+                        }
+                        androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Ausweis $id zuordnen")
+                            .setItems(names.toTypedArray()) { d2, which ->
+                                d2.dismiss()
+                                lifecycleScope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            TimeTrackingApi(this@MainActivity).adminAssignTag(adminSession ?: "", id, ids[which])
+                                        }
+                                        findViewById<TextView>(R.id.statusText).text = "Zuordnung gespeichert."
+                                        openAdminView()
+                                    } catch (error: Exception) {
+                                        findViewById<TextView>(R.id.statusText).text = "Zuordnung fehlgeschlagen: ${error.message}"
+                                    }
+                                }
+                            }.show()
+                    }
+                }
                 findViewById<TextView>(R.id.statusText).text =
                     "Admin-Modus aktiv (${data.optString("role")}) – läuft nach Inaktivität ab."
                 androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
