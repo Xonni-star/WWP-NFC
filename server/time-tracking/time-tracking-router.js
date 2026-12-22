@@ -1211,6 +1211,13 @@ function createTimeTrackingRouter(options) {
   router.patch('/tags/:id', authedMutation, async (req, res, next) => {
     try {
       if (!['management', 'admin'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Tag-Verwaltungsberechtigung' });
+      // Admin-Ausweise (PIN fuer die Verwaltung am Terminal) darf ausschliesslich
+      // ein Administrator setzen oder aendern - unabhaengig von der Oberflaeche.
+      const touchesAdmin = ['isAdmin', 'adminPin', 'adminUserId']
+        .some((key) => Object.prototype.hasOwnProperty.call(req.body || {}, key));
+      if (touchesAdmin && req.session.role !== 'admin') {
+        return res.status(403).json({ error: 'Nur ein Administrator darf Admin-Ausweise vergeben' });
+      }
       const id = safeText(req.params.id, 200);
       const status = req.body?.status;
       if (status && !['active', 'suspended', 'disabled'].includes(status)) return res.status(400).json({ error: 'Ungültiger Tagstatus' });
@@ -1732,6 +1739,11 @@ function createTimeTrackingRouter(options) {
       if (!id || !['tag', 'device'].includes(target)) return res.status(400).json({ error: 'Ziel und ID erforderlich' });
       if (!['management', 'admin', 'site_lead', 'dispatcher'].includes(session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       if (target === 'tag') {
+        // Admin-Ausweise darf nur ein Administrator veraendern.
+        const adminField = await pool.query('SELECT is_admin FROM time_tracking_tags WHERE id=$1', [id]);
+        if (adminField.rows[0]?.is_admin && session.role !== 'admin') {
+          return res.status(403).json({ error: 'Admin-Ausweise darf nur ein Administrator ändern' });
+        }
         if (action === 'assign') {
           // Ausweis einem Mitarbeiter zuordnen (leere ID entfernt die Zuordnung).
           const employeeId = safeText(req.body?.employeeId, 100) || null;

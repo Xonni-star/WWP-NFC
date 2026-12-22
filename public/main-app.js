@@ -685,6 +685,8 @@
   // Admin-Ausweis pflegen: markiert einen Ausweis fuer die Verwaltung am
   // Terminal (PIN-Abfrage). Die PIN wird nur als Hash gespeichert.
   function adminTagFields(tag){
+    // Nur ein Administrator darf Admin-Ausweise vergeben (der Server prueft es zusaetzlich).
+    if(currentRole()!=='admin')return '';
     const accounts=(state.users||[]).filter(u=>['admin','management','dispatcher','site_lead'].includes(u.role));
     return `<div class="form-field wide"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="f-isAdmin" name="isAdmin" ${tag.is_admin?'checked':''}> Admin-Ausweis (Verwaltung am Terminal)</label><div class="form-help">Nur Admin-Ausweise lösen am Terminal die PIN-Abfrage aus. Die PIN wird als Hash gespeichert und nie angezeigt.</div></div><div class="form-field"><label for="f-adminPin">Admin-PIN (leer = unverändert)</label><input id="f-adminPin" name="adminPin" type="password" inputmode="numeric" minlength="4" maxlength="12" autocomplete="new-password"></div><div class="form-field"><label for="f-adminUserId">Admin-Konto</label><select id="f-adminUserId" name="adminUserId"><option value="">– kein Konto –</option>${accounts.map(u=>`<option value="${safe(u.id)}" ${tag.admin_user_id===u.id?'selected':''}>${safe(u.name)} (${safe(u.role)})</option>`).join('')}</select></div>`;
   }
