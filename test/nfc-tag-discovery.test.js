@@ -81,9 +81,9 @@ test('the terminal offers separate Pause start/end buttons and never books witho
     path.join(repo, 'android', 'app', 'src', 'main', 'res', 'layout', 'activity_main.xml'),
     'utf8'
   );
-  // Zwei getrennte Knöpfe, untereinander: Pause gehen und aus Pause kommen.
+  // Zwei getrennte Knöpfe nebeneinander: Pause gehen und Weiter (Pause beenden).
   assert.match(layout, /android:id="@\+id\/breakStartButton"[\s\S]*?android:text="Pause gehen"/);
-  assert.match(layout, /android:id="@\+id\/breakEndButton"[\s\S]*?android:text="Aus Pause kommen"/);
+  assert.match(layout, /android:id="@\+id\/breakEndButton"[\s\S]*?android:text="Weiter"/);
   const scanHandler = activity.slice(activity.indexOf('private fun handleTag'), activity.indexOf('private fun terminalActionLabel'));
   // The scan must abort before submitting when no action was selected.
   const guard = scanHandler.indexOf('pendingRequestedAction == null');

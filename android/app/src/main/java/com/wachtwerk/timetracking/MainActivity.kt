@@ -338,7 +338,7 @@ class MainActivity : AppCompatActivity() {
             "check_in" -> getString(R.string.action_hint_check_in)
             "check_out" -> getString(R.string.action_hint_check_out)
             "break_start" -> "Pause gehen – jetzt Ausweis vorhalten."
-            "break_end" -> "Aus Pause kommen – jetzt Ausweis vorhalten."
+            "break_end" -> "Pause beenden (Weiter) – jetzt Ausweis vorhalten."
             else -> getString(R.string.action_hint_auto)
         }
         val enabled = terminalReady
