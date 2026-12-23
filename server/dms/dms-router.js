@@ -379,6 +379,83 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     } catch (err) { next(err); }
   });
 
+  // --- Ordner -------------------------------------------------------------
+  // Ordner sind optional: Ein Dokument kann auch ohne Ordner existieren.
+  // Loeschen ist nur moeglich, wenn weder Unterordner noch Dokumente darin sind.
+  router.get('/folders', authed, async (req, res, next) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT f.id, f.name, f.parent_id, f.scope,
+                (SELECT count(*)::int FROM dms_folders c WHERE c.parent_id=f.id) AS children,
+                (SELECT count(*)::int FROM dms_documents d WHERE d.folder_id=f.id AND d.deleted_at IS NULL) AS documents
+         FROM dms_folders f ORDER BY f.name`);
+      res.json({ folders: rows });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/folders', ...mutation, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canManageDocuments(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const name = String(req.body?.name || '').trim().slice(0, 100);
+      if (!name) return res.status(400).json({ error: 'Name fehlt' });
+      const parentId = req.body?.parentId || null;
+      if (parentId && !(await pool.query('SELECT 1 FROM dms_folders WHERE id=$1', [parentId])).rows.length) {
+        return res.status(400).json({ error: 'Übergeordneter Ordner existiert nicht' });
+      }
+      const folderId = id('folder');
+      await pool.query('INSERT INTO dms_folders (id, name, parent_id, scope, created_by) VALUES ($1,$2,$3,$4,$5)',
+        [folderId, name, parentId, String(req.body?.scope || 'allgemein').slice(0, 30), user.id]);
+      await writeAudit(pool, { user, action: 'folder_create', detail: { folderId, name } });
+      res.status(201).json({ id: folderId, name });
+    } catch (err) { next(err); }
+  });
+
+  router.patch('/folders/:id', ...mutation, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canManageDocuments(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const name = String(req.body?.name || '').trim().slice(0, 100);
+      if (!name) return res.status(400).json({ error: 'Name fehlt' });
+      const result = await pool.query('UPDATE dms_folders SET name=$2 WHERE id=$1', [req.params.id, name]);
+      if (!result.rowCount) return res.status(404).json({ error: 'Ordner nicht gefunden' });
+      await writeAudit(pool, { user, action: 'folder_rename', detail: { folderId: req.params.id, name } });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.delete('/folders/:id', ...mutation, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canManageDocuments(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const children = (await pool.query('SELECT count(*)::int n FROM dms_folders WHERE parent_id=$1', [req.params.id])).rows[0].n;
+      const documents = (await pool.query('SELECT count(*)::int n FROM dms_documents WHERE folder_id=$1', [req.params.id])).rows[0].n;
+      if (children || documents) {
+        return res.status(409).json({ error: `Ordner ist nicht leer (${children} Unterordner, ${documents} Dokumente).` });
+      }
+      const result = await pool.query('DELETE FROM dms_folders WHERE id=$1', [req.params.id]);
+      if (!result.rowCount) return res.status(404).json({ error: 'Ordner nicht gefunden' });
+      await writeAudit(pool, { user, action: 'folder_delete', detail: { folderId: req.params.id } });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  // Dokument einem Ordner zuweisen (oder aus dem Ordner nehmen).
+  router.put('/documents/:id/folder', ...mutation, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'edit');
+      if (!auth) return;
+      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const folderId = req.body?.folderId || null;
+      if (folderId && !(await pool.query('SELECT 1 FROM dms_folders WHERE id=$1', [folderId])).rows.length) {
+        return res.status(400).json({ error: 'Ordner existiert nicht' });
+      }
+      await pool.query('UPDATE dms_documents SET folder_id=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, folderId, auth.user.id]);
+      await writeAudit(pool, { user: auth.user, action: 'folder_assign', documentId: req.params.id, detail: { folderId } });
+      res.json({ ok: true, folderId });
+    } catch (err) { next(err); }
+  });
+
   // --- Schlagworte -------------------------------------------------------
   router.put('/documents/:id/tags', ...mutation, async (req, res, next) => {
     try {

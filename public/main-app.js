@@ -655,6 +655,7 @@
   let dmsSiteFiles = { sites: [] };
   let dmsDeadlines = [];
   let dmsApprovals = [];
+  let dmsFolders = [];
   async function loadDms(){
     try{
       const [list, overview] = await Promise.all([
@@ -671,12 +672,22 @@
       if(dmsTab==='sites'){const r=await fetch('/api/dms/site-files');dmsSiteFiles=r.ok?await r.json():{sites:[]};}
       const dl=await fetch('/api/dms/deadlines?days=60');dmsDeadlines=dl.ok?(await dl.json()).deadlines||[]:[];
       const ap=await fetch('/api/dms/approvals');dmsApprovals=ap.ok?(await ap.json()).approvals||[]:[];
+      const fo=await fetch('/api/dms/folders');dmsFolders=fo.ok?(await fo.json()).folders||[]:[];
     }catch(err){ toast(err.message || 'DMS konnte nicht geladen werden', true); }
   }
   function dmsBadge(status){
     const map = { entwurf: ['Entwurf','orange'], pruefung: ['In Prüfung','orange'], freigegeben: ['Freigegeben','green'], abgelehnt: ['Abgelehnt','red'], archiviert: ['Archiviert','gray'] };
     const [label, color] = map[status] || [status, 'gray'];
     return pill(label, color);
+  }
+  function dmsFoldersPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Ordner</h2><p>Optionale Struktur für Ihre Dokumente. Ein Ordner kann nur gelöscht werden, wenn er leer ist.</p></div>
+      <button class="btn btn-primary" data-action="dms-new-folder">＋ Ordner</button></div>
+      <div class="data-table-wrap"><table><thead><tr><th>ORDNER</th><th>DOKUMENTE</th><th>UNTERORDNER</th><th></th></tr></thead><tbody>
+      ${dmsFolders.map(f=>`<tr><td><b>${safe(f.name)}</b></td><td>${f.documents}</td><td>${f.children}</td>
+        <td><button class="btn btn-sm" data-action="dms-rename-folder" data-id="${safe(f.id)}" data-name="${safe(f.name)}">Umbenennen</button>
+        <button class="btn btn-sm" data-action="dms-delete-folder" data-id="${safe(f.id)}">Löschen</button></td></tr>`).join('') || '<tr><td colspan="4">Noch keine Ordner.</td></tr>'}
+      </tbody></table></div></section>`;
   }
   function dmsApprovalsPanel(){
     return `<section class="panel mt-22"><div class="panel-head"><div><h2>Freigaben</h2><p>Eingereichte Dokumente warten auf eine unabhängige Entscheidung. Der Einreicher kann nicht selbst entscheiden.</p></div></div>
@@ -733,11 +744,12 @@
       <div class="role-card"><h3>${o.expiring || 0}</h3><p>laufen bald ab</p></div>
     </div>
     <div class="button-row my-10-14">
-      ${[['documents','Dokumente'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['approvals','Freigaben'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
+      ${[['documents','Dokumente'],['folders','Ordner'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['approvals','Freigaben'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
     </div>
     ${dmsTab==='customers' ? dmsCustomersPanel() : ''}
     ${dmsTab==='personal' ? dmsPersonalPanel() : ''}
     ${dmsTab==='approvals' ? dmsApprovalsPanel() : ''}
+    ${dmsTab==='folders' ? dmsFoldersPanel() : ''}
     ${dmsTab==='sites' ? dmsSiteFilesPanel() : ''}
     ${dmsDeadlinesPanel()}
     <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>${dmsTab==='archive' ? 'Archiv' : 'Dokumente'}</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
@@ -1346,6 +1358,44 @@
           toast(`Backup hochgeladen: ${data.rows} Datensätze aus ${data.tables} Tabellen.`);
           await loadBackupList();
         }catch(err){toast(err.message||'Hochladen fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'dms-new-folder':{
+      const name=prompt('Name des Ordners:');
+      if(!name||!name.trim())break;
+      (async()=>{
+        try{
+          const res=await fetch('/api/dms/folders',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({name})});
+          const data=(await readJson(res));
+          if(!res.ok)throw new Error(data.error||'Ordner konnte nicht angelegt werden');
+          toast('Ordner angelegt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-rename-folder':{
+      const name=prompt('Neuer Name:', el.dataset.name||'');
+      if(!name||!name.trim())break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/folders/${encodeURIComponent(idv)}`,{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({name})});
+          const data=(await readJson(res));
+          if(!res.ok)throw new Error(data.error||'Umbenennen fehlgeschlagen');
+          toast('Ordner umbenannt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-delete-folder':{
+      if(!confirm('Ordner wirklich löschen?'))break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/folders/${encodeURIComponent(idv)}`,{method:'DELETE',headers:{'X-CSRF-Token':csrfToken}});
+          const data=(await readJson(res));
+          if(!res.ok)throw new Error(data.error||'Löschen fehlgeschlagen');
+          toast('Ordner gelöscht.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
       })();
       break;
     }
