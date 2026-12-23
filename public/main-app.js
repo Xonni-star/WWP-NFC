@@ -72,6 +72,12 @@
   const greeting=()=>{const h=new Date().getHours();const name=(currentUser().name||'').trim().split(/\s+/)[0]||'zusammen';const [text,icon]=h>=5&&h<11?['Guten Morgen','☀️']:h>=11&&h<18?['Guten Tag','👋']:['Guten Abend','🌙'];return `${text}, ${safe(name)} <span class="fs-23">${icon}</span>`;};
   const page=document.querySelector('#page'), modalRoot=document.querySelector('#modal-root'), toastRoot=document.querySelector('#toast-root');
   const safe=(s='')=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // Antwort als JSON lesen - auch wenn der Server HTML oder nichts liefert.
+  // Verhindert "JSON.parse: unexpected character" im Browser bei Fehlerseiten.
+  async function readJson(res){
+    try{ return await res.json(); }
+    catch(_){ return {}; }
+  }
   const save=()=>{
     if(!csrfToken) return;
     clearTimeout(saveTimer);
@@ -81,7 +87,7 @@
         if(res.status===409){toast('Der Stand wurde zwischenzeitlich geändert. Bitte Seite neu laden.',true);return;}
         if(res.status===401){location.href='/';return;}
         if(!res.ok){const data=await res.json().catch(()=>({}));toast(data.error||'Speichern fehlgeschlagen.',true);return;}
-        const data=await res.json();appVersion=data.version;
+        const data=(await readJson(res));appVersion=data.version;
       }catch(_){toast('Server nicht erreichbar. Änderungen nicht gespeichert.',true);}
     },250);
   };
@@ -379,7 +385,7 @@
     try{
       const res=await fetch('/api/admin/settings');
       if(!res.ok)return;
-      const data=await res.json();
+      const data=(await readJson(res));
       serverSettings=data.settings||null;
       fillServerForm();
     }catch(_){}
@@ -452,7 +458,7 @@
     try{
       const res=await fetch('/api/time-tracking/bootstrap');
       if(!res.ok)return;
-      const data=await res.json();
+      const data=(await readJson(res));
       state.timeTracking=data;
       const dashboardRes=await fetch('/api/time-tracking/reports/dashboard');
       if(dashboardRes.ok)state.timeTracking.dashboard=await dashboardRes.json();
@@ -487,7 +493,7 @@
     try{
       const res=await fetch(`/api/time-tracking/reports/monthly${query}`);
       if(!res.ok)return null;
-      const data=await res.json();
+      const data=(await readJson(res));
       const employeeFilter=employeeId||(isEmployee()?currentUser().employeeId:null);
       if(employeeFilter)data.summary=(data.summary||[]).filter(s=>s.employeeId===employeeFilter);
       if(employeeId)state.timeTracking.employeeReport={employeeId,data};
@@ -517,7 +523,7 @@
   async function refreshBusinessState(){
     const res=await fetch('/api/bootstrap');
     if(!res.ok)return;
-    const data=await res.json();
+    const data=(await readJson(res));
     state=data.state;appVersion=data.version;csrfToken=data.csrfToken;
     state.activeUserId=data.user.id;
     selectedSiteIds=selectedSiteIds.filter(id=>state.sites.some(s=>s.id===id));
@@ -531,7 +537,7 @@
     try{
       const res=await fetch('/api/bootstrap');
       if(!res.ok)return;
-      const data=await res.json();
+      const data=(await readJson(res));
       if(Number(data.version)===Number(previousVersion))return;
       state=data.state;appVersion=data.version;csrfToken=data.csrfToken;
       state.activeUserId=data.user.id;
@@ -1185,7 +1191,7 @@
       if(c.archiveEndpoint){
         try{
           const res=await fetch(c.archiveEndpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({siteId:sid,siteName:site.name,month:snapshot.month,monthLabel:snapshot.monthLabel,createdBy:currentUser().name,recipients:entry.recipients,shiftCount:entry.shiftCount,snapshot})});
-          if(res.ok){const data=await res.json();entry.version=data.version||version;entry.storage='server';entry.serverPath=data.path||'';}
+          if(res.ok){const data=(await readJson(res));entry.version=data.version||version;entry.storage='server';entry.serverPath=data.path||'';}
         }catch(_){/* lokal gespeichert */}
       }
       count++;
@@ -1198,7 +1204,7 @@
     for(const sid of selectedSiteIds){
       try{
         const u=new URL(c.archiveEndpoint,location.href);u.searchParams.set('siteId',sid);u.searchParams.set('month',mk);
-        const res=await fetch(u);if(!res.ok)continue;const data=await res.json();
+        const res=await fetch(u);if(!res.ok)continue;const data=(await readJson(res));
         for(const m of (data.versions||[])){
           if(!state.scheduleArchives.some(a=>a.siteId===m.siteId&&a.month===m.month&&a.version===m.version)){state.scheduleArchives.push({...m,storage:'server'});added++;}
         }
@@ -1227,7 +1233,7 @@
       const data=await res.json().catch(()=>({}));
       if(!res.ok)throw new Error(data.error||'Versand fehlgeschlagen');
       const boot=await fetch('/api/bootstrap');
-      if(boot.ok){const b=await boot.json();state=b.state;appVersion=b.version;render();}
+      if(boot.ok){const b=(await readJson(boot));state=b.state;appVersion=b.version;render();}
       showInfoModal('Versand abgeschlossen',`<p><b>${data.sent||0}</b> E-Mail${data.sent===1?'':'s'} versendet, <b>${data.failed||0}</b> fehlgeschlagen.</p>${data.versions?.length?`<p>${data.versions.length} Objekt-Monat-Version(en) gespeichert.</p>`:''}${data.lastError?`<div class="validation-box critical">Letzter Fehler: ${safe(data.lastError)}</div>`:''}<p class="form-help">SMTP-Zugangsdaten liegen ausschließlich in der Server-Umgebung.</p>`);
     }catch(err){toast(err.message||'Versand fehlgeschlagen.',true);btn.disabled=false;btn.textContent='Jetzt versenden';}
   }
@@ -1248,7 +1254,7 @@
     if(!res.ok){toast(data.error||'Antrag konnte nicht bearbeitet werden.',true);return;}
     appVersion=data.version;
     const boot=await fetch('/api/bootstrap');
-    if(boot.ok){const b=await boot.json();state=b.state;appVersion=b.version;render();}
+    if(boot.ok){const b=(await readJson(boot));state=b.state;appVersion=b.version;render();}
     toast(decision==='genehmigt'?'Antrag genehmigt und serverseitig als Abwesenheit eingetragen.':'Antrag abgelehnt.');
   }
   function action(el){const a=el.dataset.action,idv=el.dataset.id;
@@ -1709,7 +1715,7 @@
       const res=await fetch('/api/bootstrap');
       if(res.status===401||res.status===403){location.href='/';return;}
       if(!res.ok)throw new Error('Bootstrap fehlgeschlagen');
-      const data=await res.json();
+      const data=(await readJson(res));
       state=data.state;appVersion=data.version;csrfToken=data.csrfToken;
       state.activeUserId=data.user.id;
       selectedSiteIds=state.sites[0]?.id?[state.sites[0].id]:[];
