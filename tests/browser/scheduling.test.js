@@ -6,6 +6,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { launch, login, openView, shot, createRunner, BASE_URL } = require('./helpers');
 
+// Wartet, bis das gebuendelte Speichern (PATCH /api/state) abgeschlossen ist:
+// entweder auf die naechste Antwort oder - wenn schon gespeichert wurde -
+// auf einen kurzen Leerlauf. So prueft kein Test die Datenbank vor dem Speichern.
+async function waitForSave(page, timeout = 15000) {
+  const done = page.waitForResponse(
+    (r) => r.url().includes('/api/state') && r.request().method() === 'PATCH',
+    { timeout }
+  ).catch(() => null);
+  const result = await done;
+  if (result) await result.finished().catch(() => {});
+  // Nachlauf: die Ansicht aktualisiert sich direkt nach der Antwort.
+  await page.waitForTimeout(300);
+}
+
 function dbClient() {
   const { Client } = require('../../node_modules/pg');
   const raw = fs.readFileSync(process.env.BROWSER_TEST_ENV || '/home/xonni/.config/wachtwerk/browsertest.env', 'utf8');
@@ -74,7 +88,7 @@ async function run() {
       await shot(page, 'browser-tests', 'dienstplan-schicht-anlegen');
       await page.click('#entity-form button[type=submit]');
       await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
-      await page.waitForTimeout(1500); // Speichern läuft gebündelt
+      await waitForSave(page);
       const row = await dbOne("SELECT id, site_id FROM shifts WHERE data->>'label' = $1", [LABEL]);
       assert.ok(row, 'Schicht ist nicht in der Datenbank');
     });
@@ -96,7 +110,7 @@ async function run() {
       await page.fill('#entity-form [name="reason"]', 'Browser-Test');
       await page.click('#entity-form button[type=submit]');
       await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
-      await page.waitForTimeout(1500);
+      await waitForSave(page);
       const updated = await dbOne("SELECT end_time FROM shifts WHERE id = $1", [testId]);
       assert.equal(String(updated.end_time).slice(0, 5), '17:30');
     });

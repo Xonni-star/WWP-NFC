@@ -6,6 +6,20 @@
 const assert = require('node:assert/strict');
 const { launch, login, openView, shot, createRunner } = require('./helpers');
 
+// Wartet, bis das gebuendelte Speichern (PATCH /api/state) abgeschlossen ist:
+// entweder auf die naechste Antwort oder - wenn schon gespeichert wurde -
+// auf einen kurzen Leerlauf. So prueft kein Test die Datenbank vor dem Speichern.
+async function waitForSave(page, timeout = 15000) {
+  const done = page.waitForResponse(
+    (r) => r.url().includes('/api/state') && r.request().method() === 'PATCH',
+    { timeout }
+  ).catch(() => null);
+  const result = await done;
+  if (result) await result.finished().catch(() => {});
+  // Nachlauf: die Ansicht aktualisiert sich direkt nach der Antwort.
+  await page.waitForTimeout(300);
+}
+
 // Eindeutige Notiz, damit genau MEIN Testeintrag gefunden wird.
 const TEST_NOTE = `Browser-Test ${Date.now()}`;
 const EDITED_NOTE = TEST_NOTE + ' geaendert';
@@ -77,6 +91,8 @@ async function run() {
       EMPLOYEE_ID = await page.inputValue('#entity-form [name="employeeId"]');
       await page.click('#entity-form button[type=submit]');
       await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
+      // Erst wenn der Server das Speichern bestaetigt hat, ist es in der Datenbank.
+      await waitForSave(page);
       await reloadTo('absences');
       await page.waitForFunction(() => document.querySelector('#page')?.innerText.includes('Abwesenheit'), null, { timeout: 15000 });
       await shot(page, 'browser-tests', 'abwesenheit-anlegen');

@@ -7,6 +7,20 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { launch, login, openView, shot, createRunner } = require('./helpers');
 
+// Wartet, bis das gebuendelte Speichern (PATCH /api/state) abgeschlossen ist:
+// entweder auf die naechste Antwort oder - wenn schon gespeichert wurde -
+// auf einen kurzen Leerlauf. So prueft kein Test die Datenbank vor dem Speichern.
+async function waitForSave(page, timeout = 15000) {
+  const done = page.waitForResponse(
+    (r) => r.url().includes('/api/state') && r.request().method() === 'PATCH',
+    { timeout }
+  ).catch(() => null);
+  const result = await done;
+  if (result) await result.finished().catch(() => {});
+  // Nachlauf: die Ansicht aktualisiert sich direkt nach der Antwort.
+  await page.waitForTimeout(300);
+}
+
 const SUFFIX = Date.now().toString(36).toUpperCase();
 const CUSTOMER = `Testkunde ${SUFFIX}`;
 const SITE = `Testobjekt ${SUFFIX}`;
@@ -63,8 +77,7 @@ async function run() {
       await shot(page, 'browser-tests', 'kunde-anlegen');
       await page.click('#entity-form button[type=submit]');
       await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
-      // Das Speichern wird gebuendelt und laeuft kurz nach dem Schliessen.
-      await page.waitForTimeout(1500);
+      await waitForSave(page);
       const row = await dbOne("SELECT id, data->>'name' AS name FROM customers WHERE data->>'name' = $1", [CUSTOMER]);
       assert.ok(row, 'Kunde ist nicht in der Datenbank');
       await page.reload();
@@ -86,7 +99,7 @@ async function run() {
       await page.fill('#entity-form [name="phone"]', '030 123456');
       await page.click('#entity-form button[type=submit]');
       await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
-      await page.waitForTimeout(1500);
+      await waitForSave(page);
       const updated = await dbOne("SELECT data->>'phone' AS phone FROM customers WHERE id = $1", [customer.id]);
       assert.equal(updated?.phone, '030 123456');
     });
@@ -101,7 +114,7 @@ async function run() {
       await page.selectOption('#entity-form [name="customerId"]', customer.id);
       await page.click('#entity-form button[type=submit]');
       await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
-      await page.waitForTimeout(1500);
+      await waitForSave(page);
       const site = await dbOne("SELECT id, customer_id FROM sites WHERE data->>'name' = $1", [SITE]);
       assert.ok(site, 'Objekt ist nicht in der Datenbank');
       assert.equal(site.customer_id, customer.id);
@@ -132,7 +145,7 @@ async function run() {
       await page.click('[data-action="delete-site"]');
       await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
       // Das Speichern ist gebuendelt - nach dem Schliessen kurz warten.
-      await page.waitForTimeout(1500);
+      await waitForSave(page);
       assert.equal(await dbOne('SELECT id FROM sites WHERE id = $1', [site.id]), null);
     });
 
