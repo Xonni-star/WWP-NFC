@@ -34,7 +34,30 @@ const ACCOUNTS = [
   const client = new Client({ connectionString: DATABASE_URL });
   await client.connect();
   try {
-    const siteIds = (await client.query('SELECT id FROM sites ORDER BY id LIMIT 1')).rows.map((r) => r.id);
+    const siteIds = (await client.query('SELECT id FROM sites ORDER BY id LIMIT 1')).rows.map((r) => r.id);    // Für die Tests braucht es mindestens ein aktives Terminal und einen
+    // Ausweis (beide nur in der Testdatenbank). Die Attestation wird hier
+    // NICHT geprüft - das ist der Testsituation geschuldet, nicht der echten
+    // Gerätefreigabe (die bleibt manuell durch einen Administrator).
+    const siteId = siteIds[0];
+    const deviceCount = (await client.query('SELECT count(*)::int AS n FROM time_tracking_devices')).rows[0].n;
+    if (deviceCount === 0) {
+      await client.query(
+        `INSERT INTO time_tracking_devices (id,name,site_id,status,activation_status,security_status)
+         VALUES ($1,$2,$3,'active','active','active')`,
+        ['ci-test-device', 'CI-Testterminal', siteId]
+      );
+      console.log('Testterminal angelegt: ci-test-device');
+    }
+    const tagCount = (await client.query('SELECT count(*)::int AS n FROM time_tracking_tags')).rows[0].n;
+    if (tagCount === 0) {
+      await client.query(
+        `INSERT INTO time_tracking_tags (id,tag_type,site_id,employee_id,status,label)
+         VALUES ($1,'standard',$2,$3,'active','CI-Testausweis')`,
+        ['CITESTTAG0001', siteId, 'e-001']
+      );
+      console.log('Testausweis angelegt: CITESTTAG0001');
+    }
+
     const hash = scryptHash(PASSWORD);
     for (const [id, email, name, role, employeeId, sites] of ACCOUNTS) {
       const siteJson = sites === null ? JSON.stringify(siteIds) : sites;

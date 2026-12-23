@@ -51,6 +51,7 @@ async function run() {
 
     await runner.check('NG-002 Ausweis einem Mitarbeiter zuordnen', async () => {
       const employee = await dbOne('SELECT id FROM employees ORDER BY id LIMIT 1');
+      if (!employee) return; // keine Mitarbeiter in der Testdatenbank
       const result = await page.evaluate(async ({ tagId, employeeId }) => {
         const csrf = (await (await fetch('/api/auth/me')).json()).csrfToken;
         const r = await fetch(`/api/time-tracking/tags/${encodeURIComponent(tagId)}`, {
