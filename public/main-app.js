@@ -30,7 +30,7 @@
     'request-withdraw','request-approve','request-reject','add-shift-model','remove-shift-model','remove-temp-assignment',
     'add-temp-assignment','remove-logo','clear-smtp-pass','clear-highlights','toggle-change-highlight','ack-changes',
     'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account','manual-time-event',
-    'create-backup','restore-backup','delete-backup','activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','rename-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
+    'create-backup','restore-backup','delete-backup','upload-backup','activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','rename-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
     'request-time-correction','approve-time-correction','reject-time-correction'
   ]);
   const isMutatingAction=a=>mutatingActions.has(a);
@@ -369,6 +369,8 @@
     if(!['admin','management'].includes(currentRole()))return '';
     return `<section class="panel settings-panel mt-22"><div class="panel-head"><div><h2>Datenbank-Backup</h2><p>Vollständige Sicherung aller Daten – auch zum Einspielen auf einer neuen Installation.</p></div><button class="btn btn-primary" data-action="create-backup">Backup erstellen</button></div>
     <div class="validation-box warn"><b>Wichtig:</b> Ein Backup enthält personenbezogene Daten und Passwort-Hashes. Es wird nur für angemeldete Administratoren ausgeliefert, nach ${BACKUP_RETENTION_DAYS} Tagen automatisch gelöscht und darf niemals in Git oder in Chats landen.</div>
+    <div class="row-gap8-center mb-6"><input type="file" id="backup-file" accept=".gz,application/gzip" class="mt-0"><button class="btn" data-action="upload-backup">Backup hochladen</button></div>
+    <p class="form-help">Zum Einspielen auf einer neuen Installation: die heruntergeladene <code>.json.gz</code>-Datei auswählen und hochladen. Sie erscheint danach in der Liste und kann dort eingespielt werden.</p>
     <div id="backup-list"><p class="form-help">Backup-Liste wird geladen …</p></div>
     <p class="form-help">Einspielen überschreibt ALLE Daten. Vorher wird automatisch ein Sicherheitsbackup des aktuellen Stands angelegt; scheitert das Einspielen, bleibt alles unverändert.</p></section>`;
   }
@@ -389,7 +391,7 @@
     try{
       const res=await fetch('/api/admin/backup');const data=await res.json().catch(()=>({}));
       if(!res.ok)throw new Error(data.error||'Backup-Liste konnte nicht geladen werden');
-      const items=(data.backups||[]).map(b=>`<div class="row-between-gap10-mb6"><span><b>${safe(b.name)}</b><br><span class="subheading">${fmtChangeTime(b.createdAt)} · ${Math.round(b.sizeBytes/1024)} KB</span></span><span class="row-gap8-center"><button class="btn btn-sm" data-action="download-backup" data-id="${safe(b.name)}">Herunterladen</button><button class="btn btn-sm" data-action="delete-backup" data-id="${safe(b.name)}">Löschen</button></span></div>`).join('');
+      const items=(data.backups||[]).map(b=>`<div class="row-between-gap10-mb6"><span><b>${safe(b.name)}</b><br><span class="subheading">${fmtChangeTime(b.createdAt)} · ${Math.round(b.sizeBytes/1024)} KB</span></span><span class="row-gap8-center"><button class="btn btn-sm" data-action="download-backup" data-id="${safe(b.name)}">Herunterladen</button><button class="btn btn-sm" data-action="restore-backup" data-id="${safe(b.name)}">Einspielen</button><button class="btn btn-sm" data-action="delete-backup" data-id="${safe(b.name)}">Löschen</button></span></div>`).join('');
       box.innerHTML=items||'<p class="form-help">Noch kein Backup vorhanden.</p>';
     }catch(err){box.innerHTML=`<p class="form-help">${safe(err.message)}</p>`;}
   }
@@ -1214,6 +1216,22 @@
       })();
       break;
     }
+    case'upload-backup':{
+      (async()=>{
+        try{
+          const input=document.querySelector('#backup-file');
+          const file=input?.files?.[0];
+          if(!file)throw new Error('Bitte zuerst eine Backup-Datei auswählen.');
+          const res=await fetch('/api/admin/backup/upload',{method:'POST',headers:{'Content-Type':'application/gzip','X-CSRF-Token':csrfToken},body:file});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Hochladen fehlgeschlagen');
+          if(input)input.value='';
+          toast(`Backup hochgeladen: ${data.rows} Datensätze aus ${data.tables} Tabellen.`);
+          await loadBackupList();
+        }catch(err){toast(err.message||'Hochladen fehlgeschlagen',true);}
+      })();
+      break;
+    }
     case'create-backup':{
       (async()=>{
         try{
@@ -1223,6 +1241,21 @@
           toast(`Backup erstellt: ${data.rows} Datensätze aus ${data.tables} Tabellen.`);
           await loadBackupList();
         }catch(err){toast(err.message||'Backup fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'restore-backup':{
+      const sure=prompt(`ACHTUNG: Alle aktuellen Daten werden durch das Backup ersetzt.\nVorher wird automatisch ein Sicherheitsbackup angelegt.\n\nZum Bestätigen WIEDERHERSTELLEN eingeben:`);
+      if(sure!=='WIEDERHERSTELLEN'){toast('Einspielen abgebrochen.',true);break;}
+      (async()=>{
+        try{
+          const res=await fetch(`/api/admin/backup/${encodeURIComponent(idv)}/restore`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({confirm:'WIEDERHERSTELLEN'})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Einspielen fehlgeschlagen');
+          toast(`Backup eingespielt (${data.restored} Datensätze). Sicherheitsbackup: ${data.safetyBackup}`);
+          await refreshBusinessState().catch(()=>{});
+          await loadBackupList();
+        }catch(err){toast(err.message||'Einspielen fehlgeschlagen',true);}
       })();
       break;
     }

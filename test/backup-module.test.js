@@ -119,3 +119,26 @@ async function rowCounts() {
 async function employeeExists(id) {
   return (await pool.query('SELECT 1 FROM employees WHERE id=$1', [id])).rowCount > 0;
 }
+
+test('Hochgeladenes Backup: wird geprueft, gespeichert und ist einspielbar', async () => {
+  // Ein echtes Backup erzeugen, dann wie einen Upload behandeln.
+  const created = await backup.createBackup(pool);
+  const buffer = fs.readFileSync(path.join(tmpDir, created.name));
+  const saved = backup.saveUploadedBackup(buffer);
+  assert.match(saved.name, /^wachtwerk-backup-.*\.json\.gz$/);
+  assert.equal(saved.tables, created.tables);
+  assert.equal(fs.statSync(path.join(tmpDir, saved.name)).mode & 0o777, 0o600);
+  // Und es laesst sich einspielen.
+  const { dump } = backup.readBackup(saved.name);
+  const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+  assert.equal(result.ok, true, result.error);
+});
+
+test('Hochgeladenes Backup: kaputte oder fremde Dateien werden abgewiesen', () => {
+  assert.throws(() => backup.saveUploadedBackup(Buffer.from('kein gzip')), /gzip-JSON/);
+  const foreign = require('zlib').gzipSync(JSON.stringify({ format: 'fremd', tables: {} }));
+  assert.throws(() => backup.saveUploadedBackup(foreign), /Format/);
+  const badTable = require('zlib').gzipSync(JSON.stringify({ format: 'wwp-db-backup-v1', tables: { '../../etc/passwd': { rows: [] } } }));
+  assert.throws(() => backup.saveUploadedBackup(badTable), /Tabellen/);
+  assert.throws(() => backup.saveUploadedBackup(Buffer.alloc(0)), /Leere/);
+});

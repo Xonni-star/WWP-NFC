@@ -107,6 +107,31 @@ function readBackup(name) {
   return { buffer, dump: JSON.parse(zlib.gunzipSync(buffer)) };
 }
 
+// Nimmt eine hochgeladene Backup-Datei an. Geprueft wird VOR dem Speichern:
+// gueltiges gzip, passendes Format und plausible Tabellen - eine kaputte oder
+// fremde Datei darf die Installation nicht erreichen.
+function saveUploadedBackup(buffer) {
+  if (!buffer || !buffer.length) throw new Error('Leere Datei.');
+  if (buffer.length > 200 * 1024 * 1024) throw new Error('Datei ist zu groß (max. 200 MB).');
+  let dump;
+  try {
+    dump = JSON.parse(zlib.gunzipSync(buffer));
+  } catch (_) {
+    throw new Error('Datei ist kein gültiges gzip-JSON-Backup.');
+  }
+  if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {
+    throw new Error('Unbekanntes Backup-Format (erwartet wird ein Backup aus dieser Anwendung).');
+  }
+  const tables = Object.keys(dump.tables);
+  if (!tables.length || !tables.every((t) => /^[a-z_][a-z0-9_]*$/.test(t))) {
+    throw new Error('Backup enthält keine gültigen Tabellen.');
+  }
+  fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
+  const name = backupFileName();
+  fs.writeFileSync(path.join(BACKUP_DIR, name), buffer, { mode: 0o600 });
+  return { name, tables: tables.length, rows: tables.reduce((sum, t) => sum + (dump.tables[t].rows || []).length, 0), createdAt: dump.createdAt };
+}
+
 function deleteBackup(name) {
   const file = path.join(BACKUP_DIR, name);
   if (!/^wachtwerk-backup-[0-9T:-]+Z?\.json\.gz$/.test(name) || !fs.existsSync(file)) return false;
@@ -220,4 +245,4 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
   }
 }
 
-module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, BACKUP_DIR, RETENTION_DAYS };
+module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, BACKUP_DIR, RETENTION_DAYS };

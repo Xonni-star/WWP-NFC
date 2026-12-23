@@ -10,7 +10,7 @@ const path = require('path');
 const { readState, filterStateForUser, applyStatePatch, stripSecrets, scopeFor } = require('./state');
 const { sendMatrices, sendTestMail, smtpConfig } = require('./mail');
 const { getServerSettings, saveServerSettings } = require('./settings');
-const { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, RETENTION_DAYS } = require('./backup');
+const { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, RETENTION_DAYS } = require('./backup');
 const { productionConfigError } = require('./time-tracking/production-config');
 const QRCode = require('qrcode');
 const { generateTotpSecret, verifyTotp } = require('./totp');
@@ -389,6 +389,21 @@ app.post('/api/admin/backup', requireSession(true), requireCsrf, requireSameOrig
     res.status(201).json(result);
   } catch (err) { next(err); }
 });
+
+app.post('/api/admin/backup/upload', requireSession(true), requireCsrf, requireSameOrigin,
+  express.raw({ type: ['application/gzip', 'application/octet-stream', 'application/x-gzip'], limit: '200mb' }),
+  async (req, res, next) => {
+    try {
+      if (!requireBackupAdmin(req, res)) return;
+      const result = saveUploadedBackup(req.body);
+      await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
+        [`backup-upload-${Date.now()}`, JSON.stringify({ kind: 'backup_uploaded', user: req.session.email, name: result.name, rows: result.rows })]);
+      res.status(201).json(result);
+    } catch (err) {
+      if (err && /Backup|Datei|Format|Tabellen/.test(err.message)) return res.status(400).json({ error: err.message });
+      next(err);
+    }
+  });
 
 app.get('/api/admin/backup/:name', requireSession(true), async (req, res, next) => {
   try {
