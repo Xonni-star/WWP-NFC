@@ -638,8 +638,57 @@
         <div class="data-table-wrap"><table><thead><tr><th>ANGELEGT</th><th>MITARBEITER</th><th>GRUND</th><th>ANGEFORDERTE ZEIT</th><th>STATUS</th><th></th></tr></thead><tbody>${correctionRows||'<tr><td colspan="6"><div class="empty-state">Keine Korrekturanträge.</div></td></tr>'}</tbody></table></div>
       </section>`;
   }
-  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,'time-tracking':timeTracking};
-  const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan','sites':'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung'};
+  // --- Dokumentenmanagement (DMS) --------------------------------------
+  // Die Ansicht laedt ihre Daten selbst vom DMS-Endpunkt. Alle Rechte prueft
+  // der Server - hier wird nur ausgeblendet, was ohnehin nicht erlaubt ist.
+  let dmsData = { documents: [], categories: [], overview: null };
+  let dmsFilters = { q: '', status: '', category: '' };
+  async function loadDms(){
+    try{
+      const [list, overview] = await Promise.all([
+        fetch(`/api/dms/documents?${new URLSearchParams(dmsFilters)}`).then(r=>r.ok?r.json():Promise.reject(new Error('Liste konnte nicht geladen werden'))),
+        fetch('/api/dms/overview').then(r=>r.ok?r.json():Promise.reject(new Error('Übersicht konnte nicht geladen werden')))
+      ]);
+      dmsData = { documents: list.documents || [], categories: overview.categories || [], overview };
+    }catch(err){ toast(err.message || 'DMS konnte nicht geladen werden', true); }
+  }
+  function dmsBadge(status){
+    const map = { entwurf: ['Entwurf','orange'], pruefung: ['In Prüfung','orange'], freigegeben: ['Freigegeben','green'], abgelehnt: ['Abgelehnt','red'], archiviert: ['Archiviert','gray'] };
+    const [label, color] = map[status] || [status, 'gray'];
+    return pill(label, color);
+  }
+  function dms(){
+    const o = dmsData.overview || {};
+    const rows = dmsData.documents.map(d=>`<tr>
+      <td><b>${safe(d.titel)}</b><br><span class="subheading">${safe(d.file_name || '')}</span></td>
+      <td>${safe(d.category_name || '–')}</td>
+      <td>${dmsBadge(d.status)}</td>
+      <td>${d.employee_id ? safe(employeeBy(d.employee_id) ? fullName(employeeBy(d.employee_id)) : d.employee_id) : d.site_id ? safe(siteLabel(d.site_id)) : '–'}</td>
+      <td>${d.size_bytes ? Math.round(d.size_bytes/1024) + ' KB' : '–'}</td>
+      <td>${fmtChangeTime(d.updated_at)}</td>
+      <td><button class="btn btn-sm" data-action="dms-details" data-id="${safe(d.id)}">Details</button>
+          <button class="btn btn-sm" data-action="dms-download" data-id="${safe(d.id)}">Herunterladen</button></td>
+    </tr>`).join('');
+    return `${pageTitle('VERWALTUNG','Dokumente','Dokumente, Personal- und Objektakten – zentral, versioniert und mit Rechten.', o.canManage ? '<button class="btn btn-primary" data-action="dms-new">＋ Dokument hochladen</button>' : '')}
+    <div class="role-cards">
+      <div class="role-card"><h3>${o.counts?.freigegeben || 0}</h3><p>freigegeben</p></div>
+      <div class="role-card"><h3>${o.counts?.pruefung || 0}</h3><p>in Prüfung</p></div>
+      <div class="role-card"><h3>${o.pendingApprovals || 0}</h3><p>offene Freigaben</p></div>
+      <div class="role-card"><h3>${o.expiring || 0}</h3><p>laufen bald ab</p></div>
+    </div>
+    <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>Dokumente</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
+      <div class="row-gap8-center mb-6">
+        <input id="dms-search" placeholder="Suchen (Titel, Datei, Beschreibung)" value="${safe(dmsFilters.q)}" class="mt-0">
+        <select id="dms-status" class="mt-0"><option value="">Alle Status</option>${['entwurf','pruefung','freigegeben','abgelehnt','archiviert'].map(s=>`<option value="${s}" ${dmsFilters.status===s?'selected':''}>${s}</option>`).join('')}</select>
+        <select id="dms-category" class="mt-0"><option value="">Alle Kategorien</option>${dmsData.categories.map(c=>`<option value="${safe(c.id)}" ${dmsFilters.category===c.id?'selected':''}>${safe(c.name)}</option>`).join('')}</select>
+        <button class="btn" data-action="dms-filter">Anwenden</button>
+      </div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>KATEGORIE</th><th>STATUS</th><th>ZUGEORDNET</th><th>GRÖSSE</th><th> GEÄNDERT</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Keine Dokumente vorhanden.</td></tr>'}</tbody></table></div>
+    </section>`;
+  }
+
+  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,dms,'time-tracking':timeTracking};
+  const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan','sites':'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung',dms:'Dokumente'};
   function render(){
     if(isEmployee()&&view!=='me'&&view!=='legal')view='me';
     if(!isEmployee()&&view==='me')view='dashboard';
@@ -657,6 +706,7 @@
     document.querySelector('#open-count').textContent=state.shifts.filter(s=>!s.employeeId&&s.date>=ymd(today)&&scopedSiteIds().includes(s.siteId)).length;
     page.innerHTML=((views[view]||dashboard)());
     if(view==='settings'){loadServerSettings();loadBackupList();}
+    if(view==='dms'){loadDms().then(()=>render());}
     // Balkenhoehen aus data-h setzen (CSS kann Attributwerte nicht rechnen; .style per JS ist CSP-konform).
     document.querySelectorAll('.bar[data-h]').forEach(b=>{b.style.height=b.dataset.h+'%';});
     document.querySelector('#crumb').textContent=titles[view]||'Überblick';
@@ -1229,6 +1279,58 @@
           toast(`Backup hochgeladen: ${data.rows} Datensätze aus ${data.tables} Tabellen.`);
           await loadBackupList();
         }catch(err){toast(err.message||'Hochladen fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'dms-filter':{
+      dmsFilters = { q: document.querySelector('#dms-search')?.value || '', status: document.querySelector('#dms-status')?.value || '', category: document.querySelector('#dms-category')?.value || '' };
+      loadDms().then(()=>render());
+      break;
+    }
+    case'dms-download':{
+      const a=document.createElement('a');a.href=`/api/dms/documents/${encodeURIComponent(idv)}/download`;a.download='';document.body.appendChild(a);a.click();a.remove();
+      break;
+    }
+    case'dms-details':{
+      (async()=>{
+        try{
+          const r = await fetch(`/api/dms/documents/${encodeURIComponent(idv)}`);
+          const data = await r.json();
+          if(!r.ok) throw new Error(data.error || 'Details konnten nicht geladen werden');
+          const d = data.document;
+          const versions = data.versions.map(v => `<li>v${v.version_no} · ${safe(v.original_name)} · ${Math.round(v.size_bytes/1024)} KB · ${fmtChangeTime(v.created_at)} · ${safe(v.sha256.slice(0, 12))}… <button class="btn btn-sm" data-action="dms-version-download" data-id="${safe(d.id)}" data-version="${v.version_no}">Herunterladen</button></li>`).join('');
+          showInfoModal(`Dokument · ${safe(d.titel)}`,
+            `<div class="validation-box"><b>Status:</b> ${safe(d.status)}<br><b>Vertraulichkeit:</b> ${safe(d.vertraulichkeit)}<br><b>Kategorie:</b> ${safe(data.document.category_id || '–')}<br><b>Aktuelle Version:</b> ${safe(String(d.current_version))}<br><b>Gültig ab:</b> ${safe(d.gueltig_ab || '–')}<br><b>Läuft ab:</b> ${safe(d.laeuft_ab || '–')}</div>
+             <h3>Versionen</h3><ul>${versions}</ul>
+             <h3>Freigaben</h3>${data.approvals.length ? data.approvals.map(a=>`<p>${safe(a.status)} ${a.reason ? '– ' + safe(a.reason) : ''}</p>`).join('') : '<p>Keine Freigabevorgänge.</p>'}`,
+            true);
+        }catch(err){ toast(err.message, true); }
+      })();
+      break;
+    }
+    case'dms-version-download':{
+      const a=document.createElement('a');a.href=`/api/dms/documents/${encodeURIComponent(idv)}/versions/${encodeURIComponent(el.dataset.version)}/download`;a.download='';document.body.appendChild(a);a.click();a.remove();
+      break;
+    }
+    case'dms-new':{
+      (async()=>{
+        try{
+          const input = document.createElement('input');
+          input.type = 'file'; input.accept = '.pdf,.jpg,.jpeg,.png,.txt,.csv,.docx,.xlsx,.odt';
+          input.onchange = async () => {
+            const file = input.files?.[0]; if(!file) return;
+            try{
+              toast('Datei wird hochgeladen …');
+              const res = await fetch(`/api/dms/documents?name=${encodeURIComponent(file.name)}&titel=${encodeURIComponent(file.name.replace(/\.[^.]+$/, ''))}`,
+                { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-CSRF-Token': csrfToken }, body: file });
+              const data = await res.json().catch(()=>({}));
+              if(!res.ok) throw new Error(data.error || 'Hochladen fehlgeschlagen');
+              toast('Dokument hochgeladen.');
+              loadDms().then(()=>render());
+            }catch(err){ toast(err.message, true); }
+          };
+          input.click();
+        }catch(err){ toast(err.message, true); }
       })();
       break;
     }

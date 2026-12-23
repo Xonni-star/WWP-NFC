@@ -1,0 +1,369 @@
+// HTTP-Routen des DMS.
+//
+// Wird in server/index.js eingebunden wie die Zeiterfassung:
+//   app.use('/api/dms', createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin }));
+//
+// Jede Route prueft die Berechtigung serverseitig - das Ausblenden in der
+// Oberflaeche ist nur Komfort (docs/DMS-PERMISSIONS.md).
+'use strict';
+const express = require('express');
+const crypto = require('crypto');
+const storage = require('./dms-storage');
+const permissions = require('./dms-permissions');
+const { writeAudit, hardenAuditTable, listAudit } = require('./dms-audit');
+
+function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin }) {
+  const router = express.Router();
+  const authed = requireSession(true);
+  const mutation = [authed, requireCsrf, requireSameOrigin];
+  const id = (prefix) => `${prefix}-${crypto.randomUUID()}`;
+
+  // Bereich des Benutzers (Objektakten folgen dem bestehenden Objektbereich).
+  async function userScope(req) {
+    // scopeFor braucht den vollen Zustand; wir lesen nur die noetigen Teile.
+    const { rows: sites } = await pool.query('SELECT id FROM sites');
+    const user = { id: req.session.user_id, role: req.session.role, siteIds: req.session.site_ids || [], employeeId: req.session.employee_id };
+    if (['management', 'admin', 'dispatcher'].includes(user.role)) return { full: true, siteIds: sites.map((s) => s.id) };
+    if (user.role === 'site_lead') return { full: false, siteIds: user.siteIds };
+    return { full: false, siteIds: [] };
+  }
+  async function userPermissions(userId) {
+    const { rows } = await pool.query('SELECT * FROM dms_permissions WHERE user_id=$1', [userId]);
+    return rows;
+  }
+  function currentUser(req) {
+    return { id: req.session.user_id, email: req.session.email, role: req.session.role,
+      employeeId: req.session.employee_id, siteIds: req.session.site_ids || [] };
+  }
+  async function loadDocument(documentId) {
+    return (await pool.query('SELECT * FROM dms_documents WHERE id=$1', [documentId])).rows[0] || null;
+  }
+  // Zentrale Berechtigungspruefung fuer genau dieses Dokument. Wird von JEDEM
+  // Endpunkt mit Dokumentbezug verwendet (nie nur die ID vertrauen).
+  async function authorize(req, res, documentId, action = 'view') {
+    const user = currentUser(req);
+    const document = await loadDocument(documentId);
+    const scope = await userScope(req);
+    const perms = await userPermissions(user.id);
+    const access = permissions.canAccessDocument(user, document, scope, perms);
+    if (!access.ok) {
+      await writeAudit(pool, { user, action: `${action}_denied`, documentId, result: 'denied', detail: { reason: access.reason } });
+      res.status(404).json({ error: 'Dokument nicht gefunden' }); // keine Existenz verraten
+      return null;
+    }
+    return { user, document, scope, perms };
+  }
+
+  // --- Uebersicht ---------------------------------------------------------
+  router.get('/overview', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const counts = {};
+      for (const status of ['entwurf', 'pruefung', 'freigegeben', 'abgelehnt', 'archiviert']) {
+        counts[status] = (await pool.query('SELECT count(*)::int n FROM dms_documents WHERE status=$1 AND deleted_at IS NULL', [status])).rows[0].n;
+      }
+      const categories = (await pool.query('SELECT * FROM dms_categories WHERE aktiv ORDER BY sortierung')).rows;
+      const pendingApprovals = (await pool.query("SELECT count(*)::int n FROM dms_approvals WHERE status='offen'")).rows[0].n;
+      const expiring = (await pool.query("SELECT count(*)::int n FROM dms_documents WHERE laeuft_ab IS NOT NULL AND laeuft_ab <= current_date + interval '60 days' AND deleted_at IS NULL")).rows[0].n;
+      res.json({ counts, categories, pendingApprovals, expiring,
+        role: user.role, canManage: permissions.canManageDocuments(user.role),
+        canAdminister: permissions.canAdminister(user.role),
+        permittedFiles: perms.length, scopeSites: scope.siteIds.length });
+    } catch (err) { next(err); }
+  });
+
+  // --- Liste / Suche ------------------------------------------------------
+  // Die Filterung nach dem erlaubten Bereich passiert in der SQL-Abfrage -
+  // kein Suchergebnis kann fremde Dokumente enthalten.
+  router.get('/documents', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const search = String(req.query.q || '').trim();
+      const status = String(req.query.status || '').trim();
+      const category = String(req.query.category || '').trim();
+      const employeeId = String(req.query.employeeId || '').trim();
+      const siteId = String(req.query.siteId || '').trim();
+
+      const params = [];
+      const where = ['d.deleted_at IS NULL'];
+      if (search) {
+        params.push(`%${search.toLowerCase()}%`);
+        where.push(`(lower(d.titel) LIKE $${params.length} OR lower(d.beschreibung) LIKE $${params.length}
+          OR EXISTS (SELECT 1 FROM dms_document_versions v WHERE v.document_id = d.id AND lower(v.original_name) LIKE $${params.length})
+          OR EXISTS (SELECT 1 FROM dms_document_tags dt JOIN dms_tags t ON t.id=dt.tag_id WHERE dt.document_id=d.id AND lower(t.name) LIKE $${params.length}))`);
+      }
+      if (status) { params.push(status); where.push(`d.status = $${params.length}`); }
+      if (category) { params.push(category); where.push(`d.category_id = $${params.length}`); }
+      if (employeeId) { params.push(employeeId); where.push(`d.employee_id = $${params.length}`); }
+      if (siteId) { params.push(siteId); where.push(`d.site_id = $${params.length}`); }
+      // Objektbereich: Nicht-Volleinsicht sieht nur ihre Objekte.
+      if (!scope.full && user.role !== 'employee') {
+        params.push(scope.siteIds);
+        where.push(`(d.site_id = ANY($${params.length}) OR d.employee_id IS NOT NULL AND ${user.role === 'site_lead' ? 'false' : 'true'})`);
+      }
+      if (user.role === 'employee') {
+        params.push(user.employeeId || '');
+        where.push(`d.employee_id = $${params.length}`);
+      }
+
+      const { rows } = await pool.query(
+        `SELECT d.id, d.titel, d.beschreibung, d.status, d.vertraulichkeit, d.employee_id, d.site_id, d.customer_id,
+                d.current_version, d.created_at::text, d.updated_at::text, d.gueltig_ab::text, d.laeuft_ab::text,
+                c.name AS category_name,
+                (SELECT original_name FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS file_name,
+                (SELECT size_bytes FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS size_bytes,
+                (SELECT mime_type FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS mime_type
+         FROM dms_documents d LEFT JOIN dms_categories c ON c.id=d.category_id
+         WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC LIMIT 500`, params);
+
+      // Zusaetzlich pro Dokument die genaue Berechtigung pruefen (Vertraulichkeit,
+      // Mitarbeiter-Regeln) - die SQL-Filterung ist nur die grobe Grenze.
+      const visible = rows.filter((row) => {
+        const doc = { ...row, deleted_at: null };
+        return permissions.canAccessDocument(user, doc, scope, perms).ok;
+      });
+      await writeAudit(pool, { user, action: 'list', result: 'ok', detail: { search, count: visible.length } });
+      res.json({ documents: visible, total: visible.length });
+    } catch (err) { next(err); }
+  });
+
+  // --- Einzelnes Dokument -------------------------------------------------
+  router.get('/documents/:id', authed, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'view');
+      if (!auth) return;
+      const versions = (await pool.query(
+        'SELECT id, version_no, original_name, mime_type, size_bytes, sha256, change_note, created_at::text, created_by FROM dms_document_versions WHERE document_id=$1 ORDER BY version_no DESC',
+        [req.params.id])).rows;
+      const tags = (await pool.query('SELECT t.name FROM dms_document_tags dt JOIN dms_tags t ON t.id=dt.tag_id WHERE dt.document_id=$1', [req.params.id])).rows.map((r) => r.name);
+      const approvals = (await pool.query('SELECT id, version_no, status, decided_at::text, reason FROM dms_approvals WHERE document_id=$1 ORDER BY submitted_at DESC', [req.params.id])).rows;
+      await writeAudit(pool, { user: auth.user, action: 'view', documentId: req.params.id });
+      res.json({ document: auth.document, versions, tags, approvals });
+    } catch (err) { next(err); }
+  });
+
+  // --- Upload (neues Dokument) -------------------------------------------
+  router.post('/documents', ...mutation, express.raw({ type: '*/*', limit: '60mb' }), async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canManageDocuments(user.role)) {
+        await writeAudit(pool, { user, action: 'upload_denied', result: 'denied' });
+        return res.status(403).json({ error: 'Keine Berechtigung' });
+      }
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const originalName = storage.safeOriginalName(req.query.name);
+      const settings = (await pool.query('SELECT * FROM dms_settings WHERE id=1')).rows[0];
+      if (!buffer.length) return res.status(400).json({ error: 'Keine Datei übermittelt' });
+      if (buffer.length > Number(settings.max_upload_bytes)) {
+        return res.status(413).json({ error: `Datei zu groß (max. ${Math.round(Number(settings.max_upload_bytes) / 1024 / 1024)} MB)` });
+      }
+      const type = storage.detectType(originalName, buffer);
+      if (!type) {
+        await writeAudit(pool, { user, action: 'upload_denied', result: 'denied', detail: { name: originalName, reason: 'type' } });
+        return res.status(415).json({ error: `Dateityp nicht erlaubt (${originalName.split('.').pop()}). Erlaubt: ${settings.allowed_types}` });
+      }
+
+      const title = String(req.query.titel || originalName.replace(/\.[^.]+$/, '')).slice(0, 200);
+      const employeeId = req.query.employeeId || null;
+      const siteId = req.query.siteId || null;
+      const customerId = req.query.customerId || null;
+      const categoryId = req.query.categoryId || null;
+      const vertraulichkeit = ['normal', 'intern', 'vertraulich', 'streng-vertraulich'].includes(req.query.vertraulichkeit)
+        ? req.query.vertraulichkeit : 'normal';
+
+      // Akten-Berechtigung pruefen, bevor gespeichert wird.
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      if (employeeId && !permissions.canSeePersonalFile(user, employeeId, permissions.hasPermission(perms, user.id, { employeeId, kind: 'edit' }) ? [{ user_id: user.id, employee_id: employeeId, can_edit: true, can_view: true }] : perms)) {
+        return res.status(403).json({ error: 'Keine Berechtigung für diese Personalakte' });
+      }
+      if (siteId && !permissions.canSeeSiteFile(user, siteId, scope)) {
+        return res.status(403).json({ error: 'Keine Berechtigung für dieses Objekt' });
+      }
+
+      const documentId = id('doc');
+      const versionId = id('ver');
+      const storageName = storage.newStorageName();
+      const sha = storage.sha256(buffer);
+      storage.saveFile(buffer, storageName);
+      try {
+        await pool.query('BEGIN');
+        await pool.query(
+          `INSERT INTO dms_documents (id, titel, beschreibung, category_id, employee_id, site_id, customer_id,
+             vertraulichkeit, status, current_version, created_by, updated_by, gueltig_ab, laeuft_ab)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'entwurf',1,$9,$9,$10,$11)`,
+          [documentId, title, String(req.query.beschreibung || '').slice(0, 2000), categoryId, employeeId, siteId, customerId,
+            vertraulichkeit, user.id, req.query.gueltigAb || null, req.query.laeuftAb || null]);
+        await pool.query(
+          `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
+           VALUES ($1,$2,1,$3,$4,$5,$6,$7,$8,$9)`,
+          [versionId, documentId, originalName, storageName, type.mime, buffer.length, sha, 'Erstversion', user.id]);
+        await pool.query('COMMIT');
+      } catch (error) {
+        await pool.query('ROLLBACK').catch(() => {});
+        storage.deleteFile(storageName); // keine verwaiste Datei
+        throw error;
+      }
+      await writeAudit(pool, { user, action: 'upload', documentId, detail: { name: originalName, size: buffer.length, sha256: sha.slice(0, 12) } });
+      res.status(201).json({ id: documentId, version: 1, sha256: sha });
+    } catch (err) { next(err); }
+  });
+
+  // --- Download / Anzeigen ----------------------------------------------
+  // Dieselbe Berechtigungspruefung wie bei der Liste - auch bei direkter URL.
+  async function sendVersion(req, res, { download }) {
+    const auth = await authorize(req, res, req.params.id, download ? 'download' : 'view');
+    if (!auth) return;
+    const versionNo = req.params.version ? Number(req.params.version) : auth.document.current_version;
+    const version = (await pool.query(
+      'SELECT * FROM dms_document_versions WHERE document_id=$1 AND version_no=$2', [req.params.id, versionNo])).rows[0];
+    if (!version) return res.status(404).json({ error: 'Version nicht gefunden' });
+    let buffer;
+    try {
+      buffer = storage.readFile(version.storage_name, version.sha256);
+    } catch (error) {
+      await writeAudit(pool, { user: auth.user, action: 'download_error', documentId: req.params.id, result: 'error', detail: { reason: error.message } });
+      return res.status(500).json({ error: 'Datei beschädigt – Prüfsumme stimmt nicht' });
+    }
+    if (!buffer) return res.status(404).json({ error: 'Datei fehlt' });
+    await writeAudit(pool, { user: auth.user, action: download ? 'download' : 'view_file', documentId: req.params.id, detail: { version: versionNo } });
+    res.setHeader('Content-Type', version.mime_type);
+    res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${encodeURIComponent(version.original_name)}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  }
+  router.get('/documents/:id/download', authed, (req, res, next) => sendVersion(req, res, { download: true }).catch(next));
+  router.get('/documents/:id/preview', authed, (req, res, next) => sendVersion(req, res, { download: false }).catch(next));
+  router.get('/documents/:id/versions/:version/download', authed, (req, res, next) => sendVersion(req, res, { download: true }).catch(next));
+
+  // --- Bearbeiten (Metadaten) -------------------------------------------
+  router.patch('/documents/:id', ...mutation, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'edit');
+      if (!auth) return;
+      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const allowed = ['titel', 'beschreibung', 'category_id', 'vertraulichkeit', 'gueltig_ab', 'laeuft_ab', 'vertrag_von', 'vertrag_bis', 'kuendigungsfrist', 'verantwortlich'];
+      const sets = [];
+      const params = [req.params.id];
+      for (const key of allowed) {
+        if (req.body?.[key] !== undefined) { params.push(req.body[key] === '' ? null : req.body[key]); sets.push(`${key} = $${params.length}`); }
+      }
+      if (!sets.length) return res.status(400).json({ error: 'Keine Änderungen übermittelt' });
+      params.push(auth.user.id);
+      await pool.query(`UPDATE dms_documents SET ${sets.join(', ')}, updated_at=now(), updated_by=$${params.length} WHERE id=$1`, params);
+      await writeAudit(pool, { user: auth.user, action: 'edit', documentId: req.params.id, detail: { fields: sets.length } });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  // --- Neue Version ------------------------------------------------------
+  router.post('/documents/:id/versions', ...mutation, express.raw({ type: '*/*', limit: '60mb' }), async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'version');
+      if (!auth) return;
+      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const originalName = storage.safeOriginalName(req.query.name);
+      if (!buffer.length) return res.status(400).json({ error: 'Keine Datei übermittelt' });
+      const type = storage.detectType(originalName, buffer);
+      if (!type) return res.status(415).json({ error: 'Dateityp nicht erlaubt' });
+
+      const nextNo = (await pool.query('SELECT COALESCE(MAX(version_no),0)+1 AS n FROM dms_document_versions WHERE document_id=$1', [req.params.id])).rows[0].n;
+      const storageName = storage.newStorageName();
+      const sha = storage.sha256(buffer);
+      storage.saveFile(buffer, storageName);
+      try {
+        await pool.query('BEGIN');
+        await pool.query(
+          `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          [id('ver'), req.params.id, nextNo, originalName, storageName, type.mime, buffer.length, sha, String(req.query.note || '').slice(0, 500), auth.user.id]);
+        await pool.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, nextNo, auth.user.id]);
+        await pool.query('COMMIT');
+      } catch (error) {
+        await pool.query('ROLLBACK').catch(() => {});
+        storage.deleteFile(storageName);
+        throw error;
+      }
+      await writeAudit(pool, { user: auth.user, action: 'new_version', documentId: req.params.id, detail: { version: nextNo } });
+      res.status(201).json({ version: nextNo, sha256: sha });
+    } catch (err) { next(err); }
+  });
+
+  // --- Version wieder zur aktuellen machen -------------------------------
+  router.post('/documents/:id/versions/:version/restore', ...mutation, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'restore_version');
+      if (!auth) return;
+      if (!['management', 'admin'].includes(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const version = (await pool.query('SELECT version_no FROM dms_document_versions WHERE document_id=$1 AND version_no=$2', [req.params.id, Number(req.params.version)])).rows[0];
+      if (!version) return res.status(404).json({ error: 'Version nicht gefunden' });
+      await pool.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, version.version_no, auth.user.id]);
+      await writeAudit(pool, { user: auth.user, action: 'restore_version', documentId: req.params.id, detail: { version: version.version_no } });
+      res.json({ ok: true, currentVersion: version.version_no });
+    } catch (err) { next(err); }
+  });
+
+  // --- Archivieren / Loeschen / Wiederherstellen ------------------------
+  router.post('/documents/:id/archive', ...mutation, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'archive');
+      if (!auth) return;
+      if (!permissions.canArchiveOrDelete(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      await pool.query("UPDATE dms_documents SET status='archiviert', updated_at=now(), updated_by=$2 WHERE id=$1", [req.params.id, auth.user.id]);
+      await writeAudit(pool, { user: auth.user, action: 'archive', documentId: req.params.id });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.delete('/documents/:id', ...mutation, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'delete');
+      if (!auth) return;
+      if (!permissions.canArchiveOrDelete(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      await pool.query('UPDATE dms_documents SET deleted_at=now(), deleted_by=$2 WHERE id=$1', [req.params.id, auth.user.id]);
+      await writeAudit(pool, { user: auth.user, action: 'delete', documentId: req.params.id });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/documents/:id/restore', ...mutation, async (req, res, next) => {
+    try {
+      // Wiederherstellen: auch ein geloeschtes Dokument pruefen (deleted_at ist gesetzt,
+      // deshalb hier die Pruefung auf Existenz statt auf Zugriff).
+      const user = currentUser(req);
+      if (!permissions.canArchiveOrDelete(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const document = await loadDocument(req.params.id);
+      if (!document) return res.status(404).json({ error: 'Dokument nicht gefunden' });
+      await pool.query('UPDATE dms_documents SET deleted_at=NULL, deleted_by=NULL, updated_at=now(), updated_by=$2 WHERE id=$1', [req.params.id, user.id]);
+      await writeAudit(pool, { user, action: 'restore', documentId: req.params.id });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  // --- Kategorien --------------------------------------------------------
+  router.get('/categories', authed, async (req, res, next) => {
+    try { res.json({ categories: (await pool.query('SELECT * FROM dms_categories WHERE aktiv ORDER BY sortierung')).rows }); }
+    catch (err) { next(err); }
+  });
+
+  // --- Audit ------------------------------------------------------------
+  router.get('/audit', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!['management', 'admin'].includes(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      res.json({ entries: await listAudit(pool, { documentId: req.query.documentId || null, limit: req.query.limit }) });
+    } catch (err) { next(err); }
+  });
+
+  // Beim ersten Start: Audit-Tabelle absichern (append-only).
+  hardenAuditTable(pool).catch(() => {});
+
+  return router;
+}
+
+module.exports = { createDmsRouter };
