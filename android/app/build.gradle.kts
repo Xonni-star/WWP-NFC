@@ -53,7 +53,10 @@ android {
             val keyAliasValue = envAlias?.takeIf { it.isNotBlank() } ?: "wachtwerk"
             // Schlüssel- und Keystore-Passwort dürfen verschieden sein.
             val keyPasswordValue = envKeyPass?.takeIf { it.isNotBlank() } ?: keystorePassword
-            if (keystoreFile == null || !keystoreFile.exists() || keystorePassword.isNullOrBlank() || keyPasswordValue.isNullOrBlank()) {
+            // Nur beim echten Release-Build verlangen: Debug-Build und Unit-Tests
+            // werten diese Konfiguration ebenfalls aus, brauchen aber keinen Produktionsschluessel.
+            val releaseRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+            if (releaseRequested && (keystoreFile == null || !keystoreFile.exists() || keystorePassword.isNullOrBlank() || keyPasswordValue.isNullOrBlank())) {
                 throw GradleException(
                     "Release-Signierung nicht möglich: Keystore oder Passwort fehlt. " +
                     "Entweder ANDROID_KEYSTORE_PATH/ANDROID_KEYSTORE_PASSWORD/ANDROID_KEY_ALIAS/ANDROID_KEY_PASSWORD setzen " +

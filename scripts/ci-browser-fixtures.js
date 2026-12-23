@@ -38,12 +38,21 @@ const ACCOUNTS = [
     const hash = scryptHash(PASSWORD);
     for (const [id, email, name, role, employeeId, sites] of ACCOUNTS) {
       const siteJson = sites === null ? JSON.stringify(siteIds) : sites;
+      // Der Server legt beim Start selbst einen Admin mit derselben E-Mail an
+      // (feste ID u-admin). Dann uebernehmen wir DIESES Konto statt ein zweites
+      // mit gleicher E-Mail anzulegen (E-Mail ist eindeutig).
+      const existing = (await client.query('SELECT id FROM users WHERE lower(email)=lower($1)', [email])).rows[0];
+      if (existing) {
+        await client.query(
+          `UPDATE users SET name=$2, role=$3, password_hash=$4, employee_id=$5, site_ids=$6::jsonb, status=$7 WHERE id=$1`,
+          [existing.id, name, role, hash, employeeId, siteJson, 'Aktiv']
+        );
+        console.log('Testkonto aktualisiert:', role.padEnd(11), email, '(vorhandenes Konto', existing.id + ')');
+        continue;
+      }
       await client.query(
         `INSERT INTO users (id,email,name,role,password_hash,employee_id,site_ids,status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
-         ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email, name=EXCLUDED.name, role=EXCLUDED.role,
-           password_hash=EXCLUDED.password_hash, employee_id=EXCLUDED.employee_id,
-           site_ids=EXCLUDED.site_ids, status=EXCLUDED.status`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)`,
         [id, email, name, role, hash, employeeId, siteJson, 'Aktiv']
       );
       console.log('Testkonto:', role.padEnd(11), email);
