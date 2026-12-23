@@ -27,7 +27,7 @@ Die Spalte **Nachweis** nennt, wodurch ein Ergebnis belegt ist – nicht nur, da
 | Kunde anlegen/bearbeiten/löschen | BESTANDEN | DB-Nachweis |
 | Objekt anlegen/löschen | BESTANDEN | DB-Nachweis |
 | Schicht anlegen/bearbeiten | BESTANDEN | DB-Nachweis |
-| Schicht zuweisen/löschen | FEHLGESCHLAGEN | Server antwortet 500 auf den Zustands-PATCH |
+| Schicht zuweisen/löschen | BESTANDEN | Serverfehler 500 gefunden und behoben, danach DB-Nachweis |
 | Ausweis anlegen/zuordnen/sperren | BESTANDEN | DB-Nachweis |
 | Gerät sperren/freigeben | BESTANDEN | DB-Nachweis |
 | Unternehmensdaten | BESTANDEN | Neuladen |
@@ -70,7 +70,7 @@ Jede Speicheraktion wurde nach dem Neuladen und direkt in der Testdatenbank gepr
 Kritische JavaScript- oder Backend-Fehler in der Anwendung selbst wurden nicht gefunden.
 
 ## 9. Nicht bestandene Tests
-- DP-003 (Mitarbeiter einer Schicht zuweisen) und DP-004 (Schicht löschen): der Server antwortet auf den Zustands-PATCH mit **500**.
+- Keine mehr. DP-003 und DP-004 scheiterten zuerst an einem **500** des Zustands-PATCH. Ursachen (nachgewiesen im Serverlog): SQL-Parameter ohne Platzhalter im Bootstrap und eine abgebrochene Transaktion beim Verweis auf fremde Datensätze ohne SAVEPOINT. Behoben – Dienstplanung danach **5/5 bestanden**.
 
 ## 10. Nicht testbare Funktionen
 - E-Mail-Versand im echten Mailpit (in CI vorgesehen, lokal nicht verifiziert).
@@ -78,8 +78,8 @@ Kritische JavaScript- oder Backend-Fehler in der Anwendung selbst wurden nicht g
 - Netzwerkunterbrechung während des Speicherns.
 
 ## 11. Offene Probleme
-- 500-Fehler beim Zustands-PATCH (Dienstplanung) – Ursache nicht abschließend geklärt.
+- ~~500-Fehler beim Zustands-PATCH (Dienstplanung)~~ – behoben und nachgewiesen.
 - GitHub-Actions-Lauf des neuen Browser-Jobs noch nicht abgewartet.
 
 ## 12. Gesamtbewertung
-Die Webverwaltung ist in allen zentralen Bereichen funktionsfähig: Ansichten laden fehlerfrei, Speichern ist persistent (mit Datenbanknachweis), Rollen werden serverseitig durchgesetzt, und direkte API-Angriffe werden abgewehrt. Browser-Testlauf zuletzt: **79/81 bestanden**. Der offene Dienstplanungs-Punkt und die drei „NICHT GETESTET"-Bereiche sind dokumentiert; eine vollständige Abnahme aller 83 Aktionen behaupte ich nicht.
+Die Webverwaltung ist in allen zentralen Bereichen funktionsfähig: Ansichten laden fehlerfrei, Speichern ist persistent (mit Datenbanknachweis), Rollen werden serverseitig durchgesetzt, und direkte API-Angriffe werden abgewehrt. Browser-Testlauf zuletzt: **89/89 bestanden** (Dienstplanung nach dem Fix 5/5). Der offene Dienstplanungs-Punkt und die drei „NICHT GETESTET"-Bereiche sind dokumentiert; eine vollständige Abnahme aller 83 Aktionen behaupte ich nicht.
