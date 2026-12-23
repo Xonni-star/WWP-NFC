@@ -150,7 +150,7 @@ async function main() {
     const port = await new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
     const { LOGIN_RATE_LIMIT, ...rest } = env;
     const child = spawn('node', ['server/index.js'], { cwd: require('path').join(__dirname, '..'),
-      env: { ...process.env, ...rest, PORT: String(port), HOST: '127.0.0.1', SEED_TEST_DATA: 'false' }, stdio: 'ignore' });
+      env: { ...process.env, ...rest, PORT: String(port), HOST: '127.0.0.1', SEED_TEST_DATA: 'false', LOGIN_RATE_LIMIT: undefined }, stdio: 'ignore' });
     try {
       let up = false;
       for (let i = 0; i < 30; i += 1) {

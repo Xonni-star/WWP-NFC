@@ -1,6 +1,6 @@
 # DMS-Architektur
 
-Stand: 23.12.2026 · Branch `feature/dms` · Dokumentenmanagement als fester Bestandteil von Wachtwerk Pro.
+Stand: 23.12.2026 · Branch `main` · Dokumentenmanagement als fester Bestandteil von Wachtwerk Pro.
 
 ## 1. Grundsätze
 - **Eigenentwicklung:** keine externen DMS-Produkte (kein SharePoint, Nextcloud, Alfresco).
@@ -29,7 +29,7 @@ server/dms/
   dms-storage.js     - sichere Ablage der Dateien (Inhalt prüfen, SHA-256, atomar schreiben)
   dms-permissions.js - serverseitiges Berechtigungskonzept (Rollen + Akte + Zuordnung)
   dms-audit.js       - Zugriffs-/Änderungsprotokoll (append-only)
-public/dms-app.js    - Oberfläche (eigenes Modul, in main-app.js eingebunden)
+public/main-app.js   - DMS-Ansicht und Aktionen (im bestehenden Frontend ergänzt)
 db/migrations/013_dms.sql - alle Tabellen, additiv
 ```
 
@@ -55,16 +55,16 @@ app.use('/api/dms', createDmsRouter({ pool, requireSession, requireCsrf, require
 ## 5. Dateispeicherung
 - Die Ablage liegt **außerhalb des Webroots** (Standard `~/.local/share/wachtwerk/dms`, über `DMS_STORAGE_DIR` konfigurierbar).
 - Der Dateiname ist ein **nicht erratbarer interner Bezeichner** (UUID v4), Originalname steht nur in der Datenbank.
-- Aufbau: `dms/<erste-2 Zeichen>/<uuid>.bin` – verhindert zu viele Dateien in einem Ordner.
+- Aufbau: `dms/<erste-2 Zeichen>/<uuid>` (keine Endung, der Typ steht in der Datenbank) – verhindert zu viele Dateien in einem Ordner.
 - Jede Datei wird mit Rechten 600 geschrieben, der Ordner mit 700.
 - Zugriff **nur** über authentifizierte und autorisierte Endpunkte – es gibt keinen statischen Pfad.
 - Prüfsumme (SHA-256) wird beim Schreiben berechnet und bei jedem Download verglichen.
 
 ## 6. Backup-Integration
 Die Datenbank allein reicht nicht, weil die Dateien separat liegen. Erweiterung:
-- `createBackup` sichert zusätzlich die Dokumentenablage (Dateiliste + Inhalte, SHA-256).
-- Beim Restore werden Dateien und Metadaten gemeinsam wiederhergestellt; nach dem Restore werden alle Prüfsummen verglichen und fehlende Dateien gemeldet.
-- Vor jedem Restore entsteht wie bisher automatisch ein Sicherheitsbackup.
+- `createBackup` sichert zusätzlich die Dokumentenablage (Base64-Inhalte, SHA-256, `dmsFileCount`) und verweigert das Backup, wenn eine in der Datenbank referenzierte Datei fehlt.
+- Restore: Vorprüfung jedes Eintrags (striktes Base64, SHA-256, Name, Anzahl), Vollständigkeitsprüfung gegen `dms_document_versions`, Kopie in einen Temp-Bereich, Snapshot überschriebener Dateien, eine Datenbanktransaktion, atomares Verschieben der Dateien, Commit, Nachprüfung. Bei Fehlern Rollback inklusive Dateien – kein Teil-Erfolg.
+- Vor jedem Restore entsteht automatisch ein Sicherheitsbackup; ein Restore ersetzt auch die Benutzer-Tabelle (Sitzungen ungültig, Neuanmeldung nötig).
 
 ## 7. Sicherheitsentscheidungen
 - **Rechteprüfung nur serverseitig** – ausgeblendete Menüpunkte sind nur Komfort.

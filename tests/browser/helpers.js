@@ -13,6 +13,10 @@ const path = require('path');
 const { chromium } = require('playwright-core');
 
 const BASE_URL = process.env.BROWSER_TEST_BASE_URL || 'http://127.0.0.1:8099';
+// Ablage der Testinstanz. Der Server und die Tests muessen dieselbe Verwendung:
+// damit Testdateien nicht in der Produktionsablage landen und die Aufraeume
+// (siehe dms-*.test.js) tatsaechlich die richtigen Dateien loeschen.
+const DMS_STORAGE_DIR = process.env.DMS_STORAGE_DIR || '/tmp/dms-test-storage';
 // Chromium-Pfad: CHROME_PATH (CI/Server) oder automatisch gesucht -
 // nie an einen benutzerspezifischen Pfad gebunden.
 function findChrome() {
@@ -188,4 +192,4 @@ function createRunner(group) {
   };
 }
 
-module.exports = { BASE_URL, ACCOUNTS, VIEWPORTS, launch, login, openView, shot, createRunner, ensureDir, SHOTS };
+module.exports = { BASE_URL, DMS_STORAGE_DIR, ACCOUNTS, VIEWPORTS, launch, login, openView, shot, createRunner, ensureDir, SHOTS };

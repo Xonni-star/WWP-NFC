@@ -27,7 +27,7 @@ const ACCOUNTS = [
   ['u-ci-admin', 'admin@wwp-test.local', 'Administrator', 'admin', null, '[]'],
   ['u-ci-dispatcher', 'anna.krueger@nordwacht.example', 'Anna Krüger', 'dispatcher', null, '[]'],
   ['u-ci-sitelead', 'l.hoffmann@nordwacht.example', 'Lena Hoffmann', 'site_lead', null, null],
-  ['u-ci-employee', 'm.yilmaz@nordwacht.example', 'Murat Yilmaz', 'employee', 'e-001', '[]']
+  ['u-ci-employee', 'm.yilmaz@nordwacht.example', 'Murat Yilmaz', 'employee', null, '[]']
 ];
 
 (async () => {
@@ -89,6 +89,19 @@ const ACCOUNTS = [
         [id, email, name, role, hash, employeeId, siteJson, 'Aktiv']
       );
       console.log('Testkonto:', role.padEnd(11), email);
+    }
+
+    // Mitarbeiterkonto mit einer tatsaehlich existierenden Personalakte
+    // verknuepfen. Feste IDs wie "e-001" koennen zur Seed-Datenpassung
+    // nicht passen (der Seed verwendet z. B. e1) - ein dangling Link
+    // veraenderte DMS-/Zeiterfassungstests.
+    const employeeAccount = 'm.yilmaz@nordwacht.example';
+    const emp = (await client.query('SELECT id FROM employees ORDER BY id LIMIT 1')).rows[0];
+    if (emp) {
+      await client.query('UPDATE users SET employee_id=$1 WHERE lower(email)=lower($2)', [emp.id, employeeAccount]);
+      console.log('Mitarbeiterkonto verknuepft mit Personalakte:', emp.id);
+    } else {
+      console.log('Warnung: keine Personalakte vorhanden - Mitarbeiterkonto bleibt ohne Verknuepfung.');
     }
   } finally {
     await client.end();

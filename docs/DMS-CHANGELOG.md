@@ -1,5 +1,27 @@
 # DMS – Änderungsverlauf
 
+## 23.12.2026 – Korrekturen: Backup-/Restore-Integrität, CI-Anbindung, Dokumentation
+
+### Behoben (Fehler 1: Backup/Wiederherstellung)
+- `dmsFileCount` wird beim Restore mit der tatsächlichen Anzahl der Dateien verglichen; Abweichung → Abbruch.
+- Jede Datei wird strikt als Base64 geprüft (Alphabet/Länge/Roundtrip) und gegen SHA-256 geprüft; `saveUploadedBackup` prüft das jetzt schon beim Upload.
+- Die Vollständigkeit wird gegen die Datenbank geprüft: jede referenzierte `storage_name` (auch alte Versionen) muss im Backup liegen. Fehlende Dateien führen zu einem Abbruch, nicht zu einem Teil-Erfolg.
+- Beim Backup-Erstellen wird abgewiesen, wenn eine referenzierte Datei fehlt – es entsteht kein unvollständiges Backup.
+- Restore: Dateien werden vor der Datenbanktransaktion in einen Temp-Bereich kopiert und dort geprüft; danach Dateien verschieben (Snapshot überschriebener Dateien), Datenbank committen und nachprüfen. Bei Fehlern werden die alten Dateien zurückgeholt; es gibt keinen „DB neu / Dateien fehlt“-Zustand.
+- Erweiterte Tests: Anzahl, abweichende Anzahl, fehlende referenzierte Datei, fehlende Datei beim Backup, ungültiges Base64, Rollback (16/16 im Modultest; 7/7 über die API).
+
+### Behoben (Fehler 2: DMS-Tests in CI)
+- `tests/browser/run-all.js` führt jetzt alle DMS-Gruppen aus: `dms-api`, `dms-approvals`, `dms-employee`, `dms-folders`, `dms-permissions`, `dms-ui` und neu `dms-backup-restore` (46 Prüfungen).
+- Neuer Integrationstest `dms-backup-restore.test.js` über die echten API-Endpunkte (manipulierte Prüfsumme, fehlende Datei, ungültiges Base64, gültiger Restore, Rollen).
+- CI: eigener Job `backup-restore` mit Postgres + Testinstanz + `backup-module.test.js`; Browser-Job setzt `DMS_STORAGE_DIR=/tmp/dms-test-storage` und leert die Ablage, damit Testdateien nicht in der Produktionsablage landen und das Aufräumen passt.
+- Testdatenbank: alte `perm-*`-Artifact-Freigaben werden am Start der DMS-Rechtetests entfernt (maskierten sonst Rechteprüfungen).
+
+### Dokumentation
+- `DMS-FINAL-REPORT.md`, `DMS-TESTING.md`, `DMS-BACKUP-RESTORE.md`, `DMS-ARCHITECTURE.md` auf den tatsächlichen Stand von `main` korrigiert (Alt-Aussagen zu fehlenden Ordnern, fehlenden Screenshots und alten Testzahlen entfernt).
+
+### Offen
+- Siehe „Bekannte Einschränkungen“ im Abschlussbericht (keine Volltextsuche, keine Office-Vorschau, kein externer Pentest, Restore invalidiert Sitzungen, hartes Absturzfenster zwischen Datei- und DB-Commit mit Rückfall über das Sicherheitsbackup).
+
 ## 23.12.2026 – Phase 0 bis 5
 
 ### Neu
@@ -27,3 +49,11 @@
 - Kein externer Schwachstellen-Scanner gegen das DMS.
 - Verschlüsselung im Ruhezustand ist Serveraufgabe (nicht eingerichtet).
 - `pg_dump`-Binary auf dem Prüfrechner nicht verfügbar.
+
+### Nachsteuerung derselben Abnahme (Testisolation und Nachweis)
+- Neuer `dms-security-matrix.test.js` (5/5): Ohne Freigabe 404; can_view nur Lesen; can_edit ohne approve bearbeiten ja/freigeben nein; can_approve ohne edit freigeben ja/bearbeiten nein; Eigenfreigabe abgelehnt. Jede Rolle in eigenem Browser-Kontext, eigene Konten/Daten, Aufräumung im `finally`.
+- `dms-employee.test.js`: erzeugt bei fehlendem Seed-Paar ein eigenes Mitarbeiterkonto/Personalakte (inkl. vollständiger `employees.data`) und räumt Dokument, Versionen, Dateien, Berechtigungen, Konto und Personalakte in korrekter FK-Reihenfolge ab. Kein Anhängen an fremde/veraltete Seed-Daten.
+- `scripts/ci-browser-fixtures.js`: verknüpft das Mitarbeiterkonto mit einer tatsächlich existierenden Personalakte (früher feste ID `e-001`, die zum Seed-Schema `e1` passte → dangling FK/404).
+- `dms-backup-restore.test.js`: nutzt die exakte `storage_name` der hochgeladenen Version (nicht den SHA, es könnten Duplikate geben) und räumt die Testablage korrekt ab.
+- DMS-Negativprüfungen akzeptieren 403 **oder** 404: Die API verrät bei fehlendem Recht bewusst keine Existenz (404), 403 ist ebenfalls ein Abweisen. Beide werden als abgewiesen gewertet; positiv bleibt 200.
+- Gesamt DMS-Browser-Tests: 40/40 (sieben Gruppen) + 5/5 Matrix = **45/45**.

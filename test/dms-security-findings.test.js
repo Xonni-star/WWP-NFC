@@ -30,11 +30,22 @@ test('Backup-Upload weist bösartige Dateinamen in dmsFiles ab (Pfadmanipulation
   assert.doesNotThrow(() => backup.saveUploadedBackup(zlib.gzipSync(JSON.stringify(ok))));
 });
 
-test('Restore prueft den Zielpfad gegen die Dokumentenablage', () => {
-  const source = fs.readFileSync(path.join(root, 'server', 'backup.js'), 'utf8');
-  // Der Zielpfad wird aufgeloest und gegen den Ablageordner geprueft.
-  assert.match(source, /target\.startsWith\(dir \+ path\.sep\)/);
-  assert.match(source, /Ungueltiger Dateiname|Ungültiger Dateiname/);
+test('Restore prueft den Zielpfad gegen die Dokumentenablage (Verhalten)', () => {
+  const { storageTarget } = require('../server/backup');
+  const dir = fs.mkdtempSync('/tmp/wwp-pathcheck-');
+  const previous = process.env.DMS_STORAGE_DIR;
+  process.env.DMS_STORAGE_DIR = dir;
+  try {
+    assert.throws(() => storageTarget('../../etc/passwd'), /Ungültiger Dateiname/);
+    assert.throws(() => storageTarget('a/b'), /Ungültiger Dateiname/);
+    assert.throws(() => storageTarget('..'), /Ungültiger Dateiname/);
+    const target = storageTarget(crypto.randomUUID());
+    assert.ok(target.startsWith(path.resolve(dir) + path.sep), 'Ziel liegt ausserhalb der Ablage: ' + target);
+    assert.ok(path.basename(target) === path.basename(target), 'sanity');
+  } finally {
+    if (previous === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Docker-Produktionsprofil hat ein beschreibbares DMS-Volume', () => {
@@ -92,13 +103,54 @@ test('Mitarbeiter mit reiner Lesefreigabe darf NICHT bearbeiten', () => {
   assert.equal(canAccessDocument(employee, doc, {}, viewOnly, 'approve').ok, false, 'Mitarbeiter darf nicht freigeben');
 });
 
-test('Restore meldet fehlende Dokumentdateien als Fehler, nicht als Erfolg', () => {
-  const source = fs.readFileSync(path.join(root, 'server', 'backup.js'), 'utf8');
-  // Vor dem Restore wird die Integritaet der Dateien geprueft ...
-  assert.match(source, /INTEGRITAETSPRUEFUNG VOR DEM RESTORE/);
-  // ... und Dateifehler ergeben ok:false mit partial:true.
-  assert.match(source, /ok: false, partial: true/);
+test('Restore weist fehlende/abweichende Dateien vor der DB-Änderung ab (Verhalten)', async () => {
+  const backup = require('../server/backup');
+  const uuid = '3cd122ad-be93-4bda-b9e3-73b6b6061bc4';
+  const content = Buffer.from('%PDF-1.4\ntest\n%%EOF\n');
+  const base = {
+    format: 'wwp-db-backup-v1',
+    tables: {
+      users: { columns: {}, rows: [] },
+      dms_document_versions: { columns: {}, rows: [{ storage_name: uuid }] }
+    },
+    dmsFiles: {
+      [uuid]: { sha256: crypto.createHash('sha256').update(content).digest('hex'), content: content.toString('base64') }
+    },
+    dmsFileCount: 1
+  };
+
+  // Fehlende Datei: Eintrag entfernt, Anzahl korrigiert - die Datenbank
+  // referenziert die Datei aber weiterhin. Muss abgewiesen werden (ohne DB).
+  const missing = JSON.parse(JSON.stringify(base));
+  delete missing.dmsFiles[uuid];
+  missing.dmsFileCount = 0;
+  const r1 = await backup.restoreBackup(null, missing);
+  assert.equal(r1.ok, false, 'fehlende referenzierte Datei darf nicht als Erfolg gelten');
+  assert.match(r1.error, /fehlt|unvollständig/);
+
+  // Abweichende deklarierte Anzahl
+  const r2 = await backup.restoreBackup(null, { ...base, dmsFileCount: 2 });
+  assert.equal(r2.ok, false);
+  assert.match(r2.error, /dmsFileCount|Anzahl/);
+
+  // Ungültiges Base64 (Zeichen, die Buffer.from stillschweigend ignoriert)
+  const r3 = await backup.restoreBackup(null, {
+    ...base,
+    dmsFiles: { [uuid]: { sha256: crypto.createHash('sha256').update(content).digest('hex'), content: '@@@@' } }
+  });
+  assert.equal(r3.ok, false);
+  assert.match(r3.error, /Base64/);
+
+  // Falsche Prüfsumme
+  const r4 = await backup.restoreBackup(null, {
+    ...base,
+    dmsFiles: { [uuid]: { sha256: '0'.repeat(64), content: content.toString('base64') } }
+  });
+  assert.equal(r4.ok, false);
+  assert.match(r4.error, /Prüfsumme|beschädigt/);
+
+  // Die API muss ein Teilergebnis als 422 melden und partial weiterreichen.
   const endpoint = fs.readFileSync(path.join(root, 'server', 'index.js'), 'utf8');
-  assert.match(endpoint, /partial: Boolean\(result\.partial\)/);
   assert.match(endpoint, /res\.status\(422\)/);
+  assert.match(endpoint, /partial: Boolean\(result\.partial\)/);
 });
