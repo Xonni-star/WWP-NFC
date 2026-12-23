@@ -18,7 +18,8 @@ const groups = [
   ['scheduling', require('./scheduling.test')],
   ['time-tracking', require('./time-tracking.test')],
   ['pdf-export', require('./pdf-export.test')],
-  ['nfc-devices', require('./nfc-devices.test')]
+  ['nfc-devices', require('./nfc-devices.test')],
+  ['settings', require('./settings.test')]
 ];
 
 (async () => {
