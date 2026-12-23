@@ -55,6 +55,9 @@ Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · 
 ### ~~P3 – XSS nur strukturell nachgewiesen~~ (behoben)
 - **Nachweis:** `tests/browser/xss.test.js` 2/2 – Nutzlast in einem Datensatz gespeichert, in Liste und Dialog nur als Text angezeigt, nie ausgeführt (kein Dialog, kein Skriptelement).
 
-### ~~P3 – Gesperrtes Gerät beim NFC-Lesen nicht live getestet~~ (Gerätesperre live nachgestellt)
-- **Live-Nachweis (Samsung SM-S901B, Testgerät):** Gerät über die Verwaltung gesperrt → Terminal zeigte nach Neustart **„Gerät: gesperrt"** und blendete das Objekt aus; danach sofort wieder freigegeben → **„Gerät: aktiv"**, Datenbank-Status wieder `active`.
-- **Einschränkung:** Das Ablehnen einer konkreten Buchung durch Vorhalten eines Ausweises wurde dabei nicht ausgelöst; diese Prüfung ist durch `test/blocked-device-bookings.test.js` (5/5) abgesichert (gesperrtes Gerät → 403 `device_blocked`).
+### ~~P3 – Gesperrtes Gerät beim NFC-Lesen nicht live getestet~~ (vollständig live nachgestellt)
+- **Live-Nachweis (Samsung SM-S901B, Testgerät):**
+  1. Gerät über die Verwaltung gesperrt → Terminal nach Neustart: **„Gerät: gesperrt"**, Objekt ausgeblendet.
+  2. Ausweis am Leser vorgehalten → Terminal zeigte **„Buchung nicht möglich – Gerät ist noch nicht freigeschaltet – Dieses Gerät wurde gesperrt."** Die Buchung wurde also wirklich abgelehnt.
+  3. Gerät sofort wieder freigegeben → **„Gerät: aktiv"**, Datenbank-Status `active`.
+- Ergänzt durch `test/blocked-device-bookings.test.js` (5/5) auf der Serverseite (403 `device_blocked` / `device_revoked`).
