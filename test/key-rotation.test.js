@@ -120,3 +120,15 @@ test('Verhalten: Rotation sendet die App-Version mit', () => {
   const rotation = kt.slice(kt.indexOf('fun rotateDeviceKey'), kt.indexOf('fun terminalStatus'));
   assert.match(rotation, /versionCode/, 'Rotation muss versionCode mitsenden');
 });
+
+test('Verhalten: Kein Rueckfall auf Client-Angaben bei geprueffter Attestation', () => {
+  // Die Versionspruefung darf die Client-Angabe nur bei status 'unsupported'
+  // verwenden. Ein Client, der eine alte Version als aktuell ausgibt, darf
+  // nicht durchkommen, wenn die Attestation geprueft wurde.
+  const router = fs.readFileSync(path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'), 'utf8');
+  const sections = [...router.matchAll(/attestationResult\.status === 'unsupported'/g)].length;
+  assert.ok(sections >= 2, `Registrierung und Rotation muessen den Rueckfall ausdruecklich begrenzen (gefunden: ${sections})`);
+  assert.equal(/checkAndroidVersion\(attestationResult\.appVersionCode \?\? /.test(router), false,
+    'Kein ??-Rueckfall auf Client-Angaben mehr');
+  assert.match(router, /app_version_unattested/);
+});

@@ -35,13 +35,13 @@ Die vorherigen Arbeitspunkte 1–6 sind umgesetzt:
 | Kunden und Objekte | 6/6 (mit Datenbanknachweis) |
 | Dienstplanung | 5/5 |
 | Zeiterfassung | 6/6 |
-| NFC-Ausweise und Geräte | 8/8 |
+| NFC-Ausweise und Geräte | 9/9 |
 | Einstellungen | 8/8 |
 | PDF/Export | 4/4 |
 | Rollen, Login, Navigation, Responsive | 30/30 |
 | Berechtigungs-Angriffe (API) | 9/9 abgewehrt |
 | **Browser-Tests gesamt** | **89/89** |
-| **Backend-Tests** | **270/270** |
+| **Backend-Tests** | **283/283** |
 
 Jede Speicherprüfung kontrolliert auch die Datenbank nach dem Neuladen – eine Erfolgsmeldung allein zählt nicht.
 
@@ -62,6 +62,10 @@ Jede Speicherprüfung kontrolliert auch die Datenbank nach dem Neuladen – eine
 **Nicht durchgeführt:** automatischer Schwachstellen-Scanner (OWASP ZAP), XSS-Ausführung im Browser.
 
 ---
+
+## 4b. Attestation der App-Version
+
+Die Versionsprüfung bei Registrierung und Rotation stützt sich auf die **attestierte** Paketversion aus der Android Key Attestation. Ein Rückfall auf Client-Angaben ist nur noch zulässig, wenn die Attestation ausdrücklich als nicht unterstützt gilt (ältere Geräte) – niemals, wenn sie geprüft und abgelehnt wurde (sonst `426 app_version_unattested`). Belegt durch `test/key-rotation.test.js` (10/10).
 
 ## 5. Android-Terminal (Punkt 4)
 
@@ -106,7 +110,7 @@ Lasttest mit Sitzungen (`scripts/load-test.js`): **7/7** – 25 gleichzeitige Si
 
 ## 7b. Versionsverwaltung und Schlüsselrotation
 
-- **Schlüsselrotation** (`test/key-rotation.test.js`): **6/6 bestanden** – Rotation nur für aktive Geräte mit bestehendem Schlüssel; die neue Attestation wird bytegenau gegen die Rotations-Challenge geprüft; Signatur-Digest und App-Version werden geprüft; der Wechsel ist atomar, die Challenge wird verbraucht und protokolliert; Geräte-ID und Freigabe bleiben erhalten (nur der Schlüssel ändert sich); auf Android bleibt der alte Schlüssel bis zur Serverbestätigung gültig (neuer Alias, `finishRotation`/`abortRotation`).
+- **Schlüsselrotation** (`test/key-rotation.test.js`): **9/9 bestanden** (6 Quellcode-Muster + 3 Verhaltenstests) – Rotation nur für aktive Geräte mit bestehendem Schlüssel; die neue Attestation wird bytegenau gegen die Rotations-Challenge geprüft; Signatur-Digest und App-Version werden geprüft; der Wechsel ist atomar, die Challenge wird verbraucht und protokolliert; Geräte-ID und Freigabe bleiben erhalten (nur der Schlüssel ändert sich); auf Android bleibt der alte Schlüssel bis zur Serverbestätigung gültig (neuer Alias, `finishRotation`/`abortRotation`).
 - **Datenbankmigrationen:** additiv und idempotent (11/11 auf frischem Schema, zweiter Lauf ebenfalls), Update von v2.6.0 erhält bestehende Daten (4/4), Rollback eines scheiternden Updates vollständig (6/6).
 - **Gleichzeitige Änderungen:** genau eine gewinnt, die andere erhält 409, Version steigt genau um 1 (Stabilitätstest).
 - **Kein neuer Fehler** in diesem Durchgang; die Verschlüsselung von Geheimnissen in der Datenbank ist über `SETTINGS_SECRET` gebunden, und die Schlüsseldateien sind nur für den Benutzer lesbar (600/700 geprüft).

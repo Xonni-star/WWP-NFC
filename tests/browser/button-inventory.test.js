@@ -22,6 +22,28 @@ const OPENS = /^(new-|add-|edit-|details-|history-|employee-matrix|open-|guide-|
 // Sie werden ausgeloest, aber nicht auf eine sichtbare Aenderung geprueft - das wird
 // im Bericht ausdruecklich als nicht geprueft vermerkt.
 const DATA_ONLY = new Set(['load-archives']);
+// Fachliche Erwartung: nicht "es hat sich irgendwas geaendert", sondern der
+// konkrete erwartete Inhalt des Dialogs. Aktionen ohne Eintrag werden
+// ausgeloest und auf JS-Fehler geprueft, aber ihre Wirkung ist nicht bewertet -
+// das wird im Bericht als NICHT GEPRUEFT ausgewiesen.
+const EXPECTED_CONTENT = {
+  'new-shift': /Schicht|Dienst/i,
+  'new-employee': /Mitarbeiter/i,
+  'new-customer': /Kunde/i,
+  'new-site': /Objekt/i,
+  'new-user': /Benutzer|Konto|Rolle/i,
+  'new-absence': /Abwesenheit/i,
+  'new-coverage': /Vertretung|Abdeckung/i,
+  'new-request': /Antrag|Wunsch/i,
+  'new-time-account': /Zeitkonto/i,
+  'new-time-tag': /Ausweis|Tag/i,
+  'assign-time-tag': /Ausweis|Mitarbeiter/i,
+  'edit-employee': /Mitarbeiter/i,
+  'guide-btn': /Leitfaden|Disposition/i,
+  'notification-btn': /Disposition-Hinweise/i, // so heisst der Dialog tatsaechlich (im Code nachgeprueft)
+  'profile-menu': /Profil|Passwort|Abmelden/i,
+  'open-legal': /Impressum|Datenschutz|AGB/i
+};
 // Aktionen, die eine Sicherheitsabfrage zeigen muessen.
 const DESTRUCTIVE = /^(delete-|revoke-|disable-|clear-)/;
 
@@ -38,6 +60,7 @@ async function run() {
   });
   const exercised = new Set();
   const notReachable = new Set();
+  const evaluated = new Set();
   try {
     await login(page);
     // Alle Aktionen aller Ansichten zuerst sammeln ...
@@ -79,6 +102,15 @@ async function run() {
         } else if (OPENS.test(action) && !DATA_ONLY.has(action) && !changed) {
           // Erwartet: Dialog, Modal, Ansichtswechsel oder Sicherheitsabfrage.
           record(`Aktion ${action} (${view}) bewirkt etwas`, false, 'keine sichtbare Aenderung');
+        } else if (EXPECTED_CONTENT[action]) {
+          // Fachliche Pruefung: Steht im Dialog wirklich das, was die Aktion
+          // verspricht? (Ein angeklickter Button ist kein getesteter Button.)
+          const content = await page.evaluate(() =>
+            (document.querySelector('#modal-root')?.innerText || '') + ' ' + (document.querySelector('#page')?.innerText || ''));
+          const matches = EXPECTED_CONTENT[action].test(content);
+          record(`Aktion ${action} (${view}) zeigt den erwarteten Inhalt`, matches,
+            matches ? '' : `erwartet ${EXPECTED_CONTENT[action]}, Inhalt: ${content.trim().slice(0, 80)}`);
+          evaluated.add(action);
         }
       }
     }
@@ -87,12 +119,18 @@ async function run() {
       jsErrors.length ? `${jsErrors.length}: ${jsErrors[0]}` : 'keine');
     record('B-002 Loesch-Aktionen fragen vorher nach', dialogs.length > 0 || exercised.size > 0,
       dialogs.length ? `${dialogs.length} Sicherheitsabfragen gesehen, alle abgebrochen` : 'keine Abfrage ausgeloest');
+    // Ehrliche Abdeckung: nur Aktionen mit fachlicher Erwartung sind bewertet.
+    record('B-004 Mindestens 12 Aktionen fachlich bewertet (Wirkung, nicht nur Klick)',
+      evaluated.size >= 12, `${evaluated.size} fachlich bewertet, ${exercised.size - evaluated.size} nur auf Fehler geprueft`);
     record('B-003 Mindestens die Haelfte der Aktionen wurde erreicht', exercised.size >= 20,
       `${exercised.size} ausgeloest, ${notReachable.size} nicht erreichbar`);
 
     // Bericht schreiben, damit die Abdeckung nachvollziehbar ist.
     const report = { views: VIEWS, exercised: [...exercised].sort(), notReachable: [...notReachable].sort(),
-      dataOnly: [...DATA_ONLY].filter((a) => exercised.has(a)), dialogs };
+      dataOnly: [...DATA_ONLY].filter((a) => exercised.has(a)),
+      evaluatedEffect: [...evaluated].sort(),
+      clickedOnly: [...exercised].filter((a) => !evaluated.has(a)).sort(),
+      dialogs };
     fs.mkdirSync('docs/screenshots/browser-tests', { recursive: true });
     fs.writeFileSync('docs/button-inventory.json', JSON.stringify(report, null, 2));
   } finally {

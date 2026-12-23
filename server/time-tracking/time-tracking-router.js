@@ -685,9 +685,19 @@ function createTimeTrackingRouter(options) {
         attestationResult.status = 'failed';
       }
       // Nur freigegebene App-Versionen dürfen neue Geräte registrieren.
-      // Die Version stammt aus der attestierten App-ID (wenn verfügbar), nicht
-      // aus einem frei übermittelten Client-Text.
-      const versionCheck = checkAndroidVersion(attestationResult.appVersionCode ?? metadata.appVersionCode ?? metadata.versionCode);
+      // Die Version muss aus der ATTESTIERTEN App-ID stammen. Ein Rückfall auf
+      // Client-Angaben ist nur zulässig, wenn die Attestation ausdrücklich als
+      // nicht unterstützt gilt (z. B. ältere Geräte) - niemals, wenn sie
+      // geprüft und abgelehnt wurde. Sonst könnte ein manipulierter Client
+      // eine alte Version als aktuell ausgeben.
+      let versionCheck;
+      if (Number.isFinite(Number(attestationResult.appVersionCode))) {
+        versionCheck = checkAndroidVersion(attestationResult.appVersionCode);
+      } else if (attestationResult.status === 'unsupported') {
+        versionCheck = checkAndroidVersion(metadata.versionCode);
+      } else {
+        versionCheck = { ok: false, reason: 'App-Version nicht aus der Attestation bestätigt', code: 'app_version_unattested' };
+      }
       if (!versionCheck.ok) {
         await client.query('ROLLBACK');
         return res.status(426).json({ error: versionCheck.reason, code: versionCheck.code });
@@ -1984,7 +1994,18 @@ function createTimeTrackingRouter(options) {
           code: 'rotation_attestation_failed'
         });
       }
-      const versionCheck = checkAndroidVersion(attestationResult.appVersionCode ?? req.body?.versionCode);
+      // Wie bei der Registrierung: die attestierte Version hat Vorrang; die
+      // Client-Angabe wird nur akzeptiert, wenn gar keine Attestation vorliegt
+      // (status 'unsupported'). Eine geprueffte, aber verworfene Attestation
+      // darf niemals zu einem Rueckfall auf Client-Angaben fuehren.
+      let versionCheck;
+      if (Number.isFinite(Number(attestationResult.appVersionCode))) {
+        versionCheck = checkAndroidVersion(attestationResult.appVersionCode);
+      } else if (attestationResult.status === 'unsupported') {
+        versionCheck = checkAndroidVersion(req.body?.versionCode);
+      } else {
+        versionCheck = { ok: false, reason: 'App-Version nicht aus der Attestation bestätigt', code: 'app_version_unattested' };
+      }
       if (!versionCheck.ok) {
         await client.query('ROLLBACK');
         return res.status(426).json({ error: versionCheck.reason, code: versionCheck.code });
