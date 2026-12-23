@@ -126,6 +126,10 @@ function saveUploadedBackup(buffer) {
   if (!tables.length || !tables.every((t) => /^[a-z_][a-z0-9_]*$/.test(t))) {
     throw new Error('Backup enthält keine gültigen Tabellen.');
   }
+  // Jede Tabelle braucht Spaltentypen und Zeilen - eine halbe Datei wird
+  // abgewiesen, statt sie spaeter beim Einspielen zu erkennen.
+  const broken = tables.filter((t) => !dump.tables[t] || !dump.tables[t].columns || !Array.isArray(dump.tables[t].rows));
+  if (broken.length) throw new Error(`Backup ist unvollständig (${broken.slice(0, 3).join(', ')}).`);
   fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
   const name = backupFileName();
   fs.writeFileSync(path.join(BACKUP_DIR, name), buffer, { mode: 0o600 });
@@ -174,6 +178,30 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
     console.log('[backup] Restore gestartet, Tabellen:', Object.keys(dump.tables).length);
     const existing = (await client.query(
       "SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows.map((r) => r.tablename);
+
+    // VOLLSTAENDIGKEIT VOR DEM LEEREN: Der Restore leert alle Tabellen -
+    // fehlt eine Tabelle im Backup, waeren ihre Daten danach stillschweigend weg.
+    // Deshalb wird hier abgebrochen, BEVOR etwas geloescht wird.
+    const expected = existing.filter((t) => !PRESERVED_TABLES.has(t));
+    const missingTables = expected.filter((t) => !dump.tables[t]);
+    if (missingTables.length) {
+      await client.query('ROLLBACK');
+      return { ok: false, error: `Backup unvollständig: es fehlen Tabellen (${missingTables.slice(0, 5).join(', ')}${missingTables.length > 5 ? ' …' : ''}). Es wurde nichts geändert.`, safetyBackup };
+    }
+    // Auch die Spalten muessen zur Installation passen: eine NOT-NULL-Spalte ohne
+    // Vorgabewert, die im Backup fehlt, wuerde beim Einfuegen scheitern oder
+    // Daten stillschweigend auf Vorgabewerte setzen.
+    const requiredColumns = (await client.query(
+      `SELECT table_name, column_name FROM information_schema.columns
+       WHERE table_schema='public' AND is_nullable='NO' AND column_default IS NULL AND is_identity='NO'`)).rows;
+    const missingColumns = requiredColumns.filter((c) => !PRESERVED_TABLES.has(c.table_name)
+      && dump.tables[c.table_name]
+      && !(dump.tables[c.table_name].columns || {})[c.column_name]
+      && (dump.tables[c.table_name].rows || []).length > 0);
+    if (missingColumns.length) {
+      await client.query('ROLLBACK');
+      return { ok: false, error: `Backup passt nicht zur Installation: Pflichtspalten fehlen (${missingColumns.slice(0, 3).map((c) => `${c.table_name}.${c.column_name}`).join(', ')}). Es wurde nichts geändert.`, safetyBackup };
+    }
     let restored = 0;
     // Alle Tabellen in EINER Anweisung leeren: so sind die Fremdschluessel
     // zwischen den Tabellen immer zugleich erfuellt (DELETE je Tabelle einzeln

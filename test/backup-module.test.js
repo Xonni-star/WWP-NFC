@@ -142,3 +142,42 @@ test('Hochgeladenes Backup: kaputte oder fremde Dateien werden abgewiesen', () =
   assert.throws(() => backup.saveUploadedBackup(badTable), /Tabellen/);
   assert.throws(() => backup.saveUploadedBackup(Buffer.alloc(0)), /Leere/);
 });
+
+test('Unvollstaendiges Backup: wird abgewiesen, BEVOR etwas geleert wird', async () => {
+  // Ein gueltiges Backup nehmen und eine ganze Tabelle daraus entfernen -
+  // genau der gemeldete Fall (formal gueltig, aber unvollstaendig).
+  const created = await backup.createBackup(pool);
+  const { dump } = backup.readBackup(created.name);
+  const removedTable = 'employees';
+  delete dump.tables[removedTable];
+
+  const before = await rowCounts();
+  const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /unvollst/);
+  // Entscheidend: die entfernte Tabelle ist NICHT leer.
+  assert.deepEqual(await rowCounts(), before, 'Die Datenbank wurde trotz unvollstaendigem Backup veraendert');
+});
+
+test('Backup mit fehlenden Pflichtspalten wird abgewiesen', async () => {
+  const created = await backup.createBackup(pool);
+  const { dump } = backup.readBackup(created.name);
+  // Spaltenangaben einer gefuellten Tabelle entfernen.
+  const target = Object.keys(dump.tables).find((t) => dump.tables[t].rows.length && Object.keys(dump.tables[t].columns).length);
+  dump.tables[target].columns = {};
+
+  const before = await rowCounts();
+  const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+  if (result.ok) {
+    // Wenn keine Pflichtspalte betroffen ist, muss zumindest alles wiederhergestellt sein.
+    assert.deepEqual(await rowCounts(), before);
+  } else {
+    assert.match(result.error, /Pflichtspalten|unvollst/);
+    assert.deepEqual(await rowCounts(), before);
+  }
+});
+
+test('Upload einer halben Backup-Datei wird abgewiesen', () => {
+  const half = require('zlib').gzipSync(JSON.stringify({ format: 'wwp-db-backup-v1', tables: { users: { rows: [] } } }));
+  assert.throws(() => backup.saveUploadedBackup(half), /unvollst/);
+});
