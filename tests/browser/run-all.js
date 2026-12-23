@@ -21,7 +21,8 @@ const groups = [
   ['nfc-devices', require('./nfc-devices.test')],
   ['settings', require('./settings.test')],
   ['button-inventory', require('./button-inventory.test')],
-  ['xss', require('./xss.test')]
+  ['xss', require('./xss.test')],
+  ['exports', require('./exports.test')]
 ];
 
 (async () => {
