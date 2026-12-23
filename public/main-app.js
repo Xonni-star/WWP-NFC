@@ -736,7 +736,7 @@
     ${dmsDeadlinesPanel()}
     <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>${dmsTab==='archive' ? 'Archiv' : 'Dokumente'}</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
       <div class="row-gap8-center mb-6">
-        <input id="dms-search" placeholder="Suchen (Titel, Datei, Beschreibung)" value="${safe(dmsFilters.q)}" class="mt-0">
+        <input id="dms-search" placeholder="Dokument suchen …" value="${safe(dmsFilters.q)}" class="mt-0">
         <select id="dms-status" class="mt-0"><option value="">Alle Status</option>${['entwurf','pruefung','freigegeben','abgelehnt','archiviert'].map(s=>`<option value="${s}" ${dmsFilters.status===s?'selected':''}>${s}</option>`).join('')}</select>
         <select id="dms-category" class="mt-0"><option value="">Alle Kategorien</option>${dmsData.categories.map(c=>`<option value="${safe(c.id)}" ${dmsFilters.category===c.id?'selected':''}>${safe(c.name)}</option>`).join('')}</select>
         <button class="btn" data-action="dms-filter">Anwenden</button>
