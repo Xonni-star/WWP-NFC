@@ -10,6 +10,7 @@ const path = require('path');
 const { readState, filterStateForUser, applyStatePatch, stripSecrets, scopeFor } = require('./state');
 const { sendMatrices, sendTestMail, smtpConfig } = require('./mail');
 const { getServerSettings, saveServerSettings } = require('./settings');
+const { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, RETENTION_DAYS } = require('./backup');
 const { productionConfigError } = require('./time-tracking/production-config');
 const QRCode = require('qrcode');
 const { generateTotpSecret, verifyTotp } = require('./totp');
@@ -359,6 +360,71 @@ app.post('/api/admin/settings/test-mail', requireSession(true), requireCsrf, req
   } catch (err) {
     res.status(502).json({ error: 'Versand fehlgeschlagen: ' + String(err.message || err) });
   }
+});
+
+// --- Datenbank-Backup (nur Administrator/Geschaeftsfuehrung) --------------
+// Die Datei liegt ausserhalb des Web-Verzeichnisses und wird nur ueber diese
+// Routen mit Berechtigungspruefung ausgeliefert.
+const requireBackupAdmin = (req, res) => {
+  if (!['admin', 'management'].includes(req.session.role)) {
+    res.status(403).json({ error: 'Keine Berechtigung' });
+    return false;
+  }
+  return true;
+};
+
+app.get('/api/admin/backup', requireSession(true), async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    res.json({ backups: listBackups(), retentionDays: RETENTION_DAYS });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/admin/backup', requireSession(true), requireCsrf, requireSameOrigin, async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    const result = await createBackup(pool);
+    await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
+      [`backup-${Date.now()}`, JSON.stringify({ kind: 'backup_created', user: req.session.email, name: result.name, rows: result.rows })]);
+    res.status(201).json(result);
+  } catch (err) { next(err); }
+});
+
+app.get('/api/admin/backup/:name', requireSession(true), async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    const backup = readBackup(String(req.params.name));
+    if (!backup) return res.status(404).json({ error: 'Backup nicht gefunden' });
+    res.setHeader('Content-Type', 'application/gzip');
+    res.setHeader('Content-Disposition', `attachment; filename="${String(req.params.name)}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(backup.buffer);
+  } catch (err) { next(err); }
+});
+
+app.delete('/api/admin/backup/:name', requireSession(true), requireCsrf, requireSameOrigin, async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    if (!deleteBackup(String(req.params.name))) return res.status(404).json({ error: 'Backup nicht gefunden' });
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/admin/backup/:name/restore', requireSession(true), requireCsrf, requireSameOrigin, async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    // Schutz vor einem versehentlichen Einspielen: ausdrueckliche Bestaetigung.
+    if (String(req.body?.confirm || '') !== 'WIEDERHERSTELLEN') {
+      return res.status(400).json({ error: 'Bitte mit confirm="WIEDERHERSTELLEN" bestätigen.' });
+    }
+    const backup = readBackup(String(req.params.name));
+    if (!backup) return res.status(404).json({ error: 'Backup nicht gefunden' });
+    const result = await restoreBackup(pool, backup.dump);
+    if (!result.ok) return res.status(422).json({ error: result.error, safetyBackup: result.safetyBackup });
+    await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
+      [`restore-${Date.now()}`, JSON.stringify({ kind: 'backup_restored', user: req.session.email, name: req.params.name, rows: result.restored })]);
+    res.json({ ok: true, restored: result.restored, safetyBackup: result.safetyBackup });
+  } catch (err) { next(err); }
 });
 
 app.get('/app', async (req, res, next) => {

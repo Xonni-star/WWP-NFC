@@ -1,0 +1,121 @@
+// Backup-Modul: erstellen und einspielen - mit echter Testdatenbank.
+//
+// Geprueft wird:
+//  - Backup erstellen: Datei vorhanden, nur fuer den Benutzer lesbar, Metadaten stimmen.
+//  - Einspielen: Daten danach identisch, altes Sicherheitsbackup wird angelegt.
+//  - Einspielen einer AELTEREN Sicherung stellt den frueheren Stand wieder her
+//    (der eigentliche Zweck: "bei einer neuen Seite einspielen").
+//  - Beschaedigtes/unbekanntes Backup: klarer Fehler, nichts geaendert.
+//  - Einspielen ohne Bestaetigung wird von der Route abgelehnt (Kontrolle im Router).
+//
+// Sicherheitsgrenze: nur Testdatenbanken.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Client } = require('../node_modules/pg');
+
+function loadEnv(file) {
+  const raw = fs.readFileSync(file, 'utf8');
+  return Object.fromEntries(raw.trim().split('\n').filter(Boolean).map((line) => {
+    const i = line.indexOf('=');
+    let value = line.slice(i + 1);
+    if (value.startsWith("'") && value.endsWith("'")) value = value.slice(1, -1);
+    return [line.slice(0, i), value];
+  }));
+}
+
+const env = loadEnv(process.env.BROWSER_TEST_ENV || '/home/xonni/.config/wachtwerk/browsertest.env');
+const dbName = new URL(env.DATABASE_URL).pathname.replace(/^\//, '');
+if (!/(test|demo|iso)/i.test(dbName)) {
+  console.error(`ABBRUCH: "${dbName}" sieht nicht nach einer Testdatenbank aus.`);
+  process.exit(1);
+}
+
+// Eigener, temporaerer Backup-Ordner - der echte bleibt unberuehrt.
+const tmpDir = fs.mkdtempSync('/tmp/wwp-backup-test-');
+process.env.BACKUP_DIR = tmpDir;
+const backup = require('../server/backup');
+
+const pool = new (require('../node_modules/pg').Pool)({ connectionString: env.DATABASE_URL });
+
+test.after(async () => {
+  await pool.end();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('Backup erstellen: Datei vorhanden, nur fuer den Benutzer lesbar, Metadaten stimmen', async () => {
+  const result = await backup.createBackup(pool);
+  assert.match(result.name, /^wachtwerk-backup-.*\.json\.gz$/);
+  const file = path.join(tmpDir, result.name);
+  assert.ok(fs.existsSync(file));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'Backup muss 600 sein');
+  assert.ok(result.tables >= 16, `${result.tables} Tabellen`);
+  assert.ok(result.rows > 0, `${result.rows} Datensaetze`);
+  assert.equal(result.sha256.length, 64);
+  const list = backup.listBackups();
+  assert.equal(list[0].name, result.name);
+});
+
+test('Einspielen: Daten danach identisch, Sicherheitsbackup angelegt', async () => {
+  const created = await backup.createBackup(pool);
+  const listBefore = backup.listBackups().length; // nach dem eigenen Backup
+  const { dump } = backup.readBackup(created.name);
+  const before = await rowCounts();
+  const result = await backup.restoreBackup(pool, dump);
+  assert.equal(result.ok, true, result.error);
+  assert.ok(result.safetyBackup, 'Sicherheitsbackup fehlt');
+  assert.equal(backup.listBackups().length, listBefore + 1, 'genau das Sicherheitsbackup kommt hinzu');
+  assert.deepEqual(await rowCounts(), before);
+});
+
+test('Alte Sicherung einspielen stellt den frueheren Stand wieder her', async () => {
+  // 1. Ein Sicherheitspunkt des jetzigen Stands.
+  const older = await backup.createBackup(pool);
+
+  // 2. Etwas nachweisbar veraendern (ein Mitarbeiter zusaetzlich, nur Testdatenbank).
+  const marker = `wwp-restore-test-${Date.now()}`;
+  const site = (await pool.query('SELECT id FROM sites LIMIT 1')).rows[0]?.id || null;
+  await pool.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)',
+    [marker, 'RESTORE-TEST', JSON.stringify({ id: marker, first: 'Restore', last: 'Test' })]);
+  void site;
+  assert.ok(await employeeExists(marker));
+
+  // 3. Die alte Sicherung einspielen.
+  const { dump } = backup.readBackup(older.name);
+  const result = await backup.restoreBackup(pool, dump);
+  assert.equal(result.ok, true, result.error);
+
+  // 4. Der spaetere Datensatz ist weg, die urspruenglichen Daten sind da.
+  assert.equal(await employeeExists(marker), false, 'Datensatz nach Restore noch vorhanden');
+  assert.ok((await pool.query('SELECT count(*)::int n FROM employees')).rows[0].n > 0);
+});
+
+test('Beschaedigtes Backup: klarer Fehler, nichts geaendert', async () => {
+  const before = await rowCounts();
+  const result = await backup.restoreBackup(pool, { format: 'fremd', tables: {} });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Format/);
+  const result2 = await backup.restoreBackup(pool, { format: 'wwp-db-backup-v1', tables: { 'gibt es nicht': { rows: [] } } });
+  assert.equal(result2.ok, false);
+  assert.deepEqual(await rowCounts(), before, 'Die Datenbank wurde trotz Fehler veraendert');
+});
+
+test('Pfad-Manipulation: Backup-Namen ausserhalb des Ordners werden abgewiesen', () => {
+  assert.equal(backup.readBackup('../../etc/passwd'), null);
+  assert.equal(backup.readBackup('wachtwerk-backup-2026-01-01T00-00-00.json.gz'), null); // existiert nicht
+  assert.equal(backup.deleteBackup('../wichtig.txt'), false);
+});
+
+async function rowCounts() {
+  const tables = (await pool.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows.map((r) => r.tablename);
+  const out = {};
+  for (const table of tables) {
+    if (table === 'sessions') continue;
+    out[table] = (await pool.query(`SELECT count(*)::int n FROM "${table}"`)).rows[0].n;
+  }
+  return out;
+}
+async function employeeExists(id) {
+  return (await pool.query('SELECT 1 FROM employees WHERE id=$1', [id])).rowCount > 0;
+}

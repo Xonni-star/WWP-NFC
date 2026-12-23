@@ -22,13 +22,15 @@
   const isFullScope=()=>['management','admin','dispatcher'].includes(currentRole());
   const canManageUsers=()=>['management','admin'].includes(currentRole());
   const canManageCompany=()=>['management','admin'].includes(currentRole());
+  // Aufbewahrung der Datenbank-Backups (Server: BACKUP_RETENTION_DAYS, Standard 7)
+  const BACKUP_RETENTION_DAYS=7;
   const mutatingActions=new Set([
     'new-shift','edit-shift','delete-shift','delete-customer','delete-site','new-employee','edit-employee','new-customer','edit-customer','new-site','edit-site',
     'new-user','edit-user','new-coverage','delete-coverage','new-absence','edit-absence','delete-absence','new-request',
     'request-withdraw','request-approve','request-reject','add-shift-model','remove-shift-model','remove-temp-assignment',
     'add-temp-assignment','remove-logo','clear-smtp-pass','clear-highlights','toggle-change-highlight','ack-changes',
     'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account','manual-time-event',
-    'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','rename-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
+    'create-backup','restore-backup','delete-backup','activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','rename-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
     'request-time-correction','approve-time-correction','reject-time-correction'
   ]);
   const isMutatingAction=a=>mutatingActions.has(a);
@@ -338,7 +340,7 @@
       <section class="panel settings-panel"><div class="panel-head"><div><h2>Firmenlogo</h2><p>Erscheint oben rechts auf Dienstplänen und im PDF-Druck</p></div></div><div class="logo-editor"><div class="logo-preview-box">${c.logoDataUrl?`<img id="logo-preview" src="${safe(c.logoDataUrl)}" alt="Firmenlogo">`:'<img id="logo-preview" alt="Firmenlogo" class="hidden-attr">'}<span class="logo-placeholder" ${c.logoDataUrl?'class="hidden-attr"':''}>Kein Logo hinterlegt</span></div><div class="logo-controls"><label class="btn btn-sm logo-upload">Logo auswählen<input id="logo-file" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml"></label><button type="button" class="btn btn-sm" data-action="remove-logo">Entfernen</button><input type="hidden" name="logoDataUrl" value="${safe(c.logoDataUrl||'')}"><div class="form-help">PNG, JPG, WebP oder SVG. Das Bild wird auf max. 360 × 140 px verkleinert und im Firmenprofil gespeichert. Empfohlen: querformatiges Logo mit transparentem oder weißem Hintergrund.</div></div></div></section>
     <section class="panel settings-panel"><div class="panel-head"><div><h2>Datenschutz</h2><p>Kontakt für Betroffene und Aufsichtsbehörde</p></div></div><div class="form-grid">${inp('Datenschutz-E-Mail *','privacyEmail','email')}${inp('Datenschutzbeauftragte:r','dpoName')}${inp('E-Mail Datenschutzbeauftragte:r','dpoEmail','email')}<div class="form-field wide"><label for="f-supervisoryAuthority">Zuständige Datenschutzaufsichtsbehörde</label><textarea id="f-supervisoryAuthority" name="supervisoryAuthority">${safe(c.supervisoryAuthority||'')}</textarea></div><div class="form-field wide"><label for="f-vsbg">Erklärung zur Verbraucherstreitbeilegung</label><textarea id="f-vsbg" name="vsbg">${safe(c.vsbg||'')}</textarea></div></div></section>
       <div class="settings-actions"><button type="submit" class="btn btn-primary">Änderungen speichern</button><span class="form-help">Pflichtfelder sind mit * markiert. Die Daten werden serverseitig gespeichert.</span></div>
-    </form>${serverSettingsPanel()}`;
+    </form>${serverSettingsPanel()}${backupPanel()}`;
   }
 
   let serverSettings=null;
@@ -360,6 +362,16 @@
       <p class="form-help">Das SMTP-Passwort wird mit AES-256-GCM verschlüsselt gespeichert und nie an den Browser zurückgegeben. E-Mail-Versand erscheint in der App erst, wenn ein SMTP-Server eingetragen ist.</p>
     </form></section>`;
   }
+
+  // Vollstaendiges Datenbank-Backup: erstellen, herunterladen, einspielen.
+  // Nur Administrator/Geschaeftsfuehrung - der Server prueft das zusaetzlich.
+  function backupPanel(){
+    if(!['admin','management'].includes(currentRole()))return '';
+    return `<section class="panel settings-panel mt-22"><div class="panel-head"><div><h2>Datenbank-Backup</h2><p>Vollständige Sicherung aller Daten – auch zum Einspielen auf einer neuen Installation.</p></div><button class="btn btn-primary" data-action="create-backup">Backup erstellen</button></div>
+    <div class="validation-box warn"><b>Wichtig:</b> Ein Backup enthält personenbezogene Daten und Passwort-Hashes. Es wird nur für angemeldete Administratoren ausgeliefert, nach ${BACKUP_RETENTION_DAYS} Tagen automatisch gelöscht und darf niemals in Git oder in Chats landen.</div>
+    <div id="backup-list"><p class="form-help">Backup-Liste wird geladen …</p></div>
+    <p class="form-help">Einspielen überschreibt ALLE Daten. Vorher wird automatisch ein Sicherheitsbackup des aktuellen Stands angelegt; scheitert das Einspielen, bleibt alles unverändert.</p></section>`;
+  }
   async function loadServerSettings(){
     if(!canManageCompany())return;
     try{
@@ -369,6 +381,17 @@
       serverSettings=data.settings||null;
       fillServerForm();
     }catch(_){}
+  }
+
+  // Backup-Liste laden und anzeigen.
+  async function loadBackupList(){
+    const box=document.querySelector('#backup-list');if(!box)return;
+    try{
+      const res=await fetch('/api/admin/backup');const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(data.error||'Backup-Liste konnte nicht geladen werden');
+      const items=(data.backups||[]).map(b=>`<div class="row-between-gap10-mb6"><span><b>${safe(b.name)}</b><br><span class="subheading">${fmtChangeTime(b.createdAt)} · ${Math.round(b.sizeBytes/1024)} KB</span></span><span class="row-gap8-center"><button class="btn btn-sm" data-action="download-backup" data-id="${safe(b.name)}">Herunterladen</button><button class="btn btn-sm" data-action="delete-backup" data-id="${safe(b.name)}">Löschen</button></span></div>`).join('');
+      box.innerHTML=items||'<p class="form-help">Noch kein Backup vorhanden.</p>';
+    }catch(err){box.innerHTML=`<p class="form-help">${safe(err.message)}</p>`;}
   }
   function fillServerForm(){
     const f=document.querySelector('#server-form');if(!f||!serverSettings)return;
@@ -631,7 +654,7 @@
     document.documentElement.classList.toggle('is-site-lead',currentRole()==='site_lead');
     document.querySelector('#open-count').textContent=state.shifts.filter(s=>!s.employeeId&&s.date>=ymd(today)&&scopedSiteIds().includes(s.siteId)).length;
     page.innerHTML=((views[view]||dashboard)());
-    if(view==='settings')loadServerSettings();
+    if(view==='settings'){loadServerSettings();loadBackupList();}
     // Balkenhoehen aus data-h setzen (CSS kann Attributwerte nicht rechnen; .style per JS ist CSP-konform).
     document.querySelectorAll('.bar[data-h]').forEach(b=>{b.style.height=b.dataset.h+'%';});
     document.querySelector('#crumb').textContent=titles[view]||'Überblick';
@@ -1188,6 +1211,35 @@
           await refreshTimeTracking();render();
           toast(action==='activate'?'Gerät aktiviert.':action==='suspend'?'Gerät gesperrt.':'Gerät dauerhaft widerrufen.');
         }catch(err){toast(err.message||'Geräteaktion fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'create-backup':{
+      (async()=>{
+        try{
+          const res=await fetch('/api/admin/backup',{method:'POST',headers:{'X-CSRF-Token':csrfToken}});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Backup fehlgeschlagen');
+          toast(`Backup erstellt: ${data.rows} Datensätze aus ${data.tables} Tabellen.`);
+          await loadBackupList();
+        }catch(err){toast(err.message||'Backup fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'download-backup':{
+      // Ueber einen Link, damit der Server die Datei als Download ausliefert.
+      const a=document.createElement('a');a.href=`/api/admin/backup/${encodeURIComponent(idv)}`;a.download='';document.body.appendChild(a);a.click();a.remove();
+      break;
+    }
+    case'delete-backup':{
+      if(!confirm(`Backup ${idv} wirklich löschen?`))break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/admin/backup/${encodeURIComponent(idv)}`,{method:'DELETE',headers:{'X-CSRF-Token':csrfToken}});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Löschen fehlgeschlagen');
+          toast('Backup gelöscht.');await loadBackupList();
+        }catch(err){toast(err.message||'Löschen fehlgeschlagen',true);}
       })();
       break;
     }
