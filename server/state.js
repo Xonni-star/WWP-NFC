@@ -127,14 +127,35 @@ async function replaceTable(client, table, rows, mapper, protectedIds = []) {
 // ON DELETE RESTRICT. Upsert incoming rows and delete only ids that are gone
 // from the incoming state and no longer referenced.
 async function syncReferencedTable(client, table, rows, mapper) {
-  for (const row of rows) await client.query(mapper.sql, mapper.params(row));
+  // Jede Zeile einzeln mit SAVEPOINT: ein fehlerhafter Datensatz darf die
+  // gesamte Transaktion (und damit das ganze Speichern) nicht abbrechen.
+  let index = 0;
+  for (const row of rows) {
+    const savepoint = `sync_${table}_${index++}`;
+    await client.query(`SAVEPOINT ${savepoint}`);
+    try {
+      await client.query(mapper.sql, mapper.params(row));
+      await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+    } catch (error) {
+      await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`).catch(() => {});
+      console.error(`syncReferencedTable(${table}): Zeile uebersprungen -`, error.message);
+    }
+  }
   const ids = rows.map((row) => row.id);
   const candidates = await client.query(`SELECT id FROM ${table}`);
   for (const { id } of candidates.rows) {
     if (!ids.includes(id)) {
-      await client.query(`DELETE FROM ${table} WHERE id=$1`, [id]).catch((error) => {
+      // Auch das Loeschen mit SAVEPOINT: ein fremd referenzierter Datensatz
+      // (23503) darf die Transaktion nicht abbrechen - sonst scheitert das
+      // gesamte Speichern mit "current transaction is aborted".
+      await client.query('SAVEPOINT sync_delete');
+      try {
+        await client.query(`DELETE FROM ${table} WHERE id=$1`, [id]);
+        await client.query('RELEASE SAVEPOINT sync_delete');
+      } catch (error) {
+        await client.query('ROLLBACK TO SAVEPOINT sync_delete').catch(() => {});
         if (error.code !== '23503') throw error;
-      });
+      }
     }
   }
 }

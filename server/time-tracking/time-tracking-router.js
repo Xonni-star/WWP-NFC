@@ -899,8 +899,12 @@ function createTimeTrackingRouter(options) {
           : 'SELECT * FROM time_tracking_tags WHERE false';
       }
 
-      const devices = await pool.query(devicesSql, scope.full ? [] : [scope.siteIds || []]);
-      const tags = await pool.query(tagsSql, scope.full ? [] : [scope.siteIds || [], scope.employeeIds || []]);
+      // Parameter nur uebergeben, wenn die Abfrage Platzhalter enthaelt -
+      // sonst meldet PostgreSQL "bind message supplies 1 parameters,
+      // but prepared statement requires 0" (HTTP 500 beim Speichern).
+      const withParams = (sql, values) => (/\$\d/.test(sql) ? pool.query(sql, values) : pool.query(sql));
+      const devices = await withParams(devicesSql, [scope.siteIds || []]);
+      const tags = await withParams(tagsSql, [scope.siteIds || [], scope.employeeIds || []]);
       const events = await pool.query(eventsSql, params);
       const corrections = await pool.query(correctionsSql, params);
       res.json({

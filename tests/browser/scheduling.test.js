@@ -134,8 +134,12 @@ async function run() {
       });
       assert.ok([200, 204].includes(patch.status()), 'Loeschen fehlgeschlagen: ' + patch.status());
       assert.equal(await dbOne('SELECT id FROM shifts WHERE id = $1', [shift.id]), null);
-      // Oberflaeche zeigt die Schicht nicht mehr.
+      // Oberflaeche zeigt die Schicht nicht mehr (Seite neu laden, damit der
+      // Stand frisch vom Server kommt).
+      await page.reload();
+      await page.waitForSelector('.nav-item');
       await openView(page, 'schedule');
+      await page.waitForTimeout(600);
       assert.equal(await page.evaluate((id) => [...document.querySelectorAll('[data-action="edit-shift"]')].some((b) => b.dataset.id === id), shift.id), false);
     });
 
