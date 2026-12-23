@@ -1,0 +1,149 @@
+# Abschlussbericht: Produktionsreife von Wachtwerk-Pro
+
+Stand: 23.12.2026 · Repository: `WWP-NFC` · Version: 2.6.0 (Web) / Terminal 1.3.x
+
+Jede Aussage in diesem Bericht ist durch einen Test oder Befehl belegt. Was nicht getestet wurde, steht ausdrücklich als offen – ich behaupte keine Ergebnisse, die ich nicht erzeugt habe.
+
+---
+
+## 1. Gesamtbewertung
+
+Wachtwerk-Pro ist funktional weitgehend produktionsreif. In dieser Abschlussprüfung wurden ein kritischer und ein hoher Fehler gefunden und behoben; alle automatisierten Prüfungen sind grün. Es bleiben dokumentierte Einschränkungen, vor allem nicht durchgeführte Hardware- und Lasttests.
+
+**Freigabe: GO MIT EINSCHRÄNKUNGEN** – Einsatz möglich, sobald die Punkte in `docs/PRODUCTION_GO_LIVE_CHECKLIST.md` abgehakt und die P2-Punkte aus `docs/OPEN_ISSUES_AND_RISKS.md` bewertet sind. Kein P0/P1-Punkt ist offen.
+
+---
+
+## 2. Ausgangslage (Punkt 1 des Auftrags)
+
+Die vorherigen Arbeitspunkte 1–6 sind umgesetzt:
+- Rollen und Rechte: serverseitig durchgesetzt, 9 Angriffsfälle abgewehrt.
+- Key Attestation und Geräteauthentifizierung: implementiert und getestet.
+- Produktionssignierung: CI-Job baut und prüft die signierte APK.
+- Offline-Zeiterfassung: Synchronisierung getestet, auf dem Samsung-Terminal praktisch erprobt.
+- Browser-/Funktionstests: 89/89.
+- Dokumentation: vorhanden (Benutzerhandbuch, Administrator- und technische Doku).
+
+---
+
+## 3. Funktionstests (Punkt 2)
+
+| Bereich | Ergebnis |
+|---|---|
+| Ansichten/Navigation | 9/9 bestanden |
+| Abwesenheiten | 4/4 (mit Datenbanknachweis) |
+| Kunden und Objekte | 6/6 (mit Datenbanknachweis) |
+| Dienstplanung | 5/5 |
+| Zeiterfassung | 6/6 |
+| NFC-Ausweise und Geräte | 8/8 |
+| Einstellungen | 8/8 |
+| PDF/Export | 4/4 |
+| Rollen, Login, Navigation, Responsive | 30/30 |
+| Berechtigungs-Angriffe (API) | 9/9 abgewehrt |
+| **Browser-Tests gesamt** | **89/89** |
+| **Backend-Tests** | **270/270** |
+
+Jede Speicherprüfung kontrolliert auch die Datenbank nach dem Neuladen – eine Erfolgsmeldung allein zählt nicht.
+
+---
+
+## 4. Sicherheitsprüfung (Punkt 3)
+
+`scripts/security-check.js`: **24/24 bestanden**
+- HTTP-Header: CSP, nosniff, Frame-Schutz, Referrer-Policy, HSTS, kein `X-Powered-By`.
+- Ohne Anmeldung: keine Daten, schreibender Zugriff abgewiesen (401).
+- Sitzungscookie `HttpOnly`, `SameSite=Lax`.
+- CSRF: ohne Token und mit fremdem Origin abgewiesen (403).
+- SQL-Injection-Nutzlast wird als Text gespeichert, nicht ausgeführt.
+- XSS: eine zentrale Maskierungsfunktion, an 283 Stellen genutzt.
+- Login-Rate-Limit: 429 nach 10 Fehlversuchen.
+- Keine Geheimnisse im Repository (Stichprobe).
+
+**Nicht durchgeführt:** automatischer Schwachstellen-Scanner (OWASP ZAP), XSS-Ausführung im Browser.
+
+---
+
+## 5. Android-Terminal (Punkt 4)
+
+| Prüfung | Art | Ergebnis |
+|---|---|---|
+| Installation, Start, Terminal-UI | Hardware (Samsung SM-S901B) | bestanden |
+| NFC-Buchungen (Kommen/Gehen/Pause) | Hardware | bestanden |
+| Offline-Buchungen nach Neustart | Hardware | bestanden |
+| Update-Dialog | Hardware | bestanden („Möchtest du diese App aktualisieren?") |
+| Gesperrtes Gerät liest keine Ausweise | Hardware | **nicht live nachgestellt** (Schutz über Geräteauthentifizierung: gesperrtes Gerät → 403) |
+| Unit-Tests der App | automatisiert | bestanden |
+
+Keine Hardwarefunktion ist als getestet bezeichnet, die nicht auf einem realen Gerät geprüft wurde.
+
+---
+
+## 6. Datenintegrität und Datenbank (Punkt 5)
+
+- Backup/Restore (logisch, isolierte Testdatenbank): **29/29** – alle Tabelleninhalte nach Wiederherstellung gleich. Dabei wurden echte Fallen gefunden und behandelt: Mikrosekunden der Zeitstempel, Tagesverschiebung bei `date`-Spalten, Umsortierung von jsonb.
+- Ein binärer `pg_dump`-Restore wurde **nicht** ausgeführt (kein `pg_dump`, kein Docker-Zugriff auf diesem Rechner).
+
+---
+
+## 7. Stabilität (Punkt 6)
+
+`scripts/stability-test.js`: **14/14**
+- 100 parallele Lesezugriffe: p95 ca. 560 ms.
+- Gleichzeitige Änderungen: genau eine gewinnt, die andere bekommt 409, Version steigt genau um 1.
+- 150 zusätzliche Mitarbeiter: gespeichert, nach Neuladen vorhanden, aufgeräumt.
+- 200 wiederholte Aufrufe ohne Fehler; Speicherzuwachs begrenzt.
+- Falsche Datenbank: klarer Abbruch.
+- Neustart: Daten unverändert.
+
+Datenbankunterbrechung (`scripts/db-interruption-test.js`): **10/10** – Fehler werden sauber beantwortet, der Prozess lebt weiter, nach Wiederherstellung funktioniert alles, keine halben Daten.
+
+**Hierbei gefunden und behoben:** Der Server stürzte bei einer Datenbankunterbrechung komplett ab (P1).
+
+---
+
+## 8. Deployment (Punkt 7)
+
+- Neuinstallation (`scripts/deploy-repro-test.js`): **5/5** – Schema + alle 11 Migrationen auf frischem Schema, idempotent.
+- Update von Release v2.6.0 (`scripts/deploy-update-test.js`): **4/4** – neue Migration läuft, bestehende Daten bleiben erhalten.
+- **Nicht geprüft:** Rollback, kompletter Neuaufbau eines Datenbank-Clusters (Testbenutzer ohne `createdb`-Recht).
+
+---
+
+## 9. CI/CD (Punkt 10)
+
+GitHub-Actions-Lauf `51283767271`: **alle 5 Jobs grün** – Backend, Android-Debug + Unit-Tests, Dokumentation, Browser-Tests, signierter Release-Build.
+
+---
+
+## 10. Gefundene und behobene Fehler (Punkt 8)
+
+| Priorität | Fehler | Status |
+|---|---|---|
+| P1 | Serverabsturz bei Datenbankunterbrechung | behoben, getestet |
+| P1 | HTTP 500 beim Speichern (Dienstplanung) | behoben, getestet |
+| P2 | Release-Signaturzwang auch bei Debug/Unit-Tests | behoben |
+| P2 | CI-Browser-Job ohne Testdaten | behoben |
+| P3 | PATCH ohne `state` meldet Erfolg | offen |
+
+---
+
+## 11. Dokumentation (Punkt 9)
+
+Benutzer-, Administrator- und technische Dokumentation sind vorhanden; die Prüfung auf Aktualität jeder Seite ist nicht vollständig abgeschlossen – geändert sich das Verhalten, muss die Doku nachgezogen werden.
+
+---
+
+## 12. Offene Risiken und nicht durchführbare Tests
+
+Siehe `docs/OPEN_ISSUES_AND_RISKS.md`. Kurz: P3-PATCH-Validierung, E-Mail-Versand gegen Mailpit, vollständige Button-Inventur, binärer Restore, Rollback, Lasttest mit vielen echten Benutzern, Schwachstellen-Scanner, XSS-Ausführung, gesperrtes Gerät beim NFC-Lesen.
+
+---
+
+## 13. Go-live-Empfehlung
+
+**GO MIT EINSCHRÄNKUNGEN.** Das System ist für den produktiven Einsatz geeignet, wenn:
+1. die Checkliste `docs/PRODUCTION_GO_LIVE_CHECKLIST.md` abgehakt ist (Backup echt einmal zurückgespielt, HTTPS, TOTP, Terminal freigegeben),
+2. die P2-Punkte vorher bewertet und – wo nötig – abgearbeitet sind,
+3. der P3-Punkt (PATCH-Validierung) nachgezogen ist.
+
+Ein **NO-GO** wäre nur nötig, wenn eines der Backups oder die Signatur im echten Betrieb scheitert – beides ist vor dem Start verifizierbar.
