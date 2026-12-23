@@ -221,6 +221,24 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
     if (!Array.isArray(entry.rows)) return { ok: false, error: `Ungültige Daten in ${table}.` };
     if (PRESERVED_TABLES.has(table)) continue;
   }
+  // INTEGRITAETSPRUEFUNG VOR DEM RESTORE: Sind alle Dokumentdateien enthalten
+  // und unbeschaedigt? Sonst waere die Datenbank wiederhergestellt, obwohl
+  // Dateien fehlen - das darf nie als Erfolg gemeldet werden.
+  if (dump.dmsFiles && Object.keys(dump.dmsFiles).length) {
+    const broken = [];
+    for (const [name, entry] of Object.entries(dump.dmsFiles)) {
+      if (!entry || typeof entry.content !== 'string' || !/^[0-9a-f]{64}$/.test(String(entry.sha256 || ''))) {
+        broken.push(`${name.slice(0, 16)}… (unvollständiger Eintrag)`);
+        continue;
+      }
+      const buffer = Buffer.from(entry.content, 'base64');
+      if (crypto.createHash('sha256').update(buffer).digest('hex') !== entry.sha256) broken.push(`${name.slice(0, 16)}… (Prüfsumme)`);
+    }
+    if (broken.length) {
+      return { ok: false, error: `Backup-Dokumentdateien beschädigt oder unvollständig (${broken.slice(0, 3).join(', ')}${broken.length > 3 ? ' …' : ''}). Es wurde nichts geändert.` };
+    }
+  }
+
   // Sicherheitsbackup des aktuellen Stands, damit ein Einspielen rueckgaengig ist.
   const safetyBackup = createSafetyBackup ? (await createBackup(pool)).name : null;
 
@@ -334,6 +352,12 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
     // Dokumentdateien wiederherstellen und Pruefsummen vergleichen.
     const fileResult = restoreDmsFiles(dump.dmsFiles || {});
     console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', fileResult.restored, 'Dokumentdateien');
+    // Die Datenbank ist wiederhergestellt. Wenn dabei Dokumentdateien fehlen
+    // oder beschädigt waren, ist das Ergebnis TEILWEISE - ehrlich melden.
+    if (fileResult.failed.length) {
+      return { ok: false, partial: true, restored, safetyBackup, dmsFiles: fileResult,
+        error: `Datenbank wiederhergestellt, aber ${fileResult.failed.length} Dokumentdatei(en) fehlen oder sind beschädigt: ${fileResult.failed.slice(0, 3).map((f) => f.name.slice(0, 16) + '…').join(', ')}. Das Sicherheitsbackup des vorherigen Stands liegt vor.` };
+    }
     return { ok: true, restored, safetyBackup, dmsFiles: fileResult };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

@@ -57,6 +57,13 @@ async function run() {
     }, { url, options });
 
     let docId = null;
+    let permId = null;
+    // Bearbeiten verlangt can_edit (docs/DMS-PERMISSIONS.md): Fuer den Test wird
+    // dem Administrator eine Freigabe erteilt und am Ende wieder entfernt.
+    const admin = await dbOne("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    const perm = await dbOne(`INSERT INTO dms_permissions (id, user_id, can_view, can_edit, can_approve, granted_by)
+      VALUES ($1,$2,true,true,true,$2) RETURNING id`, [`perm-api-${Date.now()}`, admin.id]);
+    permId = perm?.id;
 
     await runner.check('DMS-001 Dokument hochladen (PDF wird am Inhalt erkannt)', async () => {
       const result = await page.evaluate(async (bytes) => {
@@ -186,6 +193,7 @@ async function run() {
     const client = new Client({ connectionString: env.DATABASE_URL });
     await client.connect();
     try {
+      if (typeof permId !== "undefined" && permId) await client.query('DELETE FROM dms_permissions WHERE id=$1', [permId]);
       for (const id of created) {
         const versions = (await client.query('SELECT storage_name FROM dms_document_versions WHERE document_id=$1', [id])).rows;
         await client.query('DELETE FROM dms_audit WHERE document_id=$1', [id]);

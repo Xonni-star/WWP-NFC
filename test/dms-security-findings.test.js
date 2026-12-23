@@ -81,3 +81,24 @@ test('Schreibende DMS-Routen nutzen authorize statt reiner Rollenpruefung', () =
   }
   assert.deepEqual(offenders, [], 'Routen mit doppelter Rollenpruefung statt can_edit');
 });
+
+test('Mitarbeiter mit reiner Lesefreigabe darf NICHT bearbeiten', () => {
+  const { canAccessDocument } = require('../server/dms/dms-permissions');
+  const employee = { id: 'u-e', role: 'employee', employeeId: 'e1' };
+  const doc = { id: 'd1', deleted_at: null, employee_id: 'e1', site_id: null, vertraulichkeit: 'normal' };
+  const viewOnly = [{ user_id: 'u-e', employee_id: 'e1', site_id: null, can_view: true, can_edit: false, can_approve: false }];
+  assert.equal(canAccessDocument(employee, doc, {}, viewOnly, 'view').ok, true);
+  assert.equal(canAccessDocument(employee, doc, {}, viewOnly, 'edit').ok, false, 'Mitarbeiter darf nicht bearbeiten');
+  assert.equal(canAccessDocument(employee, doc, {}, viewOnly, 'approve').ok, false, 'Mitarbeiter darf nicht freigeben');
+});
+
+test('Restore meldet fehlende Dokumentdateien als Fehler, nicht als Erfolg', () => {
+  const source = fs.readFileSync(path.join(root, 'server', 'backup.js'), 'utf8');
+  // Vor dem Restore wird die Integritaet der Dateien geprueft ...
+  assert.match(source, /INTEGRITAETSPRUEFUNG VOR DEM RESTORE/);
+  // ... und Dateifehler ergeben ok:false mit partial:true.
+  assert.match(source, /ok: false, partial: true/);
+  const endpoint = fs.readFileSync(path.join(root, 'server', 'index.js'), 'utf8');
+  assert.match(endpoint, /partial: Boolean\(result\.partial\)/);
+  assert.match(endpoint, /res\.status\(422\)/);
+});

@@ -435,7 +435,10 @@ app.post('/api/admin/backup/:name/restore', requireSession(true), requireCsrf, r
     const backup = readBackup(String(req.params.name));
     if (!backup) return res.status(404).json({ error: 'Backup nicht gefunden' });
     const result = await restoreBackup(pool, backup.dump);
-    if (!result.ok) return res.status(422).json({ error: result.error, safetyBackup: result.safetyBackup });
+    // Auch ein Teilergebnis (Datenbank ok, Dateien fehlen) ist KEIN Erfolg -
+    // die Oberflaeche darf keinen gruenen Haken zeigen.
+    if (!result.ok) return res.status(422).json({ error: result.error, safetyBackup: result.safetyBackup,
+      partial: Boolean(result.partial), dmsFiles: result.dmsFiles || null });
     await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
       [`restore-${Date.now()}`, JSON.stringify({ kind: 'backup_restored', user: req.session.email, name: req.params.name, rows: result.restored })]);
     res.json({ ok: true, restored: result.restored, safetyBackup: result.safetyBackup });

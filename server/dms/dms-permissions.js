@@ -57,6 +57,9 @@ function canAccessDocument(user, document, scope, permissions, kind = 'view') {
     if (!hasPermission(permissions, user.id, { employeeId: document.employee_id, kind: 'view' })) {
       return { ok: false, reason: 'Dokument nicht freigegeben' };
     }
+    // Mitarbeiter duerfen ausschliesslich LESEN: keine vorzeitige Rueckgabe,
+    // sonst wuerde die Pruefung fuer Bearbeiten/Freigeben uebersprungen.
+    if (kind !== 'view') return { ok: false, reason: 'Mitarbeiter dürfen Dokumente nur einsehen' };
     return { ok: true };
   }
 

@@ -218,11 +218,15 @@ test('DMS-Dokumentdateien werden mitgesichert und beim Restore geprueft wiederhe
     const restored = fsMod.readFileSync(require('path').join(storageDir, name.slice(0, 2), name));
     assert.ok(restored.equals(content), 'Dateiinhalt weicht ab');
 
-    // Beschaedigte Datei im Backup: wird gemeldet, nicht still uebernommen.
+    // Beschaedigte Datei im Backup: wird erkannt und der Restore abgebrochen,
+    // BEVOR die Datenbank veraendert wird (kein Teilerfolg).
     const brokenDump = JSON.parse(JSON.stringify(dump));
     brokenDump.dmsFiles[name].sha256 = '0'.repeat(64);
+    const countsBefore = await rowCounts();
     const broken = await backup.restoreBackup(pool, brokenDump, { createSafetyBackup: false });
-    assert.ok(broken.dmsFiles.failed.some((f) => f.name === name), 'Beschaedigung wurde nicht gemeldet');
+    assert.equal(broken.ok, false, 'beschaedigtes Backup darf nicht als Erfolg gelten');
+    assert.match(broken.error, /beschädigt|unvollständig/);
+    assert.deepEqual(await rowCounts(), countsBefore, 'Datenbank darf nicht veraendert sein');
   } finally {
     delete process.env.DMS_STORAGE_DIR;
     fsMod.rmSync(storageDir, { recursive: true, force: true });
