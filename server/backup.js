@@ -48,6 +48,22 @@ async function tableColumns(client, table) {
 }
 
 // Erzeugt ein Backup und gibt Metadaten zurueck.
+// Dateien der DMS-Ablage (ausserhalb des Webroots) - sie gehoeren zum Backup.
+function dmsStorageSnapshot() {
+  const dir = process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms');
+  const files = {};
+  if (!fs.existsSync(dir)) return { dir, files };
+  for (const sub of fs.readdirSync(dir)) {
+    const subDir = path.join(dir, sub);
+    if (!fs.statSync(subDir).isDirectory()) continue;
+    for (const name of fs.readdirSync(subDir)) {
+      const buffer = fs.readFileSync(path.join(subDir, name));
+      files[name] = { sha256: crypto.createHash('sha256').update(buffer).digest('hex'), content: buffer.toString('base64') };
+    }
+  }
+  return { dir, files };
+}
+
 async function createBackup(pool) {
   const client = await pool.connect();
   try {
@@ -69,6 +85,10 @@ async function createBackup(pool) {
       };
     }
     await client.query('COMMIT');
+    // Dokumentdateien gehoeren zum Backup (Datenbank allein reicht nicht).
+    const storageSnapshot = dmsStorageSnapshot();
+    dump.dmsFiles = storageSnapshot.files;
+    dump.dmsFileCount = Object.keys(storageSnapshot.files).length;
     fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
     cleanupOldBackups();
     const name = backupFileName();
@@ -79,6 +99,7 @@ async function createBackup(pool) {
       sizeBytes: body.length,
       tables: Object.keys(dump.tables).length,
       rows: Object.values(dump.tables).reduce((sum, t) => sum + t.rows.length, 0),
+      dmsFiles: dump.dmsFileCount,
       createdAt: dump.createdAt,
       sha256: crypto.createHash('sha256').update(body).digest('hex')
     };
@@ -86,6 +107,28 @@ async function createBackup(pool) {
     await client.query('ROLLBACK').catch(() => {});
     client.release();
   }
+}
+
+// Stellt Dokumentdateien wieder her. Jede Datei wird gegen ihre Pruefsumme
+// geprueft; fehlende oder beschaedigte Dateien werden gemeldet (nie still).
+function restoreDmsFiles(files) {
+  const dir = process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms');
+  let restored = 0;
+  const failed = [];
+  for (const [name, entry] of Object.entries(files || {})) {
+    try {
+      const buffer = Buffer.from(entry.content, 'base64');
+      const sha = crypto.createHash('sha256').update(buffer).digest('hex');
+      if (sha !== entry.sha256) throw new Error('Pruefsumme');
+      const target = path.join(dir, name.slice(0, 2), name);
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      const tmp = `${target}.tmp-${process.pid}`;
+      fs.writeFileSync(tmp, buffer, { mode: 0o600 });
+      fs.renameSync(tmp, target);
+      restored += 1;
+    } catch (error) { failed.push({ name, reason: error.message }); }
+  }
+  return { restored, failed };
 }
 
 function listBackups() {
@@ -263,8 +306,10 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
       }
     }
     await client.query('COMMIT');
-    console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen');
-    return { ok: true, restored, safetyBackup };
+    // Dokumentdateien wiederherstellen und Pruefsummen vergleichen.
+    const fileResult = restoreDmsFiles(dump.dmsFiles || {});
+    console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', fileResult.restored, 'Dokumentdateien');
+    return { ok: true, restored, safetyBackup, dmsFiles: fileResult };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     return { ok: false, error: `Einspielen abgebrochen (nichts geändert): ${error.message.slice(0, 150)}`, safetyBackup };

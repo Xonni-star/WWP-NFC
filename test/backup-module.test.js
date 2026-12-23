@@ -191,3 +191,40 @@ test('Upload einer halben Backup-Datei wird abgewiesen', () => {
   const half = require('zlib').gzipSync(JSON.stringify({ format: 'wwp-db-backup-v1', tables: { users: { rows: [] } } }));
   assert.throws(() => backup.saveUploadedBackup(half), /unvollst/);
 });
+
+test('DMS-Dokumentdateien werden mitgesichert und beim Restore geprueft wiederhergestellt', async () => {
+  const fsMod = require('fs');
+  const storageDir = fsMod.mkdtempSync('/tmp/wwp-dms-backup-');
+  process.env.DMS_STORAGE_DIR = storageDir;
+  try {
+    // Eine Dokumentdatei anlegen (wie dms-storage es tut: Unterordner + UUID).
+    const name = require('crypto').randomUUID();
+    const content = Buffer.from('%PDF-1.4\nTestdokument\n%%EOF\n');
+    fsMod.mkdirSync(require('path').join(storageDir, name.slice(0, 2)), { recursive: true });
+    fsMod.writeFileSync(require('path').join(storageDir, name.slice(0, 2), name), content, { mode: 0o600 });
+
+    const created = await backup.createBackup(pool);
+    assert.ok(created.dmsFiles >= 1, `${created.dmsFiles} Dokumentdateien im Backup`);
+    const { dump } = backup.readBackup(created.name);
+    assert.equal(dump.dmsFiles[name].sha256, require('crypto').createHash('sha256').update(content).digest('hex'));
+
+    // Datei entfernen und aus dem Backup wiederherstellen.
+    fsMod.unlinkSync(require('path').join(storageDir, name.slice(0, 2), name));
+    const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.dmsFiles.restored, created.dmsFiles);
+    assert.equal(result.dmsFiles.failed.length, 0);
+    // Inhalt ist exakt wieder da.
+    const restored = fsMod.readFileSync(require('path').join(storageDir, name.slice(0, 2), name));
+    assert.ok(restored.equals(content), 'Dateiinhalt weicht ab');
+
+    // Beschaedigte Datei im Backup: wird gemeldet, nicht still uebernommen.
+    const brokenDump = JSON.parse(JSON.stringify(dump));
+    brokenDump.dmsFiles[name].sha256 = '0'.repeat(64);
+    const broken = await backup.restoreBackup(pool, brokenDump, { createSafetyBackup: false });
+    assert.ok(broken.dmsFiles.failed.some((f) => f.name === name), 'Beschaedigung wurde nicht gemeldet');
+  } finally {
+    delete process.env.DMS_STORAGE_DIR;
+    fsMod.rmSync(storageDir, { recursive: true, force: true });
+  }
+});

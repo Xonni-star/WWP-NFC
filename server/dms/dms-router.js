@@ -198,8 +198,14 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       // Akten-Berechtigung pruefen, bevor gespeichert wird.
       const scope = await userScope(req);
       const perms = await userPermissions(user.id);
-      if (employeeId && !permissions.canSeePersonalFile(user, employeeId, permissions.hasPermission(perms, user.id, { employeeId, kind: 'edit' }) ? [{ user_id: user.id, employee_id: employeeId, can_edit: true, can_view: true }] : perms)) {
+      // Personalakte: canSeePersonalFile prueft Rolle und Freigabe. Fuer den
+      // Upload genuegt eine Freigabe mit can_view - can_edit waere fuer das
+      // Anlegen eines Dokuments nicht noetig, wird aber separat geprueft.
+      if (employeeId && !permissions.canSeePersonalFile(user, employeeId, perms)) {
         return res.status(403).json({ error: 'Keine Berechtigung für diese Personalakte' });
+      }
+      if (employeeId && !permissions.hasPermission(perms, user.id, { employeeId, kind: 'edit' }) && user.role !== 'management') {
+        return res.status(403).json({ error: 'Keine Bearbeitungs-Berechtigung für diese Personalakte' });
       }
       if (siteId && !permissions.canSeeSiteFile(user, siteId, scope)) {
         return res.status(403).json({ error: 'Keine Berechtigung für dieses Objekt' });
