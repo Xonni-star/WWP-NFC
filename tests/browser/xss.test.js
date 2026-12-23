@@ -25,10 +25,21 @@ async function run() {
 
     // Nutzlast im Telefonfeld eines Mitarbeiters speichern (wird angezeigt) (ueber die App-API).
     const target = await page.evaluate(async (payload) => {
-      const boot = await (await fetch('/api/bootstrap')).json();
-      const first = boot.state.employees[0];
-      if (!first) throw new Error('Keine Mitarbeiter in der Testdatenbank - XSS-Test braucht einen Datensatz (CI: scripts/ci-browser-fixtures.js)');
+      let boot = await (await fetch('/api/bootstrap')).json();
+      let first = boot.state.employees[0];
       const csrf = (await (await fetch('/api/auth/me')).json()).csrfToken;
+      if (!first) {
+        // Unabhaengig von der Reihenfolge der Testgruppen: eigenen Datensatz anlegen.
+        first = { id: `xss-test-${Date.now()}`, first: 'XSS', last: 'Test', number: 'XSS-1', status: 'Aktiv' };
+        const r = await fetch('/api/state', {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ version: boot.version, state: {
+            employees: [...boot.state.employees, first],
+            customers: boot.state.customers, sites: boot.state.sites, shifts: boot.state.shifts, absences: boot.state.absences } })
+        });
+        if (!r.ok) throw new Error(`Testmitarbeiter konnte nicht angelegt werden: ${r.status}`);
+        boot = await (await fetch('/api/bootstrap')).json();
+      }
       const r = await fetch('/api/state', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
         body: JSON.stringify({ version: boot.version, state: {
