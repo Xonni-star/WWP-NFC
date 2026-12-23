@@ -137,3 +137,78 @@ jobs:
           name: app-release-signed-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
+  browser-tests:
+    name: Browser-Tests (Webverwaltung)
+    runs-on: ubuntu-latest
+    # Eigene Testdatenbank - niemals Produktionsdaten.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: wwp_test
+          POSTGRES_PASSWORD: wwp_test_password
+          POSTGRES_DB: wachtwerk_browsertest
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U wwp_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://wwp_test:wwp_test_password@127.0.0.1:5432/wachtwerk_browsertest
+      PORT: '8099'
+      HOST: 127.0.0.1
+      NODE_ENV: test
+      SETTINGS_SECRET: ci-browser-test-secret-with-more-than-32-chars
+      ADMIN_EMAIL: admin@wwp-test.local
+      ADMIN_PASSWORD: CI-Browser-Test-2026!
+      ADMIN_NAME: Administrator
+      TEST_DATA_PASSWORD: CI-Testdaten-Passwort-2026
+      SEED_TEST_DATA: 'true'
+      LOGIN_RATE_LIMIT: '500'
+      BROWSER_TEST_BASE_URL: http://127.0.0.1:8099
+      BROWSER_TEST_ENV: ${{ github.workspace }}/ci-browser.env
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Playwright-Chromium bereitstellen
+        run: npx --yes playwright@1.66.1 install --with-deps chromium
+      - name: Chromium-Pfad ermitteln
+        run: echo "CHROME_PATH=$(node -e "console.log(require('playwright-core').chromium.executablePath())")" >> "$GITHUB_ENV"
+      - name: Testumgebung vorbereiten
+        run: |
+          # Die Tests lesen die Zugangsdaten der Testinstanz aus dieser Datei.
+          printf 'DATABASE_URL=%s\nPORT=8099\nHOST=127.0.0.1\nNODE_ENV=test\nSETTINGS_SECRET=%s\nADMIN_EMAIL=%s\nADMIN_PASSWORD=%s\nADMIN_NAME=%s\nTEST_DATA_PASSWORD=%s\nSEED_TEST_DATA=true\nLOGIN_RATE_LIMIT=500\n' \
+            "$DATABASE_URL" "$SETTINGS_SECRET" "$ADMIN_EMAIL" "$ADMIN_PASSWORD" "$ADMIN_NAME" "$TEST_DATA_PASSWORD" > "$BROWSER_TEST_ENV"
+      - name: Testinstanz starten
+        run: |
+          node server/index.js > /tmp/testserver.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8099/api/health > /dev/null 2>&1; then echo "Testinstanz läuft"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::Testinstanz nicht erreichbar"; tail -n 50 /tmp/testserver.log; exit 1
+      - name: Testkonten und -daten anlegen
+        run: node scripts/ci-browser-fixtures.js
+      - name: Browser-Tests ausführen
+        run: npm run test:browser
+      - name: Protokoll sichern
+        if: always()
+        run: cp /tmp/testserver.log testserver.log 2>/dev/null || true
+      - name: Testprotokoll und Screenshots hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-test-results
+          path: |
+            testserver.log
+            docs/screenshots/browser-tests
+          if-no-files-found: warn
+      - name: Testdatenbank aufräumen
+        if: always()
+        run: psql "$DATABASE_URL" -c 'SELECT 1' || true
