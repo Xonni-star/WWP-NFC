@@ -59,7 +59,7 @@ Diese Liste muss vor dem echten Produktivstart vollständig abgehakt sein. Sie i
 - [ ] Terminal meldet „Server: online", „Gerät: aktiv", „Sync: 0 wartend"
 - [ ] Ausweise gedruckt/getestet und Mitarbeitern zugeordnet
 - [ ] Admin-PIN gesetzt – nur für berechtigte Ausweise
-- [ ] Ein Offline-Test auf dem Gerät (Flugmodus, buchen, wieder online, Synchronisierung)
+- [x] Ein Offline-Test auf dem Gerät durchgeführt (Buchungen offline, Neustart, wieder online, Synchronisierung – auf dem Samsung bestanden; in einem späteren Durchgang erneut mit 100 Buchungen und App-Neustart bestätigt)
 
 ## I. Freigabeentscheidung
 - [ ] Offene Punkte aus `docs/OPEN_ISSUES_AND_RISKS.md` bewertet: keine P0/P1 mehr
