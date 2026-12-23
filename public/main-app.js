@@ -72,6 +72,12 @@
   const greeting=()=>{const h=new Date().getHours();const name=(currentUser().name||'').trim().split(/\s+/)[0]||'zusammen';const [text,icon]=h>=5&&h<11?['Guten Morgen','☀️']:h>=11&&h<18?['Guten Tag','👋']:['Guten Abend','🌙'];return `${text}, ${safe(name)} <span class="fs-23">${icon}</span>`;};
   const page=document.querySelector('#page'), modalRoot=document.querySelector('#modal-root'), toastRoot=document.querySelector('#toast-root');
   const safe=(s='')=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  // Antwort als JSON lesen - auch wenn der Server HTML oder nichts liefert.
+  // Verhindert "JSON.parse: unexpected character" im Browser bei Fehlerseiten.
+  async function readJson(res){
+    try{ return await res.json(); }
+    catch(_){ return {}; }
+  }
   const save=()=>{
     if(!csrfToken) return;
     clearTimeout(saveTimer);
@@ -81,7 +87,7 @@
         if(res.status===409){toast('Der Stand wurde zwischenzeitlich geändert. Bitte Seite neu laden.',true);return;}
         if(res.status===401){location.href='/';return;}
         if(!res.ok){const data=await res.json().catch(()=>({}));toast(data.error||'Speichern fehlgeschlagen.',true);return;}
-        const data=await res.json();appVersion=data.version;
+        const data=(await readJson(res));appVersion=data.version;
       }catch(_){toast('Server nicht erreichbar. Änderungen nicht gespeichert.',true);}
     },250);
   };
@@ -379,7 +385,7 @@
     try{
       const res=await fetch('/api/admin/settings');
       if(!res.ok)return;
-      const data=await res.json();
+      const data=(await readJson(res));
       serverSettings=data.settings||null;
       fillServerForm();
     }catch(_){}
@@ -452,7 +458,7 @@
     try{
       const res=await fetch('/api/time-tracking/bootstrap');
       if(!res.ok)return;
-      const data=await res.json();
+      const data=(await readJson(res));
       state.timeTracking=data;
       const dashboardRes=await fetch('/api/time-tracking/reports/dashboard');
       if(dashboardRes.ok)state.timeTracking.dashboard=await dashboardRes.json();
@@ -487,7 +493,7 @@
     try{
       const res=await fetch(`/api/time-tracking/reports/monthly${query}`);
       if(!res.ok)return null;
-      const data=await res.json();
+      const data=(await readJson(res));
       const employeeFilter=employeeId||(isEmployee()?currentUser().employeeId:null);
       if(employeeFilter)data.summary=(data.summary||[]).filter(s=>s.employeeId===employeeFilter);
       if(employeeId)state.timeTracking.employeeReport={employeeId,data};
@@ -517,7 +523,7 @@
   async function refreshBusinessState(){
     const res=await fetch('/api/bootstrap');
     if(!res.ok)return;
-    const data=await res.json();
+    const data=(await readJson(res));
     state=data.state;appVersion=data.version;csrfToken=data.csrfToken;
     state.activeUserId=data.user.id;
     selectedSiteIds=selectedSiteIds.filter(id=>state.sites.some(s=>s.id===id));
@@ -531,7 +537,7 @@
     try{
       const res=await fetch('/api/bootstrap');
       if(!res.ok)return;
-      const data=await res.json();
+      const data=(await readJson(res));
       if(Number(data.version)===Number(previousVersion))return;
       state=data.state;appVersion=data.version;csrfToken=data.csrfToken;
       state.activeUserId=data.user.id;
@@ -638,8 +644,127 @@
         <div class="data-table-wrap"><table><thead><tr><th>ANGELEGT</th><th>MITARBEITER</th><th>GRUND</th><th>ANGEFORDERTE ZEIT</th><th>STATUS</th><th></th></tr></thead><tbody>${correctionRows||'<tr><td colspan="6"><div class="empty-state">Keine Korrekturanträge.</div></td></tr>'}</tbody></table></div>
       </section>`;
   }
-  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,'time-tracking':timeTracking};
-  const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan','sites':'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung'};
+  // --- Dokumentenmanagement (DMS) --------------------------------------
+  // Die Ansicht laedt ihre Daten selbst vom DMS-Endpunkt. Alle Rechte prueft
+  // der Server - hier wird nur ausgeblendet, was ohnehin nicht erlaubt ist.
+  let dmsData = { documents: [], categories: [], overview: null };
+  let dmsFilters = { q: '', status: '', category: '', archived: '' };
+  let dmsTab = 'documents';
+  let dmsCustomers = [];
+  let dmsPersonal = { employees: [] };
+  let dmsSiteFiles = { sites: [] };
+  let dmsDeadlines = [];
+  let dmsApprovals = [];
+  let dmsFolders = [];
+  async function loadDms(){
+    try{
+      const [list, overview] = await Promise.all([
+        fetch(`/api/dms/documents?${new URLSearchParams(dmsFilters)}`).then(r=>r.ok?r.json():Promise.reject(new Error('Liste konnte nicht geladen werden'))),
+        fetch('/api/dms/overview').then(r=>r.ok?r.json():Promise.reject(new Error('Übersicht konnte nicht geladen werden')))
+      ]);
+      dmsData = { documents: list.documents || [], categories: overview.categories || [], overview };
+      // Kunden nur fuer Rollen mit Zugriff laden (sonst 403 - einfach leer lassen).
+      if(['management','admin','dispatcher'].includes(overview.role)){
+        const c = await fetch('/api/dms/customers');
+        dmsCustomers = c.ok ? (await c.json()).customers || [] : [];
+      }
+      if(dmsTab==='personal'){const r=await fetch('/api/dms/personal-files');dmsPersonal=r.ok?await r.json():{employees:[]};}
+      if(dmsTab==='sites'){const r=await fetch('/api/dms/site-files');dmsSiteFiles=r.ok?await r.json():{sites:[]};}
+      const dl=await fetch('/api/dms/deadlines?days=60');dmsDeadlines=dl.ok?(await dl.json()).deadlines||[]:[];
+      const ap=await fetch('/api/dms/approvals');dmsApprovals=ap.ok?(await ap.json()).approvals||[]:[];
+      const fo=await fetch('/api/dms/folders');dmsFolders=fo.ok?(await fo.json()).folders||[]:[];
+    }catch(err){ toast(err.message || 'DMS konnte nicht geladen werden', true); }
+  }
+  function dmsBadge(status){
+    const map = { entwurf: ['Entwurf','orange'], pruefung: ['In Prüfung','orange'], freigegeben: ['Freigegeben','green'], abgelehnt: ['Abgelehnt','red'], archiviert: ['Archiviert','gray'] };
+    const [label, color] = map[status] || [status, 'gray'];
+    return pill(label, color);
+  }
+  function dmsFoldersPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Ordner</h2><p>Optionale Struktur für Ihre Dokumente. Ein Ordner kann nur gelöscht werden, wenn er leer ist.</p></div>
+      <button class="btn btn-primary" data-action="dms-new-folder">＋ Ordner</button></div>
+      <div class="data-table-wrap"><table><thead><tr><th>ORDNER</th><th>DOKUMENTE</th><th>UNTERORDNER</th><th></th></tr></thead><tbody>
+      ${dmsFolders.map(f=>`<tr><td><b>${safe(f.name)}</b></td><td>${f.documents}</td><td>${f.children}</td>
+        <td><button class="btn btn-sm" data-action="dms-rename-folder" data-id="${safe(f.id)}" data-name="${safe(f.name)}">Umbenennen</button>
+        <button class="btn btn-sm" data-action="dms-delete-folder" data-id="${safe(f.id)}">Löschen</button></td></tr>`).join('') || '<tr><td colspan="4">Noch keine Ordner.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dmsApprovalsPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Freigaben</h2><p>Eingereichte Dokumente warten auf eine unabhängige Entscheidung. Der Einreicher kann nicht selbst entscheiden.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>VERSION</th><th>EINGEREICHT</th><th>VON</th><th>STATUS</th><th></th></tr></thead><tbody>
+      ${dmsApprovals.map(a=>`<tr><td><b>${safe(a.titel)}</b></td><td>v${a.version_no}</td><td>${fmtChangeTime(a.submitted_at)}</td><td>${safe(a.submitted_email||'')}</td>
+        <td>${a.status==='offen'?'<span class="pill orange">offen</span>':a.status==='genehmigt'?'<span class="pill green">genehmigt</span>':'<span class="pill red">abgelehnt</span>'}</td>
+        <td>${a.canDecide?`<button class="btn btn-sm" data-action="dms-approve" data-id="${safe(a.id)}">Genehmigen</button><button class="btn btn-sm" data-action="dms-reject" data-id="${safe(a.id)}">Ablehnen</button>`:''}</td></tr>`).join('') || '<tr><td colspan="6">Keine Freigabevorgänge.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dmsPersonalPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Personalakten</h2><p>Jeder Mitarbeiter hat eine Akte. Sichtbar sind nur Dokumente, für die Sie berechtigt sind – Zugriffe werden protokolliert.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>MITARBEITER</th><th>DOKUMENTE</th><th>AKTE</th></tr></thead><tbody>
+      ${dmsPersonal.employees.map(e=>`<tr><td><b>${safe(e.name)}</b><br><span class="subheading">${safe(e.number||e.id)}</span></td>
+        <td>${e.documents.length} Dokument(e)${e.documents.length?': '+e.documents.map(d=>safe(d.titel)).join(', '):''}</td>
+        <td>${e.canSee?'<span class="pill green">berechtigt</span>':'<span class="pill gray">keine Einsicht</span>'}</td></tr>`).join('') || '<tr><td colspan="3">Keine Mitarbeiter.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dmsSiteFilesPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Objektakten</h2><p>Nur Objekte in Ihrem Bereich. Die Objektleitung sieht ausschließlich ihre zugewiesenen Objekte.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>OBJEKT</th><th>DOKUMENTE</th></tr></thead><tbody>
+      ${dmsSiteFiles.sites.map(s=>`<tr><td>${safe(s.name)}</td><td>${s.documents.length ? s.documents.map(d=>safe(d.titel)).join(', ') : '–'}</td></tr>`).join('') || '<tr><td colspan="2">Keine Objekte in Ihrem Bereich.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dmsDeadlinesPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Fristen</h2><p>Dokumente und Verträge, die in den nächsten 60 Tagen ablaufen oder abgelaufen sind.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>ABLAUFDATUM</th><th>STATUS</th></tr></thead><tbody>
+      ${dmsDeadlines.map(d=>`<tr><td>${safe(d.titel)}</td><td>${safe(d.laeuft_ab || d.vertrag_bis)}</td>
+        <td>${d.abgelaufen ? '<span class="pill red">abgelaufen</span>' : d.tage <= 14 ? '<span class="pill orange">bald abgelaufen</span>' : '<span class="pill gray">läuft ab</span>'}</td></tr>`).join('') || '<tr><td colspan="3">Keine Fristen in den nächsten 60 Tagen.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dmsCustomersPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Kunden & Verträge</h2><p>Kundenunterlagen und Vertragslaufzeiten. Bald ablaufende Verträge werden hervorgehoben.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>KUNDE</th><th>DOKUMENTE</th></tr></thead><tbody>
+      ${dmsCustomers.map(c=>`<tr><td>${safe(c.name)}</td><td>${c.documents}</td></tr>`).join('') || '<tr><td colspan="2">Keine Kunden sichtbar.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dms(){
+    const o = dmsData.overview || {};
+    const rows = dmsData.documents.map(d=>`<tr>
+      <td><b>${safe(d.titel)}</b><br><span class="subheading">${safe(d.file_name || '')}</span></td>
+      <td>${safe(d.category_name || '–')}</td>
+      <td>${dmsBadge(d.status)}</td>
+      <td>${d.employee_id ? safe(employeeBy(d.employee_id) ? fullName(employeeBy(d.employee_id)) : d.employee_id) : d.site_id ? safe(siteLabel(d.site_id)) : '–'}</td>
+      <td>${d.size_bytes ? Math.round(d.size_bytes/1024) + ' KB' : '–'}</td>
+      <td>${fmtChangeTime(d.updated_at)}</td>
+      <td><button class="btn btn-sm" data-action="dms-details" data-id="${safe(d.id)}">Details</button>
+          <button class="btn btn-sm" data-action="dms-download" data-id="${safe(d.id)}">Herunterladen</button></td>
+    </tr>`).join('');
+    return `${pageTitle('VERWALTUNG','Dokumente','Dokumente, Personal- und Objektakten – zentral, versioniert und mit Rechten.', o.canManage ? '<button class="btn btn-primary" data-action="dms-new">＋ Dokument hochladen</button>' : '')}
+    <div class="role-cards">
+      <div class="role-card"><h3>${o.counts?.freigegeben || 0}</h3><p>freigegeben</p></div>
+      <div class="role-card"><h3>${o.counts?.pruefung || 0}</h3><p>in Prüfung</p></div>
+      <div class="role-card"><h3>${o.pendingApprovals || 0}</h3><p>offene Freigaben</p></div>
+      <div class="role-card"><h3>${o.expiring || 0}</h3><p>laufen bald ab</p></div>
+    </div>
+    <div class="button-row my-10-14">
+      ${[['documents','Dokumente'],['folders','Ordner'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['approvals','Freigaben'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
+    </div>
+    ${dmsTab==='customers' ? dmsCustomersPanel() : ''}
+    ${dmsTab==='personal' ? dmsPersonalPanel() : ''}
+    ${dmsTab==='approvals' ? dmsApprovalsPanel() : ''}
+    ${dmsTab==='folders' ? dmsFoldersPanel() : ''}
+    ${dmsTab==='sites' ? dmsSiteFilesPanel() : ''}
+    ${dmsDeadlinesPanel()}
+    <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>${dmsTab==='archive' ? 'Archiv' : 'Dokumente'}</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
+      <div class="row-gap8-center mb-6">
+        <input id="dms-search" placeholder="Dokument suchen …" value="${safe(dmsFilters.q)}" class="mt-0">
+        <select id="dms-status" class="mt-0"><option value="">Alle Status</option>${['entwurf','pruefung','freigegeben','abgelehnt','archiviert'].map(s=>`<option value="${s}" ${dmsFilters.status===s?'selected':''}>${s}</option>`).join('')}</select>
+        <select id="dms-category" class="mt-0"><option value="">Alle Kategorien</option>${dmsData.categories.map(c=>`<option value="${safe(c.id)}" ${dmsFilters.category===c.id?'selected':''}>${safe(c.name)}</option>`).join('')}</select>
+        <button class="btn" data-action="dms-filter">Anwenden</button>
+      </div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>KATEGORIE</th><th>STATUS</th><th>ZUGEORDNET</th><th>GRÖSSE</th><th> GEÄNDERT</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Keine Dokumente vorhanden.</td></tr>'}</tbody></table></div>
+    </section>`;
+  }
+
+  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,dms,'time-tracking':timeTracking};
+  const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan','sites':'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung',dms:'Dokumente'};
   function render(){
     if(isEmployee()&&view!=='me'&&view!=='legal')view='me';
     if(!isEmployee()&&view==='me')view='dashboard';
@@ -657,6 +782,9 @@
     document.querySelector('#open-count').textContent=state.shifts.filter(s=>!s.employeeId&&s.date>=ymd(today)&&scopedSiteIds().includes(s.siteId)).length;
     page.innerHTML=((views[view]||dashboard)());
     if(view==='settings'){loadServerSettings();loadBackupList();}
+    // DMS-Daten nur beim Wechsel der Ansicht laden - NICHT bei jedem render(),
+    // sonst entsteht eine Endlosschleife (render -> load -> render).
+    if(view==='dms'&&dmsFilters.__loadedFor!==view){dmsFilters.__loadedFor=view;loadDms().then(()=>render());}
     // Balkenhoehen aus data-h setzen (CSS kann Attributwerte nicht rechnen; .style per JS ist CSP-konform).
     document.querySelectorAll('.bar[data-h]').forEach(b=>{b.style.height=b.dataset.h+'%';});
     document.querySelector('#crumb').textContent=titles[view]||'Überblick';
@@ -676,7 +804,8 @@
     document.querySelector('#today-label').textContent=new Intl.DateTimeFormat('de-DE',{weekday:'short',day:'2-digit',month:'short'}).format(today);
     page.focus({preventScroll:true});
   }
-  function navigate(v){if(!views[v])return;if(isEmployee()&&v!=='me'&&v!=='legal')v='me';if(!canManageUsers()&&v==='users')v='dashboard';if(!canManageCompany()&&v==='settings')v='dashboard';view=v;search='';document.querySelector('#sidebar').classList.remove('open');render();}
+  function navigate(v){
+    if(view!=='dms')dmsFilters.__loadedFor=null;if(!views[v])return;if(isEmployee()&&v!=='me'&&v!=='legal')v='me';if(!canManageUsers()&&v==='users')v='dashboard';if(!canManageCompany()&&v==='settings')v='dashboard';view=v;search='';document.querySelector('#sidebar').classList.remove('open');render();}
   const formField=(label,name,val='',type='text',extra='')=>`<div class="form-field"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="${type}" value="${safe(val)}" ${extra}></div>`;
   function showModal(title,body,submitLabel='Speichern',data={},extraClass=''){modalMode=data;modalRoot.innerHTML=`<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${extraClass}" role="dialog" aria-modal="true"><div class="modal-head"><h2>${title}</h2><button class="modal-close" data-action="close-modal" aria-label="Schließen">×</button></div><form id="entity-form"><div class="modal-body">${body}</div><div class="modal-footer"><button type="button" class="btn" data-action="close-modal">Abbrechen</button><button type="submit" class="btn btn-primary">${submitLabel}</button></div></form></div></div>`;const first=modalRoot.querySelector('input,select');if(first)first.focus();}
   function closeModal(){modalRoot.innerHTML='';modalMode=null;}
@@ -1074,7 +1203,7 @@
       if(c.archiveEndpoint){
         try{
           const res=await fetch(c.archiveEndpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({siteId:sid,siteName:site.name,month:snapshot.month,monthLabel:snapshot.monthLabel,createdBy:currentUser().name,recipients:entry.recipients,shiftCount:entry.shiftCount,snapshot})});
-          if(res.ok){const data=await res.json();entry.version=data.version||version;entry.storage='server';entry.serverPath=data.path||'';}
+          if(res.ok){const data=(await readJson(res));entry.version=data.version||version;entry.storage='server';entry.serverPath=data.path||'';}
         }catch(_){/* lokal gespeichert */}
       }
       count++;
@@ -1087,7 +1216,7 @@
     for(const sid of selectedSiteIds){
       try{
         const u=new URL(c.archiveEndpoint,location.href);u.searchParams.set('siteId',sid);u.searchParams.set('month',mk);
-        const res=await fetch(u);if(!res.ok)continue;const data=await res.json();
+        const res=await fetch(u);if(!res.ok)continue;const data=(await readJson(res));
         for(const m of (data.versions||[])){
           if(!state.scheduleArchives.some(a=>a.siteId===m.siteId&&a.month===m.month&&a.version===m.version)){state.scheduleArchives.push({...m,storage:'server'});added++;}
         }
@@ -1116,7 +1245,7 @@
       const data=await res.json().catch(()=>({}));
       if(!res.ok)throw new Error(data.error||'Versand fehlgeschlagen');
       const boot=await fetch('/api/bootstrap');
-      if(boot.ok){const b=await boot.json();state=b.state;appVersion=b.version;render();}
+      if(boot.ok){const b=(await readJson(boot));state=b.state;appVersion=b.version;render();}
       showInfoModal('Versand abgeschlossen',`<p><b>${data.sent||0}</b> E-Mail${data.sent===1?'':'s'} versendet, <b>${data.failed||0}</b> fehlgeschlagen.</p>${data.versions?.length?`<p>${data.versions.length} Objekt-Monat-Version(en) gespeichert.</p>`:''}${data.lastError?`<div class="validation-box critical">Letzter Fehler: ${safe(data.lastError)}</div>`:''}<p class="form-help">SMTP-Zugangsdaten liegen ausschließlich in der Server-Umgebung.</p>`);
     }catch(err){toast(err.message||'Versand fehlgeschlagen.',true);btn.disabled=false;btn.textContent='Jetzt versenden';}
   }
@@ -1137,7 +1266,7 @@
     if(!res.ok){toast(data.error||'Antrag konnte nicht bearbeitet werden.',true);return;}
     appVersion=data.version;
     const boot=await fetch('/api/bootstrap');
-    if(boot.ok){const b=await boot.json();state=b.state;appVersion=b.version;render();}
+    if(boot.ok){const b=(await readJson(boot));state=b.state;appVersion=b.version;render();}
     toast(decision==='genehmigt'?'Antrag genehmigt und serverseitig als Abwesenheit eingetragen.':'Antrag abgelehnt.');
   }
   function action(el){const a=el.dataset.action,idv=el.dataset.id;
@@ -1229,6 +1358,138 @@
           toast(`Backup hochgeladen: ${data.rows} Datensätze aus ${data.tables} Tabellen.`);
           await loadBackupList();
         }catch(err){toast(err.message||'Hochladen fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'dms-new-folder':{
+      const name=prompt('Name des Ordners:');
+      if(!name||!name.trim())break;
+      (async()=>{
+        try{
+          const res=await fetch('/api/dms/folders',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({name})});
+          const data=(await readJson(res));
+          if(!res.ok)throw new Error(data.error||'Ordner konnte nicht angelegt werden');
+          toast('Ordner angelegt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-rename-folder':{
+      const name=prompt('Neuer Name:', el.dataset.name||'');
+      if(!name||!name.trim())break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/folders/${encodeURIComponent(idv)}`,{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({name})});
+          const data=(await readJson(res));
+          if(!res.ok)throw new Error(data.error||'Umbenennen fehlgeschlagen');
+          toast('Ordner umbenannt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-delete-folder':{
+      if(!confirm('Ordner wirklich löschen?'))break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/folders/${encodeURIComponent(idv)}`,{method:'DELETE',headers:{'X-CSRF-Token':csrfToken}});
+          const data=(await readJson(res));
+          if(!res.ok)throw new Error(data.error||'Löschen fehlgeschlagen');
+          toast('Ordner gelöscht.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-submit':{
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/documents/${encodeURIComponent(idv)}/submit`,{method:'POST',headers:{'X-CSRF-Token':csrfToken}});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Einreichen fehlgeschlagen');
+          toast('Zur Prüfung eingereicht.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-approve':{
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/approvals/${encodeURIComponent(idv)}/decision`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({decision:'genehmigt'})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Genehmigen fehlgeschlagen');
+          toast('Dokument genehmigt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-reject':{
+      const reason=prompt('Begründung für die Ablehnung (Pflicht):');
+      if(reason===null)break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/approvals/${encodeURIComponent(idv)}/decision`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({decision:'abgelehnt',reason})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Ablehnen fehlgeschlagen');
+          toast('Dokument abgelehnt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-tab':{
+      dmsTab = el.dataset.tab || 'documents';
+      dmsFilters.archived = dmsTab === 'archive' ? '1' : '';
+      loadDms().then(()=>render());
+      break;
+    }
+    case'dms-filter':{
+      dmsFilters = { q: document.querySelector('#dms-search')?.value || '', status: document.querySelector('#dms-status')?.value || '', category: document.querySelector('#dms-category')?.value || '', archived: dmsTab === 'archive' ? '1' : '' };
+      loadDms().then(()=>render());
+      break;
+    }
+    case'dms-download':{
+      const a=document.createElement('a');a.href=`/api/dms/documents/${encodeURIComponent(idv)}/download`;a.download='';document.body.appendChild(a);a.click();a.remove();
+      break;
+    }
+    case'dms-details':{
+      (async()=>{
+        try{
+          const r = await fetch(`/api/dms/documents/${encodeURIComponent(idv)}`);
+          const data = (await readJson(r));
+          if(!r.ok) throw new Error(data.error || 'Details konnten nicht geladen werden');
+          const d = data.document;
+          const versions = data.versions.map(v => `<li>v${v.version_no} · ${safe(v.original_name)} · ${Math.round(v.size_bytes/1024)} KB · ${fmtChangeTime(v.created_at)} · ${safe(v.sha256.slice(0, 12))}… <button class="btn btn-sm" data-action="dms-version-download" data-id="${safe(d.id)}" data-version="${v.version_no}">Herunterladen</button></li>`).join('');
+          showInfoModal(`Dokument · ${safe(d.titel)}`,
+            `<div class="validation-box"><b>Status:</b> ${safe(d.status)}<br><b>Vertraulichkeit:</b> ${safe(d.vertraulichkeit)}<br><b>Kategorie:</b> ${safe(data.document.category_id || '–')}<br><b>Aktuelle Version:</b> ${safe(String(d.current_version))}<br><b>Gültig ab:</b> ${safe(d.gueltig_ab || '–')}<br><b>Läuft ab:</b> ${safe(d.laeuft_ab || '–')}</div>
+             <h3>Versionen</h3><ul>${versions}</ul>
+             <h3>Freigaben</h3>${data.approvals.length ? data.approvals.map(a=>`<p>${safe(a.status)} ${a.reason ? '– ' + safe(a.reason) : ''}</p>`).join('') : '<p>Keine Freigabevorgänge.</p>'}
+             ${d.status==='entwurf'||d.status==='abgelehnt' ? `<button class="btn btn-primary mt-12" data-action="dms-submit" data-id="${safe(d.id)}">Zur Prüfung einreichen</button>` : ''}`,
+            true);
+        }catch(err){ toast(err.message, true); }
+      })();
+      break;
+    }
+    case'dms-version-download':{
+      const a=document.createElement('a');a.href=`/api/dms/documents/${encodeURIComponent(idv)}/versions/${encodeURIComponent(el.dataset.version)}/download`;a.download='';document.body.appendChild(a);a.click();a.remove();
+      break;
+    }
+    case'dms-new':{
+      (async()=>{
+        try{
+          const input = document.createElement('input');
+          input.type = 'file'; input.accept = '.pdf,.jpg,.jpeg,.png,.txt,.csv,.docx,.xlsx,.odt';
+          input.onchange = async () => {
+            const file = input.files?.[0]; if(!file) return;
+            try{
+              toast('Datei wird hochgeladen …');
+              const res = await fetch(`/api/dms/documents?name=${encodeURIComponent(file.name)}&titel=${encodeURIComponent(file.name.replace(/\.[^.]+$/, ''))}`,
+                { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-CSRF-Token': csrfToken }, body: file });
+              const data = await res.json().catch(()=>({}));
+              if(!res.ok) throw new Error(data.error || 'Hochladen fehlgeschlagen');
+              toast('Dokument hochgeladen.');
+              loadDms().then(()=>render());
+            }catch(err){ toast(err.message, true); }
+          };
+          input.click();
+        }catch(err){ toast(err.message, true); }
       })();
       break;
     }
@@ -1504,7 +1765,7 @@
       const res=await fetch('/api/bootstrap');
       if(res.status===401||res.status===403){location.href='/';return;}
       if(!res.ok)throw new Error('Bootstrap fehlgeschlagen');
-      const data=await res.json();
+      const data=(await readJson(res));
       state=data.state;appVersion=data.version;csrfToken=data.csrfToken;
       state.activeUserId=data.user.id;
       selectedSiteIds=state.sites[0]?.id?[state.sites[0].id]:[];

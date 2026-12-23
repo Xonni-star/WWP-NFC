@@ -600,6 +600,14 @@ app.get('/api/archives', requireSession(true), async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+const { createDmsRouter } = require('./dms/dms-router');
+app.use('/api/dms', createDmsRouter({
+  pool,
+  requireSession,
+  requireCsrf,
+  requireSameOrigin
+}));
+
 app.use('/api/time-tracking', createTimeTrackingRouter({
   pool,
   requireSession,
