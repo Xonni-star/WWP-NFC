@@ -31,6 +31,22 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     const { rows } = await pool.query('SELECT * FROM dms_permissions WHERE user_id=$1', [userId]);
     return rows;
   }
+  // Fuehrt eine Transaktion auf EINER Verbindung aus (pool.query wuerde die
+  // Anweisungen sonst auf verschiedene Verbindungen verteilen).
+  async function withTransaction(work) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   function currentUser(req) {
     return { id: req.session.user_id, email: req.session.email, role: req.session.role,
       employeeId: req.session.employee_id, siteIds: req.session.site_ids || [] };
@@ -195,20 +211,29 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const sha = storage.sha256(buffer);
       storage.saveFile(buffer, storageName);
       try {
-        await pool.query('BEGIN');
-        await pool.query(
-          `INSERT INTO dms_documents (id, titel, beschreibung, category_id, employee_id, site_id, customer_id,
-             vertraulichkeit, status, current_version, created_by, updated_by, gueltig_ab, laeuft_ab)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'entwurf',1,$9,$9,$10,$11)`,
-          [documentId, title, String(req.query.beschreibung || '').slice(0, 2000), categoryId, employeeId, siteId, customerId,
-            vertraulichkeit, user.id, req.query.gueltigAb || null, req.query.laeuftAb || null]);
-        await pool.query(
-          `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
-           VALUES ($1,$2,1,$3,$4,$5,$6,$7,$8,$9)`,
-          [versionId, documentId, originalName, storageName, type.mime, buffer.length, sha, 'Erstversion', user.id]);
-        await pool.query('COMMIT');
+        // EINE Verbindung fuer die ganze Transaktion: pool.query koennte sonst
+        // BEGIN und INSERT auf verschiedene Verbindungen verteilen - dann gilt
+        // keine Transaktion, und das Dokument fehlt beim Insert der Version.
+        const tx = await pool.connect();
+        try {
+          await tx.query('BEGIN');
+          await tx.query(
+            `INSERT INTO dms_documents (id, titel, beschreibung, category_id, employee_id, site_id, customer_id,
+               vertraulichkeit, status, current_version, created_by, updated_by, gueltig_ab, laeuft_ab)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'entwurf',1,$9,$9,$10,$11)`,
+            [documentId, title, String(req.query.beschreibung || '').slice(0, 2000), categoryId, employeeId, siteId, customerId,
+              vertraulichkeit, user.id, req.query.gueltigAb || null, req.query.laeuftAb || null]);
+          await tx.query(
+            `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
+             VALUES ($1,$2,1,$3,$4,$5,$6,$7,$8,$9)`,
+            [versionId, documentId, originalName, storageName, type.mime, buffer.length, sha, 'Erstversion', user.id]);
+          await tx.query('COMMIT');
+        } catch (error) {
+          await tx.query('ROLLBACK').catch(() => {});
+          storage.deleteFile(storageName); // keine verwaiste Datei
+          throw error;
+        } finally { tx.release(); }
       } catch (error) {
-        await pool.query('ROLLBACK').catch(() => {});
         storage.deleteFile(storageName); // keine verwaiste Datei
         throw error;
       }
@@ -281,15 +306,14 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const sha = storage.sha256(buffer);
       storage.saveFile(buffer, storageName);
       try {
-        await pool.query('BEGIN');
-        await pool.query(
-          `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-          [id('ver'), req.params.id, nextNo, originalName, storageName, type.mime, buffer.length, sha, String(req.query.note || '').slice(0, 500), auth.user.id]);
-        await pool.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, nextNo, auth.user.id]);
-        await pool.query('COMMIT');
+        await withTransaction(async (tx) => {
+          await tx.query(
+            `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [id('ver'), req.params.id, nextNo, originalName, storageName, type.mime, buffer.length, sha, String(req.query.note || '').slice(0, 500), auth.user.id]);
+          await tx.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, nextNo, auth.user.id]);
+        });
       } catch (error) {
-        await pool.query('ROLLBACK').catch(() => {});
         storage.deleteFile(storageName);
         throw error;
       }
@@ -357,16 +381,14 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const names = [...new Set((Array.isArray(req.body?.tags) ? req.body.tags : [])
         .map((t) => String(t).trim().slice(0, 60)).filter(Boolean))].slice(0, 20);
-      await pool.query('BEGIN');
-      try {
-        await pool.query('DELETE FROM dms_document_tags WHERE document_id=$1', [req.params.id]);
+      await withTransaction(async (tx) => {
+        await tx.query('DELETE FROM dms_document_tags WHERE document_id=$1', [req.params.id]);
         for (const name of names) {
           const tagId = 'tag-' + crypto.createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0, 16);
-          await pool.query('INSERT INTO dms_tags (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [tagId, name]);
-          await pool.query('INSERT INTO dms_document_tags (document_id, tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, tagId]);
+          await tx.query('INSERT INTO dms_tags (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [tagId, name]);
+          await tx.query('INSERT INTO dms_document_tags (document_id, tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, tagId]);
         }
-        await pool.query('COMMIT');
-      } catch (error) { await pool.query('ROLLBACK').catch(() => {}); throw error; }
+      });
       await writeAudit(pool, { user: auth.user, action: 'tags', documentId: req.params.id, detail: { count: names.length } });
       res.json({ ok: true, tags: names });
     } catch (err) { next(err); }
@@ -376,6 +398,86 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   router.get('/categories', authed, async (req, res, next) => {
     try { res.json({ categories: (await pool.query('SELECT * FROM dms_categories WHERE aktiv ORDER BY sortierung')).rows }); }
     catch (err) { next(err); }
+  });
+
+  // --- Freigabe-Workflow --------------------------------------------------
+  // Ablauf: Entwurf -> zur Pruefung einreichen -> genehmigen/ablehnen.
+  // Regeln (docs/DMS-PERMISSIONS.md): Der Einreicher darf seine eigene
+  // Freigabe NICHT selbst entscheiden, wenn eine unabhaengige Pruefung
+  // verlangt ist (Standard), und die Freigabe-Berechtigung wird separat geprueft.
+  router.post('/documents/:id/submit', ...mutation, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'submit');
+      if (!auth) return;
+      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      if (auth.document.status === 'archiviert') return res.status(409).json({ error: 'Archivierte Dokumente können nicht eingereicht werden.' });
+      const open = (await pool.query("SELECT id FROM dms_approvals WHERE document_id=$1 AND status='offen'", [req.params.id])).rows[0];
+      if (open) return res.status(409).json({ error: 'Es läuft bereits ein Freigabevorgang.' });
+      const approvalId = id('appr');
+      await withTransaction(async (tx) => {
+        await tx.query("INSERT INTO dms_approvals (id, document_id, version_no, status, submitted_by) VALUES ($1,$2,$3,'offen',$4)",
+          [approvalId, req.params.id, auth.document.current_version, auth.user.id]);
+        await tx.query("UPDATE dms_documents SET status='pruefung', updated_at=now(), updated_by=$2 WHERE id=$1", [req.params.id, auth.user.id]);
+      });
+      await writeAudit(pool, { user: auth.user, action: 'submit', documentId: req.params.id, detail: { approvalId } });
+      res.status(201).json({ ok: true, approvalId });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/approvals/:id/decision', ...mutation, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      const decision = String(req.body?.decision || '');
+      const reason = String(req.body?.reason || '').trim().slice(0, 1000);
+      if (!['genehmigt', 'abgelehnt'].includes(decision)) return res.status(400).json({ error: 'Ungültige Entscheidung' });
+      if (decision === 'abgelehnt' && reason.length < 5) return res.status(400).json({ error: 'Bei Ablehnung ist eine Begründung nötig.' });
+      const approval = (await pool.query('SELECT * FROM dms_approvals WHERE id=$1', [req.params.id])).rows[0];
+      if (!approval) return res.status(404).json({ error: 'Freigabevorgang nicht gefunden' });
+      if (approval.status !== 'offen') return res.status(409).json({ error: 'Der Vorgang ist bereits entschieden.' });
+      // Berechtigung fuer genau dieses Dokument (inkl. Vertraulichkeit).
+      const auth = await authorize(req, res, approval.document_id, 'approve');
+      if (!auth) return;
+      const perms = auth.perms;
+      // Freigabe-Berechtigung wird SEPARAT von der Einsicht geprueft.
+      const mayApprove = user.role === 'management' || permissions.hasPermission(perms, user.id,
+        { employeeId: auth.document.employee_id, siteId: auth.document.site_id, kind: 'approve' });
+      if (!mayApprove) {
+        await writeAudit(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied' });
+        return res.status(403).json({ error: 'Keine Freigabe-Berechtigung' });
+      }
+      // Unabhaengige Pruefung: nicht die eigene Einreichung.
+      if (approval.submitted_by === user.id) {
+        await writeAudit(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied', detail: { reason: 'self' } });
+        return res.status(403).json({ error: 'Sie dürfen Ihren eigenen Freigabevorgang nicht entscheiden.' });
+      }
+      await withTransaction(async (tx) => {
+        await tx.query('UPDATE dms_approvals SET status=$2, decided_by=$3, decided_at=now(), reason=$4 WHERE id=$1',
+          [req.params.id, decision, user.id, reason || null]);
+        await tx.query('UPDATE dms_documents SET status=$2, updated_at=now(), updated_by=$3 WHERE id=$1',
+          [approval.document_id, decision === 'genehmigt' ? 'freigegeben' : 'abgelehnt', user.id]);
+      });
+      await writeAudit(pool, { user, action: decision === 'genehmigt' ? 'approve' : 'reject', documentId: approval.document_id, detail: { reason } });
+      res.json({ ok: true, status: decision });
+    } catch (err) { next(err); }
+  });
+
+  // Offene Freigaben, die der Benutzer entscheiden darf.
+  router.get('/approvals', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      const rows = (await pool.query(
+        `SELECT a.id, a.document_id, a.version_no, a.status, a.submitted_at::text, a.submitted_by,
+                d.titel, d.vertraulichkeit, d.employee_id, d.site_id,
+                (SELECT email FROM users u WHERE u.id=a.submitted_by) AS submitted_email
+         FROM dms_approvals a JOIN dms_documents d ON d.id=a.document_id
+         WHERE d.deleted_at IS NULL ORDER BY a.submitted_at DESC LIMIT 200`)).rows;
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const visible = rows.filter((row) => permissions.canAccessDocument(user, { ...row, deleted_at: null }, scope, perms).ok)
+        .map((row) => ({ ...row, canDecide: row.status === 'offen' && row.submitted_by !== user.id
+          && (user.role === 'management' || permissions.hasPermission(perms, user.id, { employeeId: row.employee_id, siteId: row.site_id, kind: 'approve' })) }));
+      res.json({ approvals: visible });
+    } catch (err) { next(err); }
   });
 
   // --- Personalakten / Objektakten ---------------------------------------
@@ -441,7 +543,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
          FROM dms_documents d
          WHERE d.deleted_at IS NULL AND (d.laeuft_ab IS NOT NULL OR d.vertrag_bis IS NOT NULL)
            AND LEAST(COALESCE(d.laeuft_ab, d.vertrag_bis)) <= current_date + ($1 || ' days')::interval
-         ORDER BY COALESCE(d.laeuft_ab, d.vertrag_bis)`)).rows;
+           ORDER BY COALESCE(d.laeuft_ab, d.vertrag_bis)`, [days])).rows;
       const visible = docs.filter((doc) => permissions.canAccessDocument(user, { ...doc, deleted_at: null }, scope, perms).ok)
         .map((doc) => ({ ...doc, tage: Number(doc.tage), abgelaufen: Number(doc.tage) === 0 && String(doc.laeuft_ab || doc.vertrag_bis) < new Date().toISOString().slice(0, 10) }));
       res.json({ days, deadlines: visible });

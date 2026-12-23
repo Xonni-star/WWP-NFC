@@ -648,6 +648,7 @@
   let dmsPersonal = { employees: [] };
   let dmsSiteFiles = { sites: [] };
   let dmsDeadlines = [];
+  let dmsApprovals = [];
   async function loadDms(){
     try{
       const [list, overview] = await Promise.all([
@@ -663,12 +664,21 @@
       if(dmsTab==='personal'){const r=await fetch('/api/dms/personal-files');dmsPersonal=r.ok?await r.json():{employees:[]};}
       if(dmsTab==='sites'){const r=await fetch('/api/dms/site-files');dmsSiteFiles=r.ok?await r.json():{sites:[]};}
       const dl=await fetch('/api/dms/deadlines?days=60');dmsDeadlines=dl.ok?(await dl.json()).deadlines||[]:[];
+      const ap=await fetch('/api/dms/approvals');dmsApprovals=ap.ok?(await ap.json()).approvals||[]:[];
     }catch(err){ toast(err.message || 'DMS konnte nicht geladen werden', true); }
   }
   function dmsBadge(status){
     const map = { entwurf: ['Entwurf','orange'], pruefung: ['In Prüfung','orange'], freigegeben: ['Freigegeben','green'], abgelehnt: ['Abgelehnt','red'], archiviert: ['Archiviert','gray'] };
     const [label, color] = map[status] || [status, 'gray'];
     return pill(label, color);
+  }
+  function dmsApprovalsPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Freigaben</h2><p>Eingereichte Dokumente warten auf eine unabhängige Entscheidung. Der Einreicher kann nicht selbst entscheiden.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>VERSION</th><th>EINGEREICHT</th><th>VON</th><th>STATUS</th><th></th></tr></thead><tbody>
+      ${dmsApprovals.map(a=>`<tr><td><b>${safe(a.titel)}</b></td><td>v${a.version_no}</td><td>${fmtChangeTime(a.submitted_at)}</td><td>${safe(a.submitted_email||'')}</td>
+        <td>${a.status==='offen'?'<span class="pill orange">offen</span>':a.status==='genehmigt'?'<span class="pill green">genehmigt</span>':'<span class="pill red">abgelehnt</span>'}</td>
+        <td>${a.canDecide?`<button class="btn btn-sm" data-action="dms-approve" data-id="${safe(a.id)}">Genehmigen</button><button class="btn btn-sm" data-action="dms-reject" data-id="${safe(a.id)}">Ablehnen</button>`:''}</td></tr>`).join('') || '<tr><td colspan="6">Keine Freigabevorgänge.</td></tr>'}
+      </tbody></table></div></section>`;
   }
   function dmsPersonalPanel(){
     return `<section class="panel mt-22"><div class="panel-head"><div><h2>Personalakten</h2><p>Jeder Mitarbeiter hat eine Akte. Sichtbar sind nur Dokumente, für die Sie berechtigt sind – Zugriffe werden protokolliert.</p></div></div>
@@ -717,10 +727,11 @@
       <div class="role-card"><h3>${o.expiring || 0}</h3><p>laufen bald ab</p></div>
     </div>
     <div class="button-row my-10-14">
-      ${[['documents','Dokumente'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
+      ${[['documents','Dokumente'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['approvals','Freigaben'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
     </div>
     ${dmsTab==='customers' ? dmsCustomersPanel() : ''}
     ${dmsTab==='personal' ? dmsPersonalPanel() : ''}
+    ${dmsTab==='approvals' ? dmsApprovalsPanel() : ''}
     ${dmsTab==='sites' ? dmsSiteFilesPanel() : ''}
     ${dmsDeadlinesPanel()}
     <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>${dmsTab==='archive' ? 'Archiv' : 'Dokumente'}</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
@@ -1332,6 +1343,41 @@
       })();
       break;
     }
+    case'dms-submit':{
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/documents/${encodeURIComponent(idv)}/submit`,{method:'POST',headers:{'X-CSRF-Token':csrfToken}});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Einreichen fehlgeschlagen');
+          toast('Zur Prüfung eingereicht.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-approve':{
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/approvals/${encodeURIComponent(idv)}/decision`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({decision:'genehmigt'})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Genehmigen fehlgeschlagen');
+          toast('Dokument genehmigt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-reject':{
+      const reason=prompt('Begründung für die Ablehnung (Pflicht):');
+      if(reason===null)break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/approvals/${encodeURIComponent(idv)}/decision`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({decision:'abgelehnt',reason})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Ablehnen fehlgeschlagen');
+          toast('Dokument abgelehnt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
     case'dms-tab':{
       dmsTab = el.dataset.tab || 'documents';
       dmsFilters.archived = dmsTab === 'archive' ? '1' : '';
@@ -1358,7 +1404,8 @@
           showInfoModal(`Dokument · ${safe(d.titel)}`,
             `<div class="validation-box"><b>Status:</b> ${safe(d.status)}<br><b>Vertraulichkeit:</b> ${safe(d.vertraulichkeit)}<br><b>Kategorie:</b> ${safe(data.document.category_id || '–')}<br><b>Aktuelle Version:</b> ${safe(String(d.current_version))}<br><b>Gültig ab:</b> ${safe(d.gueltig_ab || '–')}<br><b>Läuft ab:</b> ${safe(d.laeuft_ab || '–')}</div>
              <h3>Versionen</h3><ul>${versions}</ul>
-             <h3>Freigaben</h3>${data.approvals.length ? data.approvals.map(a=>`<p>${safe(a.status)} ${a.reason ? '– ' + safe(a.reason) : ''}</p>`).join('') : '<p>Keine Freigabevorgänge.</p>'}`,
+             <h3>Freigaben</h3>${data.approvals.length ? data.approvals.map(a=>`<p>${safe(a.status)} ${a.reason ? '– ' + safe(a.reason) : ''}</p>`).join('') : '<p>Keine Freigabevorgänge.</p>'}
+             ${d.status==='entwurf'||d.status==='abgelehnt' ? `<button class="btn btn-primary mt-12" data-action="dms-submit" data-id="${safe(d.id)}">Zur Prüfung einreichen</button>` : ''}`,
             true);
         }catch(err){ toast(err.message, true); }
       })();
