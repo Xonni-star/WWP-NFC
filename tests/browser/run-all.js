@@ -19,7 +19,9 @@ const groups = [
   ['time-tracking', require('./time-tracking.test')],
   ['pdf-export', require('./pdf-export.test')],
   ['nfc-devices', require('./nfc-devices.test')],
-  ['settings', require('./settings.test')]
+  ['settings', require('./settings.test')],
+  ['button-inventory', require('./button-inventory.test')],
+  ['xss', require('./xss.test')]
 ];
 
 (async () => {
