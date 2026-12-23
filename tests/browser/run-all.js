@@ -17,7 +17,8 @@ const groups = [
   ['sites-persistence', require('./sites-persistence.test')],
   ['scheduling', require('./scheduling.test')],
   ['time-tracking', require('./time-tracking.test')],
-  ['pdf-export', require('./pdf-export.test')]
+  ['pdf-export', require('./pdf-export.test')],
+  ['nfc-devices', require('./nfc-devices.test')]
 ];
 
 (async () => {
