@@ -427,6 +427,12 @@ function verifyAttestation({
 
     // 3e. Sicherheitsstufe ausschließlich aus der attestierten KeyDescription.
     result.securityLevel = SECURITY_LEVELS[keyDescription.attestationSecurityLevel] || 'unknown';
+    // 3f. App-Version aus der ATTESTIERTEN Application-ID übernehmen (nicht aus
+    // den Client-Metadaten): Sie ist der einzige unabhaengig bestaetigte Wert.
+    // Ohne dieses Feld faellt die Versionspruefung auf metadata.versionCode
+    // zurueck bzw. scheitert bei der Rotation mit "App-Version ist unbekannt".
+    const attestedPackage = application.packages.find((entry) => entry.name === packageName);
+    if (attestedPackage) result.appVersionCode = attestedPackage.version;
     result.status = 'verified';
     result.verified = true;
     return result;

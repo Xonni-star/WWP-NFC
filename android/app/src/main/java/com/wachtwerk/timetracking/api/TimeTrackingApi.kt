@@ -138,6 +138,12 @@ class TimeTrackingApi(private val context: Context) {
                     .put("attestationChallengeId", attestationChallengeId)
                     .put("publicKey", newPublicKey)
                     .put("attestationChain", chain)
+                    // Die App-Version ist bei der Rotation Pflicht: Der Server kann
+                    // sie hier nicht aus der Attestation ableiten und lehnt sonst mit
+                    // "App-Version ist unbekannt" ab.
+                    .put("versionCode", context.packageManager.getPackageInfo(context.packageName, 0).let {
+                        if (android.os.Build.VERSION.SDK_INT >= 28) it.longVersionCode.toInt() else @Suppress("DEPRECATION") it.versionCode
+                    })
                     .toString()
             )
             identity.finishRotation()

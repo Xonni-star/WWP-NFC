@@ -72,7 +72,51 @@ test('Android: neuer Schlüssel unter eigenem Alias, alter bleibt bis zur Bestä
   assert.match(identity, /fun abortRotation/);
   // Erst nach Serverantwort wird der neue Schlüssel übernommen.
   const start = api.indexOf('fun rotateDeviceKey');
-  const code = api.slice(start, start + 1800);
+  // Bis zur naechsten Funktion lesen (das Fenster darf nicht zu klein sein,
+  // sonst faellt der Test bei jeder Erweiterung um - genau das ist passiert).
+  const next = api.indexOf('fun ', start + 10);
+  const code = api.slice(start, next === -1 ? api.length : next);
   assert.match(code, /identity\.finishRotation\(\)/);
   assert.match(code, /identity\.abortRotation\(\)/);
+});
+
+// --- Echter Ablauf statt Quellcode-Suche -------------------------------------
+// Die folgenden Tests pruefen das Verhalten mit echten Funktionen. Der alte
+// Quellcode-Test oben haette den Fehler "App-Version ist unbekannt" bei der
+// Rotation NICHT entdeckt (er prueft nur, dass checkAndroidVersion vorkommt).
+
+test('Verhalten: attestierte App-Version wird aus der Attestation uebernommen', () => {
+  // Die ApplicationId enthaelt den versionCode - attestation.js muss ihn als
+  // appVersionCode zurueckgeben, sonst faellt die Pruefung auf Client-Angaben zurueck.
+  const { parseAttestationApplicationId } = require('../server/time-tracking/attestation');
+  const derLen = (n) => (n < 128 ? Buffer.from([n]) : Buffer.from([0x81, n]));
+  const tlv = (tag, body) => Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
+  const seq = (...p) => tlv(0x30, Buffer.concat(p));
+  const set = (...p) => tlv(0x31, Buffer.concat(p));
+  const octet = (s) => tlv(0x04, Buffer.from(s, 'utf8'));
+  const integer = (n) => tlv(0x02, Buffer.from([n]));
+  const app = seq(set(seq(octet('com.wachtwerk.timetracking'), integer(14))), set(octet('ab'.repeat(32))));
+  const parsed = parseAttestationApplicationId(app);
+  assert.equal(parsed.packages.find((p) => p.name === 'com.wachtwerk.timetracking').version, 14);
+  // Und der Code in attestation.js uebernimmt diesen Wert in das Ergebnis.
+  const attestation = fs.readFileSync(path.join(__dirname, '..', 'server', 'time-tracking', 'attestation.js'), 'utf8');
+  assert.match(attestation, /result\.appVersionCode\s*=/);
+});
+
+test('Verhalten: Versionspruefung mit attestierter Version besteht', () => {
+  const { checkAndroidVersion } = require('../server/time-tracking/production-config');
+  assert.equal(checkAndroidVersion(undefined).ok, false);
+  assert.equal(checkAndroidVersion(undefined).code, 'app_version_unknown');
+  // Mindestversion des Servers (MIN_ANDROID_VERSION_CODE) ist 13.
+  assert.equal(checkAndroidVersion(12).ok, false);
+  assert.equal(checkAndroidVersion(13).ok, true);
+});
+
+test('Verhalten: Rotation sendet die App-Version mit', () => {
+  // Bei der Rotation gibt es keine Attestation-Auswertung im Klienten, also
+  // muss die App den versionCode selbst mitsenden - sonst scheitert die Rotation.
+  const kt = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main',
+    'java', 'com', 'wachtwerk', 'timetracking', 'api', 'TimeTrackingApi.kt'), 'utf8');
+  const rotation = kt.slice(kt.indexOf('fun rotateDeviceKey'), kt.indexOf('fun terminalStatus'));
+  assert.match(rotation, /versionCode/, 'Rotation muss versionCode mitsenden');
 });
