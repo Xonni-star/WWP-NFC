@@ -49,7 +49,7 @@ Jede Speicherprüfung kontrolliert auch die Datenbank nach dem Neuladen – eine
 
 ## 4. Sicherheitsprüfung (Punkt 3)
 
-`scripts/security-check.js`: **24/24 bestanden**
+`scripts/security-check.js`: **24/24 bestanden**, `tests/browser/xss.test.js`: **2/2** (Nutzlast im Browser nur als Text)
 - HTTP-Header: CSP, nosniff, Frame-Schutz, Referrer-Policy, HSTS, kein `X-Powered-By`.
 - Ohne Anmeldung: keine Daten, schreibender Zugriff abgewiesen (401).
 - Sitzungscookie `HttpOnly`, `SameSite=Lax`.
@@ -81,7 +81,8 @@ Keine Hardwarefunktion ist als getestet bezeichnet, die nicht auf einem realen G
 ## 6. Datenintegrität und Datenbank (Punkt 5)
 
 - Backup/Restore (logisch, isolierte Testdatenbank): **29/29** – alle Tabelleninhalte nach Wiederherstellung gleich. Dabei wurden echte Fallen gefunden und behandelt: Mikrosekunden der Zeitstempel, Tagesverschiebung bei `date`-Spalten, Umsortierung von jsonb.
-- Ein binärer `pg_dump`-Restore wurde **nicht** ausgeführt (kein `pg_dump`, kein Docker-Zugriff auf diesem Rechner).
+- SQL-Dump-Restore (`scripts/sql-dump-restore-test.js`): **5/5** – gzip-Dump wird in einer Transaktion zurückgespielt, alle 27 Tabellen identisch; ein beschädigter Dump bricht ab, ohne einen halben Restore zu hinterlassen.
+- Das `pg_dump`-Binary ist auf diesem Rechner **nicht verfügbar** – das binaere Dump-Format selbst ist nicht geprüft.
 
 ---
 
@@ -97,6 +98,8 @@ Keine Hardwarefunktion ist als getestet bezeichnet, die nicht auf einem realen G
 
 Datenbankunterbrechung (`scripts/db-interruption-test.js`): **10/10** – Fehler werden sauber beantwortet, der Prozess lebt weiter, nach Wiederherstellung funktioniert alles, keine halben Daten.
 
+Lasttest mit Sitzungen (`scripts/load-test.js`): **7/7** – 25 gleichzeitige Sitzungen, 100 parallele Lesezugriffe (p95 584 ms), 10 gleichzeitige Schreibzugriffe ohne Serverfehler und ohne Schreibverlust, Mischlast stabil.
+
 **Hierbei gefunden und behoben:** Der Server stürzte bei einer Datenbankunterbrechung komplett ab (P1).
 
 ---
@@ -105,7 +108,8 @@ Datenbankunterbrechung (`scripts/db-interruption-test.js`): **10/10** – Fehler
 
 - Neuinstallation (`scripts/deploy-repro-test.js`): **5/5** – Schema + alle 11 Migrationen auf frischem Schema, idempotent.
 - Update von Release v2.6.0 (`scripts/deploy-update-test.js`): **4/4** – neue Migration läuft, bestehende Daten bleiben erhalten.
-- **Nicht geprüft:** Rollback, kompletter Neuaufbau eines Datenbank-Clusters (Testbenutzer ohne `createdb`-Recht).
+- Rollback (`scripts/rollback-test.js`): **6/6** – ein absichtlich scheiterndes Update wird zurückgerollt, der alte Stand bleibt unverändert, das Backup stellt die Daten wieder her.
+- **Nicht geprüft:** kompletter Neuaufbau eines Datenbank-Clusters (Testbenutzer ohne `createdb`-Recht), vollständige Android-Update-Kette.
 
 ---
 
@@ -123,7 +127,7 @@ GitHub-Actions-Lauf `51283767271`: **alle 5 Jobs grün** – Backend, Android-De
 | P1 | HTTP 500 beim Speichern (Dienstplanung) | behoben, getestet |
 | P2 | Release-Signaturzwang auch bei Debug/Unit-Tests | behoben |
 | P2 | CI-Browser-Job ohne Testdaten | behoben |
-| P3 | PATCH ohne `state` meldet Erfolg | offen |
+| P3 | PATCH ohne `state` meldete Erfolg | behoben (jetzt 400), Backend-Tests weiter grün |
 
 ---
 
@@ -135,7 +139,7 @@ Benutzer-, Administrator- und technische Dokumentation sind vorhanden; die Prüf
 
 ## 12. Offene Risiken und nicht durchführbare Tests
 
-Siehe `docs/OPEN_ISSUES_AND_RISKS.md`. Kurz: P3-PATCH-Validierung, E-Mail-Versand gegen Mailpit, vollständige Button-Inventur, binärer Restore, Rollback, Lasttest mit vielen echten Benutzern, Schwachstellen-Scanner, XSS-Ausführung, gesperrtes Gerät beim NFC-Lesen.
+Siehe `docs/OPEN_ISSUES_AND_RISKS.md`. Kurz: E-Mail-Versand gegen Mailpit, vollständige Button-Inventur, `pg_dump`-Binary/Android-Update-Kette, Lasttest auf Produktionshardware, Schwachstellen-Scanner, gesperrtes Gerät beim NFC-Lesen (Hardware).
 
 ---
 

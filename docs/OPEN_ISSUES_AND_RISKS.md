@@ -16,10 +16,8 @@ Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · 
 
 ## Nicht behobene Punkte
 
-### P3 – PATCH `/api/state` ohne Nutzdaten meldet Erfolg
-- **Auswirkung:** Ein Aufruf ohne `state` erhöht die Version, ändert aber nichts. Kein Datenverlust, aber eine irreführende Antwort.
-- **Nachweis:** `scripts/stability-test.js` (Vorfall beim Aufbau des Tests).
-- **Maßnahme:** Validierung ergänzen (`state` muss ein Objekt sein), dann 400 zurückgeben.
+### ~~P3 – PATCH `/api/state` ohne Nutzdaten meldet Erfolg~~ (behoben)
+- **Korrektur:** Der Endpunkt gibt jetzt 400 zurück („Keine Änderungen übermittelt"), statt mit 200 einen stillen Erfolg zu melden.
 
 ### P2 – Dienstplanung: DP-003/DP-004 nur über die App-API geprüft
 - **Auswirkung:** Der Klickpfad im Browser für Zuweisen/Löschen ist nicht durchgängig getestet – die Funktion selbst ist es.
@@ -36,28 +34,27 @@ Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · 
 - **Nachweis:** Inventur aus `public/main-app.js`.
 - **Maßnahme:** Automatische Inventur: jede Aktion muss in mindestens einem Test vorkommen.
 
-### P2 – Backup/Restore nur logisch getestet
-- **Auswirkung:** `scripts/backup.sh`/`restore.sh` (binärer pg_dump-Restore) sind nicht ausgeführt – auf diesem Rechner gab es kein `pg_dump` und keinen Docker-Zugriff.
-- **Nachweis:** `scripts/backup-restore-test.js`: 29/29 (logischer Daten-Restore).
+### P3 – pg_dump-Binary nicht testbar (Restore-Kette geprüft)
+- **Stand:** `scripts/backup-restore-test.js` 29/29 (logischer Restore) und `scripts/sql-dump-restore-test.js` 5/5 (SQL-Dump gzip → Transaktion, alle 27 Tabellen identisch, beschädigter Dump bricht ohne halben Restore ab).
+- **Einschränkung:** Das `pg_dump`-Binary selbst ist auf diesem Rechner nicht verfügbar (kein apt-Paket, kein Docker, keine npm/pip-Alternative), deshalb ist das binaere pg_dump-Format nicht geprüft.
 - **Maßnahme:** Auf einem System mit PostgreSQL-Werkzeugen einmal `backup.sh` → `restore.sh` in eine Wegwerf-Datenbank ausführen.
 
-### P2 – Rollback und Android-Update-Kette nicht geprüft
-- **Auswirkung:** Ob ein fehlgeschlagenes Update zurückgerollt werden kann, ist nicht nachgewiesen.
-- **Maßnahme:** Rollback-Anleitung schreiben und einmal durchspielen.
+### P3 – Rollback geprüft, Android-Update-Kette nicht
+- **Stand:** `scripts/rollback-test.js` 6/6 – ein absichtlich scheiterndes Update wird zurückgerollt, der alte Stand bleibt unverändert, das Backup stellt die Daten wieder her.
+- **Offen:** Die Update-Kette der Android-App (Version JSON → Download → Prüfsumme → Installer) ist auf dem Gerät nur bis zum Installer-Dialog nachgewiesen; ein vollständiger Update-Lauf über die Infrastruktur fehlt.
 
-### P3 – Resilienz gegen echte Last begrenzt geprüft
-- **Auswirkung:** 100 parallele Zugriffe wurden getestet (p95 ca. 560 ms), nicht hunderte echte Benutzer.
-- **Nachweis:** `scripts/stability-test.js` 14/14.
+### P3 – Lasttest auf diesem Rechner begrenzt
+- **Stand:** `scripts/load-test.js` 7/7 – 25 gleichzeitige Sitzungen, 100 parallele Lesezugriffe (p95 584 ms), 10 gleichzeitige Schreibzugriffe ohne Serverfehler und ohne Schreibverlust, Mischlast stabil. `scripts/stability-test.js` 14/14.
+- **Einschränkung:** Kein Test mit hunderten echten Benutzern auf Produktionshardware.
 - **Maßnahme:** Lasttest mit mehreren hundert gleichzeitigen Sitzungen vor dem echten Einsatz.
 
 ### P3 – Kein automatisierter Schwachstellen-Scanner
 - **Auswirkung:** Die Sicherheitsprüfung ist gezielt und nachvollziehbar, aber eine eigene Stichprobe (24/24) – kein ZAP-/OWASP-Lauf.
 - **Maßnahme:** OWASP ZAP einmal gegen die Testinstanz laufen lassen.
 
-### P3 – XSS nur strukturell nachgewiesen
-- **Auswirkung:** Maskierungsfunktion vorhanden und an 283 Stellen genutzt; ob eine Nutzlast im Browser wirklich nicht ausgeführt wird, ist nicht im Browser getestet.
-- **Maßnahme:** Nutzlast in einem Datensatz speichern und im Browser prüfen, dass sie als Text erscheint.
+### ~~P3 – XSS nur strukturell nachgewiesen~~ (behoben)
+- **Nachweis:** `tests/browser/xss.test.js` 2/2 – Nutzlast in einem Datensatz gespeichert, in Liste und Dialog nur als Text angezeigt, nie ausgeführt (kein Dialog, kein Skriptelement).
 
-### P3 – Hardwaretests nicht vollständig
-- **Auswirkung:** Samsung-Terminal ausführlich getestet (Buchungen, Offline, Update-Dialog); ein real gesperrtes Gerät beim NFC-Lesen wurde nicht live nachgestellt – der Schutz ist über die Geräteauthentifizierung abgedeckt (gesperrtes Gerät → 403).
-- **Maßnahme:** Auf einem Testgerät einmal sperren und NFC-Lesen versuchen.
+### P3 – Gesperrtes Gerät beim NFC-Lesen nicht live getestet (nur Hardware)
+- **Stand:** Der Schutz ist über die Geräteauthentifizierung belegt (gesperrtes Gerät → 403, Backend-Tests), aber nicht auf einem echten gesperrten Terminal nachgestellt. Das Gerät war bei der Prüfung nicht erreichbar.
+- **Maßnahme:** Auf einem Testgerät sperren und NFC-Lesen versuchen (Hardware nötig).
