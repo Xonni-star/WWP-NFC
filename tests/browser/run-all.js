@@ -12,7 +12,8 @@ const groups = [
   ['roles', require('./roles.test')],
   ['responsive', require('./responsive.test')],
   ['views', require('./views.test')],
-  ['absence-persistence', require('./absence-persistence.test')]
+  ['absence-persistence', require('./absence-persistence.test')],
+  ['permissions-api', require('./permissions-api.test')]
 ];
 
 (async () => {
