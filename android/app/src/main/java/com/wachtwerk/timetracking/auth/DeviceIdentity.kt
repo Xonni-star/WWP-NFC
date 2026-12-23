@@ -165,6 +165,13 @@ class DeviceIdentity(private val context: Context, private val auth: AuthSession
         val appVersion = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull()
+        // versionCode wird serverseitig gegen die Mindestversion geprueft -
+        // ohne ihn lehnt der Server die Registrierung als "App-Version
+        // unbekannt" ab.
+        val versionCode = runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode.toInt() else @Suppress("DEPRECATION") info.versionCode
+        }.getOrNull()
         return JSONObject()
             .put("androidId", androidId ?: JSONObject.NULL)
             .put("manufacturer", Build.MANUFACTURER.orEmpty().take(100))
@@ -172,6 +179,7 @@ class DeviceIdentity(private val context: Context, private val auth: AuthSession
             .put("androidVersion", Build.VERSION.RELEASE.orEmpty().take(40))
             .put("appVersion", appVersion?.take(40) ?: JSONObject.NULL)
             .put("securityPatch", Build.VERSION.SECURITY_PATCH?.take(20) ?: JSONObject.NULL)
+            .put("versionCode", versionCode ?: JSONObject.NULL)
             .put("keySecurityLevel", keySecurityLevel().lowercase(Locale.ROOT))
     }
 }

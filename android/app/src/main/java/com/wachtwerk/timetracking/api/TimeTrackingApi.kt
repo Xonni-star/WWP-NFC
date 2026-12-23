@@ -293,6 +293,15 @@ class TimeTrackingApi(private val context: Context) {
                 .take(limit)
             normalized.put(field, text.ifBlank { JSONObject.NULL })
         }
+        // WICHTIG: Muss exakt der Normalisierung des Servers entsprechen
+        // (server/time-tracking/device-security.js, normalizeDeviceMetadata).
+        // versionCode gehoert zur signierten Nachricht - fehlt es hier, ist der
+        // Metadaten-Hash anders und die Registrierung scheitert an der
+        // Signaturpruefung ("Registrierungssignatur ungueltig").
+        val versionCode = metadata.opt("versionCode")
+        normalized.put("versionCode",
+            if (versionCode != null && versionCode != JSONObject.NULL && versionCode.toString().toDoubleOrNull()?.let { it > 0 } == true)
+                versionCode.toString().toDouble().toInt() else JSONObject.NULL)
         val reported = metadata.optString("keySecurityLevel", "unknown")
         val level = reported.takeIf { it in setOf("software", "hardware", "strongbox", "unknown") } ?: "unknown"
         normalized.put("keySecurityLevel", level.lowercase(Locale.ROOT))
