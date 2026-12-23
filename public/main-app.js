@@ -1403,7 +1403,7 @@
       (async()=>{
         try{
           const r = await fetch(`/api/dms/documents/${encodeURIComponent(idv)}`);
-          const data = await r.json();
+          const data = (await readJson(r));
           if(!r.ok) throw new Error(data.error || 'Details konnten nicht geladen werden');
           const d = data.document;
           const versions = data.versions.map(v => `<li>v${v.version_no} · ${safe(v.original_name)} · ${Math.round(v.size_bytes/1024)} KB · ${fmtChangeTime(v.created_at)} · ${safe(v.sha256.slice(0, 12))}… <button class="btn btn-sm" data-action="dms-version-download" data-id="${safe(d.id)}" data-version="${v.version_no}">Herunterladen</button></li>`).join('');
