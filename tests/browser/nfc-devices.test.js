@@ -131,6 +131,42 @@ async function run() {
       }
     });
 
+    await runner.check('NG-009 Gerät über die Oberfläche umbenennen', async () => {
+      await openView(page, 'time-tracking');
+      await page.waitForTimeout(600);
+      const deviceId = await page.evaluate(() => {
+        const btn = document.querySelector('[data-action="rename-time-device"]');
+        btn?.click();
+        return btn?.dataset.id || null;
+      });
+      assert.ok(deviceId, 'kein Umbenennen-Knopf gefunden');
+      await page.waitForSelector('#entity-form [name="name"]', { timeout: 8000 });
+      const original = await page.inputValue('#entity-form [name="name"]');
+      const newName = `Terminal ${Date.now().toString().slice(-5)}`;
+      await page.fill('#entity-form [name="name"]', newName);
+      await page.click('#entity-form button[type=submit]');
+      await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
+      await page.waitForTimeout(800);
+      // Nach Neuladen muss der neue Name in der Datenbank und in der Oberfläche stehen.
+      await page.reload();
+      await page.waitForSelector('.nav-item');
+      await openView(page, 'time-tracking');
+      await page.waitForTimeout(600);
+      const shown = await page.evaluate(() => document.querySelector('#page').innerText);
+      assert.ok(shown.includes(newName), 'neuer Name nicht sichtbar');
+      assert.equal((await dbOne('SELECT name FROM time_tracking_devices WHERE id=$1', [deviceId])).name, newName);
+      // Zurückbenennen, damit nichts verändert bleibt.
+      await page.evaluate(({ id, name }) => {
+        const btn = [...document.querySelectorAll('[data-action="rename-time-device"]')].find((b) => b.dataset.id === id);
+        btn?.click();
+        void name;
+      }, { id: deviceId, name: original });
+      await page.waitForSelector('#entity-form [name="name"]', { timeout: 8000 });
+      await page.fill('#entity-form [name="name"]', original);
+      await page.click('#entity-form button[type=submit]');
+      await page.waitForSelector('#entity-form', { state: 'detached', timeout: 15000 });
+    });
+
     await runner.check('NG-007 Scan-Log ist für Administratoren abrufbar', async () => {
       const result = await page.evaluate(async () => {
         const r = await fetch('/api/time-tracking/tag-discoveries', { credentials: 'same-origin' });

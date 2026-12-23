@@ -28,7 +28,7 @@
     'request-withdraw','request-approve','request-reject','add-shift-model','remove-shift-model','remove-temp-assignment',
     'add-temp-assignment','remove-logo','clear-smtp-pass','clear-highlights','toggle-change-highlight','ack-changes',
     'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account','manual-time-event',
-    'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
+    'activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','rename-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
     'request-time-correction','approve-time-correction','reject-time-correction'
   ]);
   const isMutatingAction=a=>mutatingActions.has(a);
@@ -542,7 +542,8 @@
       else if(canManage&&['approved','blocked'].includes(security))workflow=`<button class="btn btn-sm" data-action="activate-time-device" data-id="${d.id}">Aktivieren</button>`;
       else if(canManage&&security==='active')workflow=`<button class="btn btn-sm" data-action="suspend-time-device" data-id="${d.id}">Sperren</button><button class="btn btn-sm" data-action="disable-time-device" data-id="${d.id}">Widerrufen</button>`;
       const reassign=canManage&&security!=='revoked'?`<button class="btn btn-sm" data-action="reassign-time-device" data-id="${d.id}">Objekt ändern</button>`:'';
-      const actions=`${workflow}${reassign}`;
+      const rename=canManage?`<button class="btn btn-sm" data-action="rename-time-device" data-id="${d.id}">Umbenennen</button>`:'';
+      const actions=`${workflow}${reassign}${rename}`;
       return `<tr><td><strong>${safe(d.name||d.id)}</strong><br><span class="subheading">${safe(d.id)}</span></td><td>${safe(d.site_id?siteLabel(d.site_id):'Noch nicht zugewiesen')}</td><td>${pill(d.connection_status||'offline',d.connection_status==='online'?'green':'gray')}</td><td>${d.last_sync_at?fmtChangeTime(d.last_sync_at):'—'}</td><td>${pill(security,security==='active'?'green':security==='revoked'?'red':security==='blocked'?'orange':'orange')}<br>${pill(d.status,d.status==='active'?'green':d.status==='suspended'?'orange':'gray')}</td><td>${safe(d.app_version||'—')}</td><td>${d.last_activity_at?fmtChangeTime(d.last_activity_at):d.last_seen_at?fmtChangeTime(d.last_seen_at):'—'}</td><td><button class="btn btn-sm" data-action="details-time-device" data-id="${d.id}">Details</button><button class="btn btn-sm" data-action="history-time-device" data-id="${d.id}">Verlauf</button>${actions}</td></tr>`;
     }).join('');
     const canManageTags=staff&&['management','admin'].includes(currentRole());
@@ -756,6 +757,19 @@
           if(!res.ok)throw new Error(data.error||'Geräteaktion fehlgeschlagen');
           closeModal();await refreshTimeTracking();render();toast(approval?'Gerät freigegeben und Objekt zugewiesen.':'Terminal wurde dem Objekt neu zugeordnet.');
         }catch(err){toast(err.message||'Geräteaktion fehlgeschlagen',true);}
+      })();
+    }else if(modalMode?.type==='time-device-rename'){
+      (async()=>{
+        try{
+          const res=await fetch(`/api/time-tracking/devices/${encodeURIComponent(modalMode.deviceId)}`,{
+            method:'PATCH',
+            headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},
+            body:JSON.stringify({name:v.name})
+          });
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Umbenennen fehlgeschlagen');
+          closeModal();await refreshTimeTracking();render();toast('Terminal umbenannt.');
+        }catch(err){toast(err.message||'Umbenennen fehlgeschlagen',true);}
       })();
     }else if(modalMode?.type==='manual-time-event'){
       (async()=>{
@@ -1173,6 +1187,11 @@
           toast(action==='activate'?'Gerät aktiviert.':action==='suspend'?'Gerät gesperrt.':'Gerät dauerhaft widerrufen.');
         }catch(err){toast(err.message||'Geräteaktion fehlgeschlagen',true);}
       })();
+      break;
+    }
+    case'rename-time-device':{
+      const device=((state.timeTracking||{}).devices||[]).find(d=>d.id===idv);
+      showModal('Terminal umbenennen',`<div class="form-field"><label for="f-name">Name des Terminals *</label><input id="f-name" name="name" required maxlength="200" value="${safe(device?.name||'')}"><div class="form-help">Der Name erscheint in der Verwaltung. Die Geräte-ID bleibt unverändert.</div></div>`,'Umbenennen',{type:'time-device-rename',deviceId:idv});
       break;
     }
     case'reassign-time-device':{
