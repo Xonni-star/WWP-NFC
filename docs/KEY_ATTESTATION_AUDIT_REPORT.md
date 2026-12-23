@@ -106,7 +106,7 @@ manueller Freigabe wurde in dieser Sitzung nicht erneut durchgeführt.
 | Automatisiert getestet | DER-Parser, Datentypen, AuthorizationList-Tags, App-ID, RootOfTrust, Ablehnungspfade, echte Kette |
 | Auf echter Hardware getestet | echte Attestation-Kette des SM-S901B gegen Google-Roots |
 | Implementiert, praktisch noch nicht nachgewiesen | Signatur-Digest im Produktionsbuild, vollständiger Freigabedurchlauf |
-| Noch offen | dauerhafte Hardware-Abnahme, Root-Rotation-Prozess |
+| Noch offen | dauerhafte Hardware-Abnahme (Nachtrag 23.12.: Registrierung mit echter Samsung-Kette auf dem Gerät erfolgreich durchgeführt), Root-Rotation-Prozess |
 
 Der Befund ist für Parser, Datentypen, Tag-Kodierung, App-Bindung, Gerätezustand
 und Kettenprüfung behoben und an echter Hardware verifiziert. Eine vollständige

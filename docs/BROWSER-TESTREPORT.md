@@ -1,5 +1,9 @@
 # Browser-Testbericht
 
+> **Hinweis (23.12.2026):** Dieser Bericht ist der Stand vom 20.12.2026.
+> Aktueller Stand: `docs/WEB_FUNCTIONAL_TEST_REPORT.md` und
+> `docs/FINAL_PRODUCTION_READINESS_REPORT.md` (Browser-Suite zuletzt 144/144).
+
 Datum der Prüfung: 20. Dezember 2026
 Commit: Stand `main` = `d2a7089` plus die Änderungen dieser Sitzung (Tests unter `tests/browser/`)
 

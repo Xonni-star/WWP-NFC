@@ -1,5 +1,9 @@
 # Produktionsreife-Bericht Wachtwerk-Pro
 
+> **Hinweis (23.12.2026):** Älterer Zwischenstand – der aktuelle Abschlussbericht
+> ist `docs/FINAL_PRODUCTION_READINESS_REPORT.md`. Die wichtigsten Punkte sind
+> unten im Nachtrag zu Kapitel 8 zusammengeführt.
+
 Stand: 20. Dezember 2026. Alle Angaben beziehen sich auf tatsächlich ausgeführte Schritte;
 nicht nachgewiesene Punkte sind ausdrücklich als offen gekennzeichnet.
 
@@ -72,6 +76,19 @@ Auf dem Samsung SM-S901B (per ADB über Tailscale):
 Attestation mit gültiger Google-Kette, Offline-Mehrzeitenbetrieb, Tablet/Querformat.
 
 ## 8. Noch offene Punkte
+
+> **Nachtrag (23.12.2026):** Dieser Bericht stammt vom 20.12.2026 und ist
+> damit der älteste Stand. Zwei Punkte sind inzwischen erledigt:
+> - Der **positive Attestation-Nachweis auf echter Hardware** liegt vor
+>   (Samsung-Kette bis zum Google-Hardware-Root, `status: verified`,
+>   `securityLevel: hardware`) – siehe `docs/KEY_ATTESTATION.md`, Abschnitt
+>   „Nachweis an echter Hardware". Der Audit-Bericht
+>   `docs/KEY_ATTESTATION_AUDIT_REPORT.md` führt ihn noch als offen.
+> - Die **Kommen-/Gehen-Buchung** wurde am 23.12.2026 am realen Terminal
+>   nachgewiesen (Pause beginnen und Aus Pause kommen, beide vom Server
+>   angenommen und in der Datenbank belegt).
+> Aktueller Gesamtstand: `docs/FINAL_PRODUCTION_READINESS_REPORT.md`
+> (23.12.2026).
 
 - Attestation-Prüfung wurde nach einem kritischen Befund korrigiert (ASN.1-Feldpositionen,
   Kettenprüfung) und mit funktionalen Tests für Parser und Ablehnungspfade abgesichert;
