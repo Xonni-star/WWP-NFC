@@ -50,10 +50,11 @@ const ACCOUNTS = [
     }
     const tagCount = (await client.query('SELECT count(*)::int AS n FROM time_tracking_tags')).rows[0].n;
     if (tagCount === 0) {
+      // Ausweis ohne Mitarbeiterbindung - e-001 muss in der Testdatenbank nicht existieren.
       await client.query(
         `INSERT INTO time_tracking_tags (id,tag_type,site_id,employee_id,status,label)
-         VALUES ($1,'standard',$2,$3,'active','CI-Testausweis')`,
-        ['CITESTTAG0001', siteId, 'e-001']
+         VALUES ($1,'standard',$2,NULL,'active','CI-Testausweis')`,
+        ['CITESTTAG0001', siteId]
       );
       console.log('Testausweis angelegt: CITESTTAG0001');
     }
