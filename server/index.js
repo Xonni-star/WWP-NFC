@@ -43,7 +43,9 @@ app.use(helmet({
     directives: {
       defaultSrc: ["'self'"],
       scriptSrc: ["'self'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
+      // Inline-Styles wurden durch Hilfsklassen ersetzt (public/app.css) -
+      // 'unsafe-inline' ist fuer style-src nicht mehr noetig.
+      styleSrc: ["'self'"],
       imgSrc: ["'self'", 'data:'],
       fontSrc: ["'self'"],
       connectSrc: ["'self'"],

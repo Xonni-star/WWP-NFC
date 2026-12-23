@@ -454,3 +454,34 @@ html.is-site-lead .notice-strip.scope-hint{border-color:#f2d9a8;background:#fff8
   .data-table-wrap{max-height:420px;overflow:auto}
   .change-panel .data-table-wrap{max-height:300px}
 }
+
+/* ---------- Hilfsklassen (statt Inline-Styles) ---------- */
+/* Inline-Style-Attribute brauchen in der Content-Security-Policy
+   'unsafe-inline'. Mit diesen Klassen kann style-src enger gefasst werden. */
+.mt-0{margin-top:0}
+.mt-12{margin-top:12px}
+.mt-15{margin-top:15px}
+.mt-20{margin-top:20px}
+.mt-22{margin-top:22px}
+.mb-6{margin-bottom:6px}
+.my-10-14{margin:10px 0 14px}
+.pad-14-my-12{padding:0 14px;margin:12px 0}
+.fs-23{font-size:23px}
+.fs-14-muted{font-size:14px;color:#9aa3b1}
+.block-muted-mt3{display:block;color:#9aa3b1;margin-top:3px}
+.text-muted-2{color:#8f9aab}
+.danger-mt12{color:#b91c1c;margin-top:12px}
+.danger-2-mt12{color:#bd4e55;margin-top:12px}
+.radius-8{border-radius:8px}
+.size-37{width:37px;height:37px}
+.hidden-attr{display:none}
+.row-between-gap10-mb6{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px}
+.row-gap8-center{display:flex;gap:8px;align-items:center}
+.bg-orange{background:#e8a34c}
+.bg-green{background:#53a786}
+.bg-blue-soft{background:#6f88d8}
+.bg-purple{background:#8272b8}
+.bg-red{background:#ca5259}
+.bg-blue{background:#3b82f6}
+.badge-warn{background:#fff5e8;color:#ce8129}
+.badge-danger{background:#fff0f0;color:#c64e56}
