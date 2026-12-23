@@ -22,7 +22,8 @@ const groups = [
   ['settings', require('./settings.test')],
   ['button-inventory', require('./button-inventory.test')],
   ['xss', require('./xss.test')],
-  ['exports', require('./exports.test')]
+  ['exports', require('./exports.test')],
+  ['backup-ui', require('./backup-ui.test')]
 ];
 
 (async () => {

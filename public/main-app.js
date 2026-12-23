@@ -1252,9 +1252,10 @@
           const res=await fetch(`/api/admin/backup/${encodeURIComponent(idv)}/restore`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({confirm:'WIEDERHERSTELLEN'})});
           const data=await res.json().catch(()=>({}));
           if(!res.ok)throw new Error(data.error||'Einspielen fehlgeschlagen');
-          toast(`Backup eingespielt (${data.restored} Datensätze). Sicherheitsbackup: ${data.safetyBackup}`);
-          await refreshBusinessState().catch(()=>{});
-          await loadBackupList();
+          // Ein volles Einspielen ersetzt auch die Benutzer - bestehende Sitzungen
+          // werden dabei ungültig. Deshalb ehrlich melden und zur Anmeldung führen.
+          alert(`Backup eingespielt (${data.restored} Datensätze).\nSicherheitsbackup des vorherigen Stands: ${data.safetyBackup}\n\nBitte melden Sie sich neu an.`);
+          location.href='/';
         }catch(err){toast(err.message||'Einspielen fehlgeschlagen',true);}
       })();
       break;
