@@ -23,26 +23,43 @@ const OPENS = /^(new-|add-|edit-|details-|history-|employee-matrix|open-|guide-|
 // im Bericht ausdruecklich als nicht geprueft vermerkt.
 const DATA_ONLY = new Set(['load-archives']);
 // Fachliche Erwartung: nicht "es hat sich irgendwas geaendert", sondern der
-// konkrete erwartete Inhalt des Dialogs. Aktionen ohne Eintrag werden
-// ausgeloest und auf JS-Fehler geprueft, aber ihre Wirkung ist nicht bewertet -
-// das wird im Bericht als NICHT GEPRUEFT ausgewiesen.
+// konkrete erwartete Inhalt des Dialogs/der Ansicht. Aktionen ohne Eintrag
+// werden ausgeloest und auf JS-Fehler geprueft, aber ihre Wirkung ist NICHT
+// bewertet - das steht so im Bericht (docs/button-inventory.json).
 const EXPECTED_CONTENT = {
-  'new-shift': /Schicht|Dienst/i,
+  // Dialoge im Dienstplan
+  'new-shift': /Schicht anlegen|Dienst anlegen|Schicht/i,
+  'new-coverage': /Vertretung|Abdeckung/i,
+  'new-request': /Antrag|Wunsch|Urlaub/i,
+  'new-absence': /Abwesenheit/i,
+  'generate-standard-shifts': /Stammdienst|Standarddienst|uebernommen|übernommen/i,
+  'add-shift-model': /Dienstmodell|Modell|Bezeichnung/i,
+  'add-temp-assignment': /Vertretung|tempor|temporär/i,
+  'new-shift-cell': /Schicht|Dienst/i,
+  // Verwaltung
   'new-employee': /Mitarbeiter/i,
   'new-customer': /Kunde/i,
   'new-site': /Objekt/i,
   'new-user': /Benutzer|Konto|Rolle/i,
-  'new-absence': /Abwesenheit/i,
-  'new-coverage': /Vertretung|Abdeckung/i,
-  'new-request': /Antrag|Wunsch/i,
-  'new-time-account': /Zeitkonto/i,
   'new-time-tag': /Ausweis|Tag/i,
   'assign-time-tag': /Ausweis|Mitarbeiter/i,
+  'new-time-account': /Zeitkonto/i,
   'edit-employee': /Mitarbeiter/i,
+  'edit-user': /Benutzer|Passwort|Rolle/i,
+  // Globale Knöpfe
   'guide-btn': /Leitfaden|Disposition/i,
-  'notification-btn': /Disposition-Hinweise/i, // so heisst der Dialog tatsaechlich (im Code nachgeprueft)
+  'notification-btn': /Disposition-Hinweise/i, // so heisst der Dialog tatsaechlich
   'profile-menu': /Profil|Passwort|Abmelden/i,
-  'open-legal': /Impressum|Datenschutz|AGB/i
+  'open-legal': /Impressum|Datenschutz|AGB/i,
+  'open-settings': /Einstellungen/i,
+  'ack-changes': /Änderungen|Markierungen|bestätigt|bestaetigt/i,
+  'clear-highlights': /Markierungen|entfernt/i,
+  // Exporte: es muss eine Datei entstehen bzw. ein Export-Dialog/eine Meldung erscheinen
+  'export-employees': /Export|CSV|heruntergeladen|erzeugt/i,
+  'export-report': /Export|CSV|PDF|heruntergeladen|erzeugt/i,
+  'export-shifts': /Export|CSV|heruntergeladen|erzeugt/i,
+  'export-time-csv': /Export|CSV|heruntergeladen|erzeugt/i,
+  'export-time-pdf': /Export|PDF|heruntergeladen|erzeugt/i
 };
 // Aktionen, die eine Sicherheitsabfrage zeigen muessen.
 const DESTRUCTIVE = /^(delete-|revoke-|disable-|clear-)/;

@@ -29,10 +29,10 @@ Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · 
 - **Nachweis:** `tests/browser/settings.test.js` (EI-005, EI-005b).
 - **Maßnahme:** Mailpit in der CI starten und den Versand prüfen.
 
-### P2 – Button-Inventur nicht vollständig
-- **Auswirkung:** 83 Aktionen im Code; viele sind durch Testgruppen abgedeckt, nicht jede einzeln.
-- **Nachweis:** Inventur aus `public/main-app.js`.
-- **Maßnahme:** Automatische Inventur: jede Aktion muss in mindestens einem Test vorkommen.
+### P2 – Button-Inventur: 24 von 52 Aktionen fachlich bewertet
+- **Stand:** Jede sichtbare Aktion wird in frischem Zustand ausgelöst (52 Aktionen, 61 Prüfungen, keine JS-Fehler). Bei 24 Aktionen wird die **fachliche Wirkung** geprüft (erwarteter Dialoginhalt), die übrigen 28 nur auf Fehler – das steht ausdrücklich in `docs/button-inventory.json` (`evaluatedEffect` / `clickedOnly`).
+- **`disable-time-device`** erscheint in der Inventur als „nicht erreichbar", weil der Knopf nur bei einem *aktiven* Gerät gerendert wird. Gesondert geprüft und BESTANDEN: Knopf erscheint, Sicherheitsabfrage „Gerät dauerhaft widerrufen? Dieser Schritt kann nicht rückgängig gemacht werden." erscheint, Abbruch lässt das Gerät aktiv.
+- **Maßnahme:** weitere Aktionen mit Erwartung versehen (Exporte brauchen eine Prüfung des erzeugten Artefakts, nicht nur der Meldung).
 
 ### P3 – pg_dump-Binary nicht testbar (Restore-Kette geprüft)
 - **Stand:** `scripts/backup-restore-test.js` 29/29 (logischer Restore) und `scripts/sql-dump-restore-test.js` 5/5 (SQL-Dump gzip → Transaktion, alle 27 Tabellen identisch, beschädigter Dump bricht ohne halben Restore ab).
