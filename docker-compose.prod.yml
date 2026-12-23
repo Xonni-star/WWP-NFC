@@ -7,6 +7,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      # Beschreibbare, dauerhafte Ablage trotz read_only-Dateisystem.
+      # Gleiche Volume wie in docker-compose.yml (wwp_data).
+      - wwp_data:/data
     security_opt:
       - no-new-privileges:true
     cap_drop:

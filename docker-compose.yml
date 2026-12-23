@@ -38,11 +38,19 @@ services:
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
       SESSION_HOURS: ${SESSION_HOURS:-8}
       SETTINGS_SECRET: ${SETTINGS_SECRET:?SETTINGS_SECRET fehlt}
+      # DMS-Dokumentenablage: MUSS auf einem dauerhaften Volume liegen,
+      # sonst gehen hochgeladene Dokumente bei einem Container-Neubau verloren.
+      DMS_STORAGE_DIR: /data/dms
+      BACKUP_DIR: /data/backups
     depends_on:
       db:
         condition: service_healthy
     ports:
       - "127.0.0.1:${APP_PORT:-8095}:8080"
+    volumes:
+      # Dauerhafte Ablage fuer DMS-Dokumente und Backups - ohne dieses Volume
+      # waeren die Dateien nach einem Container-Neubau weg.
+      - wwp_data:/data
     networks:
       - default
       - backend
@@ -78,6 +86,7 @@ volumes:
   pgdata:
   caddy_data:
   caddy_config:
+  wwp_data:
 
 networks:
   backend:

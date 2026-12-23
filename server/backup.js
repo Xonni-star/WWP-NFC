@@ -112,15 +112,25 @@ async function createBackup(pool) {
 // Stellt Dokumentdateien wieder her. Jede Datei wird gegen ihre Pruefsumme
 // geprueft; fehlende oder beschaedigte Dateien werden gemeldet (nie still).
 function restoreDmsFiles(files) {
-  const dir = process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms');
+  const dir = path.resolve(process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms'));
   let restored = 0;
   const failed = [];
   for (const [name, entry] of Object.entries(files || {})) {
     try {
+      // SICHERHEITSGRENZE: Der Name kommt aus der hochgeladenen Datei und
+      // bestimmt den Zielpfad. Erlaubt sind ausschliesslich die Namen, die
+      // dms-storage selbst erzeugt (UUID oder UUID.bin, optional .tmp-...).
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9-]+)?$/.test(name)) {
+        throw new Error('Ungueltiger Dateiname');
+      }
+      if (!entry || typeof entry.content !== 'string' || !/^[0-9a-f]{64}$/.test(String(entry.sha256 || ''))) {
+        throw new Error('Ungueltiger Dateieintrag');
+      }
       const buffer = Buffer.from(entry.content, 'base64');
       const sha = crypto.createHash('sha256').update(buffer).digest('hex');
       if (sha !== entry.sha256) throw new Error('Pruefsumme');
-      const target = path.join(dir, name.slice(0, 2), name);
+      const target = path.resolve(dir, name.slice(0, 2), name);
+      if (!target.startsWith(dir + path.sep)) throw new Error('Zielpfad ausserhalb der Dokumentenablage');
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       const tmp = `${target}.tmp-${process.pid}`;
       fs.writeFileSync(tmp, buffer, { mode: 0o600 });
@@ -164,6 +174,21 @@ function saveUploadedBackup(buffer) {
   }
   if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {
     throw new Error('Unbekanntes Backup-Format (erwartet wird ein Backup aus dieser Anwendung).');
+  }
+  // Dokumentdateien im Backup: Namen und Pruefsummen muessen gueltig sein,
+  // bevor die Datei gespeichert oder spaeter eingespielt wird.
+  if (dump.dmsFiles !== undefined) {
+    if (!dump.dmsFiles || typeof dump.dmsFiles !== 'object' || Array.isArray(dump.dmsFiles)) {
+      throw new Error('Ungültige Dokumentdateien im Backup.');
+    }
+    for (const [name, entry] of Object.entries(dump.dmsFiles)) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9-]+)?$/.test(name)) {
+        throw new Error(`Ungültiger Dateiname im Backup: ${String(name).slice(0, 40)}`);
+      }
+      if (!entry || typeof entry.content !== 'string' || !/^[0-9a-f]{64}$/.test(String(entry.sha256 || ''))) {
+        throw new Error(`Ungültiger Dateieintrag im Backup: ${name.slice(0, 20)}`);
+      }
+    }
   }
   const tables = Object.keys(dump.tables);
   if (!tables.length || !tables.every((t) => /^[a-z_][a-z0-9_]*$/.test(t))) {

@@ -61,7 +61,9 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     const document = await loadDocument(documentId);
     const scope = await userScope(req);
     const perms = await userPermissions(user.id);
-    const access = permissions.canAccessDocument(user, document, scope, perms);
+    // Die Art (view/edit/approve) entscheidet mit - Lesen ist nicht Bearbeiten.
+    const kind = ['edit', 'version', 'tags', 'folder'].includes(action) ? 'edit' : action === 'approve' ? 'approve' : 'view';
+    const access = permissions.canAccessDocument(user, document, scope, perms, kind);
     if (!access.ok) {
       await writeAudit(pool, { user, action: `${action}_denied`, documentId, result: 'denied', detail: { reason: access.reason } });
       res.status(404).json({ error: 'Dokument nicht gefunden' }); // keine Existenz verraten
@@ -77,12 +79,22 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const scope = await userScope(req);
       const perms = await userPermissions(user.id);
       const counts = {};
+      // Nur Dokumente zaehlen, die der Benutzer wirklich sehen darf
+      // (sonst verraten die Zahlen fremde Bestaende).
+      const allDocs = (await pool.query(
+        `SELECT id, status, employee_id, site_id, vertraulichkeit FROM dms_documents WHERE deleted_at IS NULL`)).rows;
+      const visibleDocs = allDocs.filter((d) => permissions.canAccessDocument(user, { ...d, deleted_at: null }, scope, perms).ok);
       for (const status of ['entwurf', 'pruefung', 'freigegeben', 'abgelehnt', 'archiviert']) {
-        counts[status] = (await pool.query('SELECT count(*)::int n FROM dms_documents WHERE status=$1 AND deleted_at IS NULL', [status])).rows[0].n;
+        counts[status] = visibleDocs.filter((d) => d.status === status).length;
       }
       const categories = (await pool.query('SELECT * FROM dms_categories WHERE aktiv ORDER BY sortierung')).rows;
-      const pendingApprovals = (await pool.query("SELECT count(*)::int n FROM dms_approvals WHERE status='offen'")).rows[0].n;
-      const expiring = (await pool.query("SELECT count(*)::int n FROM dms_documents WHERE laeuft_ab IS NOT NULL AND laeuft_ab <= current_date + interval '60 days' AND deleted_at IS NULL")).rows[0].n;
+      const visibleIds = new Set(visibleDocs.map((d) => d.id));
+      const openApprovals = (await pool.query(
+        "SELECT a.id, a.document_id FROM dms_approvals a JOIN dms_documents d ON d.id=a.document_id WHERE a.status='offen' AND d.deleted_at IS NULL")).rows;
+      const pendingApprovals = openApprovals.filter((a) => visibleIds.has(a.document_id)).length;
+      const expiring = (await pool.query(
+        "SELECT id FROM dms_documents WHERE laeuft_ab IS NOT NULL AND laeuft_ab <= current_date + interval '60 days' AND deleted_at IS NULL")).rows
+        .filter((d) => visibleIds.has(d.id)).length;
       res.json({ counts, categories, pendingApprovals, expiring,
         role: user.role, canManage: permissions.canManageDocuments(user.role),
         canAdminister: permissions.canAdminister(user.role),
@@ -278,9 +290,9 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   // --- Bearbeiten (Metadaten) -------------------------------------------
   router.patch('/documents/:id', ...mutation, async (req, res, next) => {
     try {
+      // authorize prueft Rolle, Akte, Vertraulichkeit UND can_edit-Freigabe.
       const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
-      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const allowed = ['titel', 'beschreibung', 'category_id', 'vertraulichkeit', 'gueltig_ab', 'laeuft_ab', 'vertrag_von', 'vertrag_bis', 'kuendigungsfrist', 'verantwortlich'];
       const sets = [];
       const params = [req.params.id];
@@ -300,7 +312,6 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       const auth = await authorize(req, res, req.params.id, 'version');
       if (!auth) return;
-      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const originalName = storage.safeOriginalName(req.query.name);
       if (!buffer.length) return res.status(400).json({ error: 'Keine Datei übermittelt' });
@@ -331,9 +342,9 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   // --- Version wieder zur aktuellen machen -------------------------------
   router.post('/documents/:id/versions/:version/restore', ...mutation, async (req, res, next) => {
     try {
-      const auth = await authorize(req, res, req.params.id, 'restore_version');
+      // can_edit-Freigabe entscheidet (Geschaeftsfuehrung immer, Admin nur mit Freigabe).
+      const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
-      if (!['management', 'admin'].includes(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const version = (await pool.query('SELECT version_no FROM dms_document_versions WHERE document_id=$1 AND version_no=$2', [req.params.id, Number(req.params.version)])).rows[0];
       if (!version) return res.status(404).json({ error: 'Version nicht gefunden' });
       await pool.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, version.version_no, auth.user.id]);
@@ -443,9 +454,9 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   // Dokument einem Ordner zuweisen (oder aus dem Ordner nehmen).
   router.put('/documents/:id/folder', ...mutation, async (req, res, next) => {
     try {
+      // authorize prueft Rolle, Akte, Vertraulichkeit UND can_edit-Freigabe.
       const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
-      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const folderId = req.body?.folderId || null;
       if (folderId && !(await pool.query('SELECT 1 FROM dms_folders WHERE id=$1', [folderId])).rows.length) {
         return res.status(400).json({ error: 'Ordner existiert nicht' });
@@ -459,9 +470,9 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   // --- Schlagworte -------------------------------------------------------
   router.put('/documents/:id/tags', ...mutation, async (req, res, next) => {
     try {
+      // authorize prueft Rolle, Akte, Vertraulichkeit UND can_edit-Freigabe.
       const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
-      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const names = [...new Set((Array.isArray(req.body?.tags) ? req.body.tags : [])
         .map((t) => String(t).trim().slice(0, 60)).filter(Boolean))].slice(0, 20);
       await withTransaction(async (tx) => {
@@ -490,9 +501,8 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   // verlangt ist (Standard), und die Freigabe-Berechtigung wird separat geprueft.
   router.post('/documents/:id/submit', ...mutation, async (req, res, next) => {
     try {
-      const auth = await authorize(req, res, req.params.id, 'submit');
+      const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
-      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       if (auth.document.status === 'archiviert') return res.status(409).json({ error: 'Archivierte Dokumente können nicht eingereicht werden.' });
       const open = (await pool.query("SELECT id FROM dms_approvals WHERE document_id=$1 AND status='offen'", [req.params.id])).rows[0];
       if (open) return res.status(409).json({ error: 'Es läuft bereits ein Freigabevorgang.' });
@@ -572,8 +582,11 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const user = currentUser(req);
       const scope = await userScope(req);
       const perms = await userPermissions(user.id);
+      // Namen und Personalnummer nur fuer Mitarbeiter, deren Akte der Benutzer
+      // einsehen darf - sonst waere die Liste selbst ein Datenleck.
       const employees = (await pool.query('SELECT id, data FROM employees ORDER BY id')).rows
-        .map((r) => ({ id: r.id, name: `${r.data?.first || ''} ${r.data?.last || ''}`.trim() || r.id, number: r.data?.number || '' }));
+        .map((r) => ({ id: r.id, name: `${r.data?.first || ''} ${r.data?.last || ''}`.trim() || r.id, number: r.data?.number || '' }))
+        .filter((e) => permissions.canSeePersonalFile(user, e.id, perms));
       const docs = (await pool.query(
         `SELECT d.id, d.titel, d.status, d.vertraulichkeit, d.employee_id, d.gueltig_ab::text, d.laeuft_ab::text, d.updated_at::text,
                 (SELECT original_name FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS file_name
@@ -581,10 +594,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const visible = docs.filter((doc) => permissions.canAccessDocument(user, { ...doc, deleted_at: null }, scope, perms).ok);
       const byEmployee = {};
       for (const doc of visible) (byEmployee[doc.employee_id] ||= []).push(doc);
-      const canSeeAll = user.role === 'management';
       res.json({
         employees: employees.map((e) => ({ ...e, documents: byEmployee[e.id] || [],
-          canSee: canSeeAll || (e.documents || []).length > 0 || permissions.canSeePersonalFile(user, e.id, perms) })),
+          // canSee heisst wirklich: darf die Akte eingesehen werden (nicht "hat Dokumente").
+          canSee: permissions.canSeePersonalFile(user, e.id, perms) })),
         canUpload: permissions.canManageDocuments(user.role)
       });
     } catch (err) { next(err); }
@@ -650,13 +663,18 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       const user = currentUser(req);
       if (!['management', 'admin', 'dispatcher'].includes(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
       const { rows } = await pool.query(
-        `SELECT id, titel, customer_id, vertrag_von::text, vertrag_bis::text, kuendigungsfrist, verantwortlich,
+        `SELECT id, titel, customer_id, employee_id, site_id, vertraulichkeit, vertrag_von::text, vertrag_bis::text, kuendigungsfrist, verantwortlich,
                 (vertrag_bis IS NOT NULL AND vertrag_bis < current_date) AS abgelaufen,
                 (vertrag_bis IS NOT NULL AND vertrag_bis BETWEEN current_date AND current_date + interval '60 days') AS laeuft_bald_ab
          FROM dms_documents WHERE deleted_at IS NULL AND (vertrag_von IS NOT NULL OR vertrag_bis IS NOT NULL)
          ORDER BY vertrag_bis NULLS LAST`);
-      res.json({ contracts: rows });
+      // Nicht jeder Vertrag ist fuer jeden sichtbar: je Dokument die Berechtigung pruefen.
+      const visible = rows.filter((row) => permissions.canAccessDocument(user, { ...row, deleted_at: null }, scope, perms).ok)
+        .map(({ employee_id, site_id, vertraulichkeit, ...rest }) => rest);
+      res.json({ contracts: visible });
     } catch (err) { next(err); }
   });
 
@@ -665,7 +683,19 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       const user = currentUser(req);
       if (!['management', 'admin'].includes(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
-      res.json({ entries: await listAudit(pool, { documentId: req.query.documentId || null, limit: req.query.limit }) });
+      const entries = await listAudit(pool, { documentId: req.query.documentId || null, limit: req.query.limit });
+      if (user.role === 'management') return res.json({ entries });
+      // Administrator: nur Eintraege zu Dokumenten im eigenen Objektbereich
+      // (docs/DMS-PERMISSIONS.md) - nicht das gesamte Protokoll.
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const ids = [...new Set(entries.map((e) => e.document_id).filter(Boolean))];
+      const allowed = new Set();
+      for (const docId of ids) {
+        const doc = await loadDocument(docId);
+        if (doc && permissions.canAccessDocument(user, doc, scope, perms).ok) allowed.add(docId);
+      }
+      res.json({ entries: entries.filter((e) => !e.document_id || allowed.has(e.document_id)) });
     } catch (err) { next(err); }
   });
 

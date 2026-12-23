@@ -47,7 +47,7 @@ function hasPermission(permissions, userId, { employeeId = null, siteId = null, 
 
 // Zentrale Pruefung fuer EIN Dokument. Gibt { ok, reason } zurueck.
 // Wird bei JEDEM Endpunkt aufgerufen (Liste, Suche, Vorschau, Download, Version).
-function canAccessDocument(user, document, scope, permissions) {
+function canAccessDocument(user, document, scope, permissions, kind = 'view') {
   if (!document || document.deleted_at) return { ok: false, reason: 'Dokument nicht gefunden' };
   const confidential = ['vertraulich', 'streng-vertraulich'].includes(document.vertraulichkeit);
 
@@ -74,6 +74,21 @@ function canAccessDocument(user, document, scope, permissions) {
     employeeId: document.employee_id, siteId: document.site_id, kind: 'view'
   }) && user.role !== 'management') {
     return { ok: false, reason: 'Vertrauliches Dokument – keine Freigabe' };
+  }
+
+  // LESEN IST NICHT BEARBEITEN: Schreibende Aktionen (Bearbeiten, neue Version,
+  // Schlagworte, Ordner, Version wiederherstellen) verlangen zusaetzlich eine
+  // can_edit-Freigabe. Geschaeftsfuehrung hat sie immer; Admin nur mit Freigabe.
+  if (kind === 'edit' && user.role !== 'management') {
+    if (!hasPermission(permissions, user.id, { employeeId: document.employee_id, siteId: document.site_id, kind: 'edit' })) {
+      return { ok: false, reason: 'Keine Bearbeitungs-Berechtigung' };
+    }
+  }
+  // Freigeben: eigene, unabhaengige Berechtigung (wird im Freigabe-Endpunkt geprueft).
+  if (kind === 'approve' && user.role !== 'management') {
+    if (!hasPermission(permissions, user.id, { employeeId: document.employee_id, siteId: document.site_id, kind: 'approve' })) {
+      return { ok: false, reason: 'Keine Freigabe-Berechtigung' };
+    }
   }
   return { ok: true };
 }
