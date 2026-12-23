@@ -642,7 +642,9 @@
   // Die Ansicht laedt ihre Daten selbst vom DMS-Endpunkt. Alle Rechte prueft
   // der Server - hier wird nur ausgeblendet, was ohnehin nicht erlaubt ist.
   let dmsData = { documents: [], categories: [], overview: null };
-  let dmsFilters = { q: '', status: '', category: '' };
+  let dmsFilters = { q: '', status: '', category: '', archived: '' };
+  let dmsTab = 'documents';
+  let dmsCustomers = [];
   async function loadDms(){
     try{
       const [list, overview] = await Promise.all([
@@ -650,12 +652,23 @@
         fetch('/api/dms/overview').then(r=>r.ok?r.json():Promise.reject(new Error('Übersicht konnte nicht geladen werden')))
       ]);
       dmsData = { documents: list.documents || [], categories: overview.categories || [], overview };
+      // Kunden nur fuer Rollen mit Zugriff laden (sonst 403 - einfach leer lassen).
+      if(['management','admin','dispatcher'].includes(overview.role)){
+        const c = await fetch('/api/dms/customers');
+        dmsCustomers = c.ok ? (await c.json()).customers || [] : [];
+      }
     }catch(err){ toast(err.message || 'DMS konnte nicht geladen werden', true); }
   }
   function dmsBadge(status){
     const map = { entwurf: ['Entwurf','orange'], pruefung: ['In Prüfung','orange'], freigegeben: ['Freigegeben','green'], abgelehnt: ['Abgelehnt','red'], archiviert: ['Archiviert','gray'] };
     const [label, color] = map[status] || [status, 'gray'];
     return pill(label, color);
+  }
+  function dmsCustomersPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Kunden & Verträge</h2><p>Kundenunterlagen und Vertragslaufzeiten. Bald ablaufende Verträge werden hervorgehoben.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>KUNDE</th><th>DOKUMENTE</th></tr></thead><tbody>
+      ${dmsCustomers.map(c=>`<tr><td>${safe(c.name)}</td><td>${c.documents}</td></tr>`).join('') || '<tr><td colspan="2">Keine Kunden sichtbar.</td></tr>'}
+      </tbody></table></div></section>`;
   }
   function dms(){
     const o = dmsData.overview || {};
@@ -676,7 +689,11 @@
       <div class="role-card"><h3>${o.pendingApprovals || 0}</h3><p>offene Freigaben</p></div>
       <div class="role-card"><h3>${o.expiring || 0}</h3><p>laufen bald ab</p></div>
     </div>
-    <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>Dokumente</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
+    <div class="button-row my-10-14">
+      ${[['documents','Dokumente'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
+    </div>
+    ${dmsTab==='customers' ? dmsCustomersPanel() : ''}
+    <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>${dmsTab==='archive' ? 'Archiv' : 'Dokumente'}</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
       <div class="row-gap8-center mb-6">
         <input id="dms-search" placeholder="Suchen (Titel, Datei, Beschreibung)" value="${safe(dmsFilters.q)}" class="mt-0">
         <select id="dms-status" class="mt-0"><option value="">Alle Status</option>${['entwurf','pruefung','freigegeben','abgelehnt','archiviert'].map(s=>`<option value="${s}" ${dmsFilters.status===s?'selected':''}>${s}</option>`).join('')}</select>
@@ -706,7 +723,9 @@
     document.querySelector('#open-count').textContent=state.shifts.filter(s=>!s.employeeId&&s.date>=ymd(today)&&scopedSiteIds().includes(s.siteId)).length;
     page.innerHTML=((views[view]||dashboard)());
     if(view==='settings'){loadServerSettings();loadBackupList();}
-    if(view==='dms'){loadDms().then(()=>render());}
+    // DMS-Daten nur beim Wechsel der Ansicht laden - NICHT bei jedem render(),
+    // sonst entsteht eine Endlosschleife (render -> load -> render).
+    if(view==='dms'&&dmsFilters.__loadedFor!==view){dmsFilters.__loadedFor=view;loadDms().then(()=>render());}
     // Balkenhoehen aus data-h setzen (CSS kann Attributwerte nicht rechnen; .style per JS ist CSP-konform).
     document.querySelectorAll('.bar[data-h]').forEach(b=>{b.style.height=b.dataset.h+'%';});
     document.querySelector('#crumb').textContent=titles[view]||'Überblick';
@@ -726,7 +745,8 @@
     document.querySelector('#today-label').textContent=new Intl.DateTimeFormat('de-DE',{weekday:'short',day:'2-digit',month:'short'}).format(today);
     page.focus({preventScroll:true});
   }
-  function navigate(v){if(!views[v])return;if(isEmployee()&&v!=='me'&&v!=='legal')v='me';if(!canManageUsers()&&v==='users')v='dashboard';if(!canManageCompany()&&v==='settings')v='dashboard';view=v;search='';document.querySelector('#sidebar').classList.remove('open');render();}
+  function navigate(v){
+    if(view!=='dms')dmsFilters.__loadedFor=null;if(!views[v])return;if(isEmployee()&&v!=='me'&&v!=='legal')v='me';if(!canManageUsers()&&v==='users')v='dashboard';if(!canManageCompany()&&v==='settings')v='dashboard';view=v;search='';document.querySelector('#sidebar').classList.remove('open');render();}
   const formField=(label,name,val='',type='text',extra='')=>`<div class="form-field"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="${type}" value="${safe(val)}" ${extra}></div>`;
   function showModal(title,body,submitLabel='Speichern',data={},extraClass=''){modalMode=data;modalRoot.innerHTML=`<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${extraClass}" role="dialog" aria-modal="true"><div class="modal-head"><h2>${title}</h2><button class="modal-close" data-action="close-modal" aria-label="Schließen">×</button></div><form id="entity-form"><div class="modal-body">${body}</div><div class="modal-footer"><button type="button" class="btn" data-action="close-modal">Abbrechen</button><button type="submit" class="btn btn-primary">${submitLabel}</button></div></form></div></div>`;const first=modalRoot.querySelector('input,select');if(first)first.focus();}
   function closeModal(){modalRoot.innerHTML='';modalMode=null;}
@@ -1282,8 +1302,14 @@
       })();
       break;
     }
+    case'dms-tab':{
+      dmsTab = el.dataset.tab || 'documents';
+      dmsFilters.archived = dmsTab === 'archive' ? '1' : '';
+      loadDms().then(()=>render());
+      break;
+    }
     case'dms-filter':{
-      dmsFilters = { q: document.querySelector('#dms-search')?.value || '', status: document.querySelector('#dms-status')?.value || '', category: document.querySelector('#dms-category')?.value || '' };
+      dmsFilters = { q: document.querySelector('#dms-search')?.value || '', status: document.querySelector('#dms-status')?.value || '', category: document.querySelector('#dms-category')?.value || '', archived: dmsTab === 'archive' ? '1' : '' };
       loadDms().then(()=>render());
       break;
     }

@@ -84,12 +84,13 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const perms = await userPermissions(user.id);
       const search = String(req.query.q || '').trim();
       const status = String(req.query.status || '').trim();
+      const archived = String(req.query.archived || '') === '1';
       const category = String(req.query.category || '').trim();
       const employeeId = String(req.query.employeeId || '').trim();
       const siteId = String(req.query.siteId || '').trim();
 
       const params = [];
-      const where = ['d.deleted_at IS NULL'];
+      const where = [archived ? "d.status='archiviert'" : "d.deleted_at IS NULL AND d.status<>'archiviert'"];
       if (search) {
         params.push(`%${search.toLowerCase()}%`);
         where.push(`(lower(d.titel) LIKE $${params.length} OR lower(d.beschreibung) LIKE $${params.length}
@@ -118,7 +119,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
                 (SELECT size_bytes FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS size_bytes,
                 (SELECT mime_type FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS mime_type
          FROM dms_documents d LEFT JOIN dms_categories c ON c.id=d.category_id
-         WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC LIMIT 500`, params);
+         WHERE ${where.join(' AND ')} ORDER BY ${
+           String(req.query.sort || '') === 'ablauf' ? 'd.laeuft_ab NULLS LAST, d.titel'
+           : String(req.query.sort || '') === 'titel' ? 'd.titel'
+           : 'd.updated_at DESC'} LIMIT 500`, params);
 
       // Zusaetzlich pro Dokument die genaue Berechtigung pruefen (Vertraulichkeit,
       // Mitarbeiter-Regeln) - die SQL-Filterung ist nur die grobe Grenze.
@@ -345,10 +349,60 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     } catch (err) { next(err); }
   });
 
+  // --- Schlagworte -------------------------------------------------------
+  router.put('/documents/:id/tags', ...mutation, async (req, res, next) => {
+    try {
+      const auth = await authorize(req, res, req.params.id, 'edit');
+      if (!auth) return;
+      if (!permissions.canManageDocuments(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const names = [...new Set((Array.isArray(req.body?.tags) ? req.body.tags : [])
+        .map((t) => String(t).trim().slice(0, 60)).filter(Boolean))].slice(0, 20);
+      await pool.query('BEGIN');
+      try {
+        await pool.query('DELETE FROM dms_document_tags WHERE document_id=$1', [req.params.id]);
+        for (const name of names) {
+          const tagId = 'tag-' + crypto.createHash('sha256').update(name.toLowerCase()).digest('hex').slice(0, 16);
+          await pool.query('INSERT INTO dms_tags (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [tagId, name]);
+          await pool.query('INSERT INTO dms_document_tags (document_id, tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, tagId]);
+        }
+        await pool.query('COMMIT');
+      } catch (error) { await pool.query('ROLLBACK').catch(() => {}); throw error; }
+      await writeAudit(pool, { user: auth.user, action: 'tags', documentId: req.params.id, detail: { count: names.length } });
+      res.json({ ok: true, tags: names });
+    } catch (err) { next(err); }
+  });
+
   // --- Kategorien --------------------------------------------------------
   router.get('/categories', authed, async (req, res, next) => {
     try { res.json({ categories: (await pool.query('SELECT * FROM dms_categories WHERE aktiv ORDER BY sortierung')).rows }); }
     catch (err) { next(err); }
+  });
+
+  // --- Kunden und Vertraege ----------------------------------------------
+  router.get('/customers', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!['management', 'admin', 'dispatcher'].includes(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const customers = (await pool.query('SELECT id, data FROM customers ORDER BY id')).rows.map((r) => ({ id: r.id, name: r.data?.name || r.id }));
+      const counts = (await pool.query(
+        `SELECT customer_id, count(*)::int n FROM dms_documents WHERE customer_id IS NOT NULL AND deleted_at IS NULL GROUP BY customer_id`)).rows;
+      const byCustomer = Object.fromEntries(counts.map((c) => [c.customer_id, c.n]));
+      res.json({ customers: customers.map((c) => ({ ...c, documents: byCustomer[c.id] || 0 })) });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/contracts', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!['management', 'admin', 'dispatcher'].includes(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const { rows } = await pool.query(
+        `SELECT id, titel, customer_id, vertrag_von::text, vertrag_bis::text, kuendigungsfrist, verantwortlich,
+                (vertrag_bis IS NOT NULL AND vertrag_bis < current_date) AS abgelaufen,
+                (vertrag_bis IS NOT NULL AND vertrag_bis BETWEEN current_date AND current_date + interval '60 days') AS laeuft_bald_ab
+         FROM dms_documents WHERE deleted_at IS NULL AND (vertrag_von IS NOT NULL OR vertrag_bis IS NOT NULL)
+         ORDER BY vertrag_bis NULLS LAST`);
+      res.json({ contracts: rows });
+    } catch (err) { next(err); }
   });
 
   // --- Audit ------------------------------------------------------------
