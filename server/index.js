@@ -379,7 +379,13 @@ app.get('/api/bootstrap', requireSession(true), async (req, res, next) => {
 });
 
 app.patch('/api/state', requireSession(true), requireCsrf, requireSameOrigin, async (req, res, next) => {
-  const users = req.body?.state?.users;
+  // Ein PATCH ohne Nutzdaten war frueher ein stiller Erfolg: die Version stieg,
+  // gespeichert wurde nichts. Das ist eine irrefuehrende Antwort - ablehnen.
+  const state = req.body?.state;
+  if (!state || typeof state !== 'object' || Array.isArray(state) || Object.keys(state).length === 0) {
+    return res.status(400).json({ error: 'Keine Änderungen übermittelt (state fehlt oder ist leer).' });
+  }
+  const users = state.users;
   if (Array.isArray(users) && users.some(u => u.password && String(u.password).length < 12)) return res.status(400).json({ error: 'Passwort muss mindestens 12 Zeichen haben.' });
   try {
     const user = { id: req.session.user_id, name: req.session.name, email: req.session.email, role: req.session.role, employeeId: req.session.employee_id, siteIds: req.session.site_ids || [] };
