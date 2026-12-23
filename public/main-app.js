@@ -645,6 +645,9 @@
   let dmsFilters = { q: '', status: '', category: '', archived: '' };
   let dmsTab = 'documents';
   let dmsCustomers = [];
+  let dmsPersonal = { employees: [] };
+  let dmsSiteFiles = { sites: [] };
+  let dmsDeadlines = [];
   async function loadDms(){
     try{
       const [list, overview] = await Promise.all([
@@ -657,12 +660,36 @@
         const c = await fetch('/api/dms/customers');
         dmsCustomers = c.ok ? (await c.json()).customers || [] : [];
       }
+      if(dmsTab==='personal'){const r=await fetch('/api/dms/personal-files');dmsPersonal=r.ok?await r.json():{employees:[]};}
+      if(dmsTab==='sites'){const r=await fetch('/api/dms/site-files');dmsSiteFiles=r.ok?await r.json():{sites:[]};}
+      const dl=await fetch('/api/dms/deadlines?days=60');dmsDeadlines=dl.ok?(await dl.json()).deadlines||[]:[];
     }catch(err){ toast(err.message || 'DMS konnte nicht geladen werden', true); }
   }
   function dmsBadge(status){
     const map = { entwurf: ['Entwurf','orange'], pruefung: ['In Prüfung','orange'], freigegeben: ['Freigegeben','green'], abgelehnt: ['Abgelehnt','red'], archiviert: ['Archiviert','gray'] };
     const [label, color] = map[status] || [status, 'gray'];
     return pill(label, color);
+  }
+  function dmsPersonalPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Personalakten</h2><p>Jeder Mitarbeiter hat eine Akte. Sichtbar sind nur Dokumente, für die Sie berechtigt sind – Zugriffe werden protokolliert.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>MITARBEITER</th><th>DOKUMENTE</th><th>AKTE</th></tr></thead><tbody>
+      ${dmsPersonal.employees.map(e=>`<tr><td><b>${safe(e.name)}</b><br><span class="subheading">${safe(e.number||e.id)}</span></td>
+        <td>${e.documents.length} Dokument(e)${e.documents.length?': '+e.documents.map(d=>safe(d.titel)).join(', '):''}</td>
+        <td>${e.canSee?'<span class="pill green">berechtigt</span>':'<span class="pill gray">keine Einsicht</span>'}</td></tr>`).join('') || '<tr><td colspan="3">Keine Mitarbeiter.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dmsSiteFilesPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Objektakten</h2><p>Nur Objekte in Ihrem Bereich. Die Objektleitung sieht ausschließlich ihre zugewiesenen Objekte.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>OBJEKT</th><th>DOKUMENTE</th></tr></thead><tbody>
+      ${dmsSiteFiles.sites.map(s=>`<tr><td>${safe(s.name)}</td><td>${s.documents.length ? s.documents.map(d=>safe(d.titel)).join(', ') : '–'}</td></tr>`).join('') || '<tr><td colspan="2">Keine Objekte in Ihrem Bereich.</td></tr>'}
+      </tbody></table></div></section>`;
+  }
+  function dmsDeadlinesPanel(){
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Fristen</h2><p>Dokumente und Verträge, die in den nächsten 60 Tagen ablaufen oder abgelaufen sind.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>ABLAUFDATUM</th><th>STATUS</th></tr></thead><tbody>
+      ${dmsDeadlines.map(d=>`<tr><td>${safe(d.titel)}</td><td>${safe(d.laeuft_ab || d.vertrag_bis)}</td>
+        <td>${d.abgelaufen ? '<span class="pill red">abgelaufen</span>' : d.tage <= 14 ? '<span class="pill orange">bald abgelaufen</span>' : '<span class="pill gray">läuft ab</span>'}</td></tr>`).join('') || '<tr><td colspan="3">Keine Fristen in den nächsten 60 Tagen.</td></tr>'}
+      </tbody></table></div></section>`;
   }
   function dmsCustomersPanel(){
     return `<section class="panel mt-22"><div class="panel-head"><div><h2>Kunden & Verträge</h2><p>Kundenunterlagen und Vertragslaufzeiten. Bald ablaufende Verträge werden hervorgehoben.</p></div></div>
@@ -693,6 +720,9 @@
       ${[['documents','Dokumente'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
     </div>
     ${dmsTab==='customers' ? dmsCustomersPanel() : ''}
+    ${dmsTab==='personal' ? dmsPersonalPanel() : ''}
+    ${dmsTab==='sites' ? dmsSiteFilesPanel() : ''}
+    ${dmsDeadlinesPanel()}
     <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>${dmsTab==='archive' ? 'Archiv' : 'Dokumente'}</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
       <div class="row-gap8-center mb-6">
         <input id="dms-search" placeholder="Suchen (Titel, Datei, Beschreibung)" value="${safe(dmsFilters.q)}" class="mt-0">

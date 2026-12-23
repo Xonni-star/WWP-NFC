@@ -32,7 +32,8 @@ async function run() {
 
     await runner.check('DU-003 Kunden & Vertraege zeigt die Kunden der Testinstanz', async () => {
       await page.click('[data-action="dms-tab"][data-tab="customers"]');
-      await page.waitForSelector('text=Kunden & Verträge', { timeout: 10000 });
+      // Warten, bis das Kundenpanel wirklich gerendert ist (nicht nur der Tab-Knopf).
+      await page.waitForSelector('table:has-text("KUNDE")', { timeout: 15000 });
       const text = await page.textContent('#page');
       assert.match(text, /DOKUMENTE|KUNDE/);
     });

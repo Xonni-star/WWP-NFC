@@ -378,6 +378,76 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     catch (err) { next(err); }
   });
 
+  // --- Personalakten / Objektakten ---------------------------------------
+  // Je Mitarbeiter bzw. Objekt werden nur die Dokumente gezeigt, die der
+  // Benutzer sehen darf (canAccessDocument je Dokument - dieselbe Pruefung
+  // wie beim Einzelabruf).
+  router.get('/personal-files', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const employees = (await pool.query('SELECT id, data FROM employees ORDER BY id')).rows
+        .map((r) => ({ id: r.id, name: `${r.data?.first || ''} ${r.data?.last || ''}`.trim() || r.id, number: r.data?.number || '' }));
+      const docs = (await pool.query(
+        `SELECT d.id, d.titel, d.status, d.vertraulichkeit, d.employee_id, d.gueltig_ab::text, d.laeuft_ab::text, d.updated_at::text,
+                (SELECT original_name FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS file_name
+         FROM dms_documents d WHERE d.employee_id IS NOT NULL AND d.deleted_at IS NULL ORDER BY d.updated_at DESC`)).rows;
+      const visible = docs.filter((doc) => permissions.canAccessDocument(user, { ...doc, deleted_at: null }, scope, perms).ok);
+      const byEmployee = {};
+      for (const doc of visible) (byEmployee[doc.employee_id] ||= []).push(doc);
+      const canSeeAll = user.role === 'management';
+      res.json({
+        employees: employees.map((e) => ({ ...e, documents: byEmployee[e.id] || [],
+          canSee: canSeeAll || (e.documents || []).length > 0 || permissions.canSeePersonalFile(user, e.id, perms) })),
+        canUpload: permissions.canManageDocuments(user.role)
+      });
+    } catch (err) { next(err); }
+  });
+
+  router.get('/site-files', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const sites = (await pool.query('SELECT id, data FROM sites ORDER BY id')).rows
+        .map((r) => ({ id: r.id, name: r.data?.name || r.id }));
+      const docs = (await pool.query(
+        `SELECT d.id, d.titel, d.status, d.vertraulichkeit, d.site_id, d.gueltig_ab::text, d.laeuft_ab::text, d.updated_at::text,
+                (SELECT original_name FROM dms_document_versions v WHERE v.document_id=d.id ORDER BY version_no DESC LIMIT 1) AS file_name
+         FROM dms_documents d WHERE d.site_id IS NOT NULL AND d.deleted_at IS NULL ORDER BY d.updated_at DESC`)).rows;
+      const visible = docs.filter((doc) => permissions.canAccessDocument(user, { ...doc, deleted_at: null }, scope, perms).ok);
+      const bySite = {};
+      for (const doc of visible) (bySite[doc.site_id] ||= []).push(doc);
+      res.json({
+        sites: sites.filter((s) => permissions.canSeeSiteFile(user, s.id, scope))
+          .map((s) => ({ ...s, documents: bySite[s.id] || [] })),
+        canUpload: permissions.canManageDocuments(user.role)
+      });
+    } catch (err) { next(err); }
+  });
+
+  // Fristen: alles, was bald ablaeuft (Dokumente, Vertraege) - nur sichtbare.
+  router.get('/deadlines', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const days = Math.min(Math.max(Number(req.query.days) || 60, 1), 365);
+      const docs = (await pool.query(
+        `SELECT d.id, d.titel, d.employee_id, d.site_id, d.status, d.vertraulichkeit,
+                d.gueltig_ab::text, d.laeuft_ab::text, d.vertrag_bis::text,
+                GREATEST(COALESCE(d.laeuft_ab, d.vertrag_bis) - current_date, 0) AS tage
+         FROM dms_documents d
+         WHERE d.deleted_at IS NULL AND (d.laeuft_ab IS NOT NULL OR d.vertrag_bis IS NOT NULL)
+           AND LEAST(COALESCE(d.laeuft_ab, d.vertrag_bis)) <= current_date + ($1 || ' days')::interval
+         ORDER BY COALESCE(d.laeuft_ab, d.vertrag_bis)`)).rows;
+      const visible = docs.filter((doc) => permissions.canAccessDocument(user, { ...doc, deleted_at: null }, scope, perms).ok)
+        .map((doc) => ({ ...doc, tage: Number(doc.tage), abgelaufen: Number(doc.tage) === 0 && String(doc.laeuft_ab || doc.vertrag_bis) < new Date().toISOString().slice(0, 10) }));
+      res.json({ days, deadlines: visible });
+    } catch (err) { next(err); }
+  });
+
   // --- Kunden und Vertraege ----------------------------------------------
   router.get('/customers', authed, async (req, res, next) => {
     try {
