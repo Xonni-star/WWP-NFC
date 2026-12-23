@@ -48,6 +48,15 @@ const ACCOUNTS = [
       );
       console.log('Testterminal angelegt: ci-test-device');
     }
+    // Mindestens ein Mitarbeiter - mehrere Browser-Tests brauchen einen Datensatz.
+    const employeeCount = (await client.query('SELECT count(*)::int AS n FROM employees')).rows[0].n;
+    if (employeeCount === 0) {
+      await client.query(
+        `INSERT INTO employees (id,number,data) VALUES ($1,$2,$3)`,
+        ['ci-employee-1', 'CI-1', JSON.stringify({ id: 'ci-employee-1', first: 'CI', last: 'Testmitarbeiter', number: 'CI-1', status: 'Aktiv', siteId })]
+      );
+      console.log('Testmitarbeiter angelegt: ci-employee-1');
+    }
     const tagCount = (await client.query('SELECT count(*)::int AS n FROM time_tracking_tags')).rows[0].n;
     if (tagCount === 0) {
       // Ausweis ohne Mitarbeiterbindung - e-001 muss in der Testdatenbank nicht existieren.

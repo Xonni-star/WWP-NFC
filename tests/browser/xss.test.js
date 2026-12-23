@@ -27,6 +27,7 @@ async function run() {
     const target = await page.evaluate(async (payload) => {
       const boot = await (await fetch('/api/bootstrap')).json();
       const first = boot.state.employees[0];
+      if (!first) throw new Error('Keine Mitarbeiter in der Testdatenbank - XSS-Test braucht einen Datensatz (CI: scripts/ci-browser-fixtures.js)');
       const csrf = (await (await fetch('/api/auth/me')).json()).csrfToken;
       const r = await fetch('/api/state', {
         method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
