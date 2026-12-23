@@ -16,6 +16,7 @@ const path = require('node:path');
 const { Client } = require('../node_modules/pg');
 
 function loadEnv(file) {
+  if (!fs.existsSync(file)) return null;
   const raw = fs.readFileSync(file, 'utf8');
   return Object.fromEntries(raw.trim().split('\n').filter(Boolean).map((line) => {
     const i = line.indexOf('=');
@@ -25,7 +26,16 @@ function loadEnv(file) {
   }));
 }
 
-const env = loadEnv(process.env.BROWSER_TEST_ENV || '/home/xonni/.config/wachtwerk/browsertest.env');
+const env = loadEnv(process.env.BROWSER_TEST_ENV || '/home/xonni/.config/wachtwerk/browsertest.env')
+  // Ohne Testinstanz-Konfiguration (z. B. in der CI, wo nur die Browser-Tests eine
+  // eigene Datenbank haben) werden die Tests uebersprungen statt zu scheitern -
+  // lokale Pfade duerfen keine Voraussetzung fuer die CI sein.
+  || { DATABASE_URL: null };
+if (!env.DATABASE_URL) {
+  console.log('backup-module: uebersprungen (keine Testdatenbank konfiguriert - BROWSER_TEST_ENV fehlt)');
+  module.exports = {};
+  return;
+}
 const dbName = new URL(env.DATABASE_URL).pathname.replace(/^\//, '');
 if (!/(test|demo|iso)/i.test(dbName)) {
   console.error(`ABBRUCH: "${dbName}" sieht nicht nach einer Testdatenbank aus.`);
