@@ -104,6 +104,13 @@ Lasttest mit Sitzungen (`scripts/load-test.js`): **7/7** – 25 gleichzeitige Si
 
 ---
 
+## 7b. Versionsverwaltung und Schlüsselrotation
+
+- **Schlüsselrotation** (`test/key-rotation.test.js`): **6/6 bestanden** – Rotation nur für aktive Geräte mit bestehendem Schlüssel; die neue Attestation wird bytegenau gegen die Rotations-Challenge geprüft; Signatur-Digest und App-Version werden geprüft; der Wechsel ist atomar, die Challenge wird verbraucht und protokolliert; Geräte-ID und Freigabe bleiben erhalten (nur der Schlüssel ändert sich); auf Android bleibt der alte Schlüssel bis zur Serverbestätigung gültig (neuer Alias, `finishRotation`/`abortRotation`).
+- **Datenbankmigrationen:** additiv und idempotent (11/11 auf frischem Schema, zweiter Lauf ebenfalls), Update von v2.6.0 erhält bestehende Daten (4/4), Rollback eines scheiternden Updates vollständig (6/6).
+- **Gleichzeitige Änderungen:** genau eine gewinnt, die andere erhält 409, Version steigt genau um 1 (Stabilitätstest).
+- **Kein neuer Fehler** in diesem Durchgang; die Verschlüsselung von Geheimnissen in der Datenbank ist über `SETTINGS_SECRET` gebunden, und die Schlüsseldateien sind nur für den Benutzer lesbar (600/700 geprüft).
+
 ## 8. Deployment (Punkt 7)
 
 - Neuinstallation (`scripts/deploy-repro-test.js`): **5/5** – Schema + alle 11 Migrationen auf frischem Schema, idempotent.

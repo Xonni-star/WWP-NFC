@@ -50,6 +50,7 @@ Diese Liste muss vor dem echten Produktivstart vollständig abgehakt sein. Sie i
 ## G. Updates und Rollback
 - [ ] Update-Ablauf dokumentiert: Backup → Code → `npm ci` → Migrationen beim Start → Neustart → Health-Prüfung
 - [ ] Rollback-Ablauf festgelegt (vorherige Version + Datenbank-Backup)
+- [ ] Ablauf für die Schlüsselrotation der Terminals dokumentiert (Rotation nur bei aktivem Gerät; alter Schlüssel bleibt bis zur Serverbestätigung gültig)
 - [ ] Ein Update wurde mindestens einmal auf der Testumgebung durchgespielt (`scripts/deploy-update-test.js`)
 
 ## H. Android-Terminal
