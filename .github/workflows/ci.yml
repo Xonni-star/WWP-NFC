@@ -113,12 +113,16 @@ jobs:
             exit 1
           fi
           chmod 600 "$KEYDIR/wachtwerk-release.keystore"
-          # Java-Keystores beginnen mit dem Magic 0xFEEDFEED - sonst ist es die falsche Datei.
-          MAGIC=$(od -An -tx1 -N4 "$KEYDIR/wachtwerk-release.keystore" | tr -d ' \n')
-          if [ "$MAGIC" != "feedfeed" ]; then
-            echo "::error::Die entschlüsselte Datei ist kein Java-Keystore (Magic: $MAGIC). Bitte die .keystore-Datei einfügen, nicht das Passwort oder ein Zertifikat."
-            exit 1
-          fi
+          # Gültige Keystores: JKS (Magic FEEDFEED) oder PKCS12 (ASN.1-Sequenz 3082...) -
+          # alles andere ist die falsche Datei.
+          MAGIC=$(od -An -tx1 -N2 "$KEYDIR/wachtwerk-release.keystore" | tr -d ' \n')
+          case "$MAGIC" in
+            feed|3082) ;;
+            *)
+              echo "::error::Die entschlüsselte Datei ist kein Java-Keystore (Anfang: $MAGIC). Bitte die .keystore-Datei einfügen, nicht das Passwort oder ein Zertifikat."
+              exit 1
+              ;;
+          esac
           echo "Keystore gültig entschlüsselt ($(stat -c%s "$KEYDIR/wachtwerk-release.keystore") Bytes)"
       - name: Signierten Release-Build erzeugen
         working-directory: android
