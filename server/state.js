@@ -312,9 +312,10 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
           byRole: user.role,
           reason: String(c.reason || '').slice(0, 1000)
         };
+        const entryId = c.id || `chg-${crypto.randomUUID()}`;
         await client.query(
           'INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING',
-          [c.id, safeLog.at, c.employeeId || null, c.siteId || null, safeLog]
+          [entryId, safeLog.at, c.employeeId || null, c.siteId || null, { ...safeLog, id: entryId }]
         );
       }
       if (user.role === 'admin' || user.role === 'management') {
