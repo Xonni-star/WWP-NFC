@@ -13,7 +13,8 @@ const groups = [
   ['responsive', require('./responsive.test')],
   ['views', require('./views.test')],
   ['absence-persistence', require('./absence-persistence.test')],
-  ['permissions-api', require('./permissions-api.test')]
+  ['permissions-api', require('./permissions-api.test')],
+  ['sites-persistence', require('./sites-persistence.test')]
 ];
 
 (async () => {
