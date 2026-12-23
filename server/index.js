@@ -27,6 +27,13 @@ const pool = new Pool({
   max: 10,
   idleTimeoutMillis: 30000
 });
+// Ohne diesen Handler beendet eine weggedroppte Datenbankverbindung den
+// gesamten Serverprozess ("Unhandled 'error' event"). Ein Fehler einer
+// einzelnen Verbindung im Pool darf den Dienst nicht mitreissen: der
+// Pool oeffnet bei der naechsten Anfrage eine neue Verbindung.
+pool.on('error', (error) => {
+  console.error('Datenbankverbindung im Pool fehlgeschlagen:', error.message);
+});
 
 const app = express();
 app.set('trust proxy', 1);
