@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Client } = require('../../node_modules/pg');
-const { launch, login, createRunner, ACCOUNTS } = require('./helpers');
+const { launch, login, createRunner, ACCOUNTS, DMS_STORAGE_DIR } = require('./helpers');
 
 function loadEnv(file) {
   const raw = fs.readFileSync(file, 'utf8');
@@ -39,6 +39,10 @@ async function run() {
   let personalDocId = null;
   try {
     await login(page);
+
+    // Rest aus frühen Läufen bereinigen (Testdatenbank, keine Produktionsdaten):
+    // freigegebene Admin-Rechte aus alten Durchläufen würden DR-001 maskieren.
+    await withDb(async (c) => c.query("DELETE FROM dms_permissions WHERE id LIKE 'perm-%'"));
 
     await runner.check('DR-001 Administrator ohne Freigabe: Personalakte 403, mit Freigabe 201', async () => {
       const employee = await withDb(async (c) => (await c.query('SELECT id FROM employees ORDER BY id LIMIT 1')).rows[0]);
@@ -132,7 +136,7 @@ async function run() {
         await c.query('DELETE FROM dms_document_versions WHERE document_id=$1', [personalDocId]);
         await c.query('DELETE FROM dms_documents WHERE id=$1', [personalDocId]);
         for (const v of versions) {
-          const p = path.join('/tmp/dms-test-storage', v.storage_name.slice(0, 2), v.storage_name);
+          const p = path.join(DMS_STORAGE_DIR, v.storage_name.slice(0, 2), v.storage_name);
           if (fs.existsSync(p)) fs.unlinkSync(p);
         }
       });

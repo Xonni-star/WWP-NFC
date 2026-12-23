@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Client } = require('../../node_modules/pg');
-const { launch, login, createRunner } = require('./helpers');
+const { launch, login, createRunner, DMS_STORAGE_DIR } = require('./helpers');
 
 function loadEnv(file) {
   const raw = fs.readFileSync(file, 'utf8');
@@ -124,7 +124,7 @@ async function run() {
         await client.query('DELETE FROM dms_document_versions WHERE document_id=$1', [docId]);
         await client.query('DELETE FROM dms_documents WHERE id=$1', [docId]);
         for (const v of versions) {
-          const p = path.join('/tmp/dms-test-storage', v.storage_name.slice(0, 2), v.storage_name);
+          const p = path.join(DMS_STORAGE_DIR, v.storage_name.slice(0, 2), v.storage_name);
           if (fs.existsSync(p)) fs.unlinkSync(p);
         }
       }

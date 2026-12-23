@@ -14,7 +14,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Client } = require('../../node_modules/pg');
-const { launch, login, createRunner } = require('./helpers');
+const { launch, login, createRunner, DMS_STORAGE_DIR } = require('./helpers');
 const ACCOUNTS = require('./helpers').ACCOUNTS || {};
 
 function loadEnv(file) {
@@ -43,6 +43,15 @@ async function run() {
   const created = [];
   try {
     await login(page);
+
+    // Rest alter Durchläufe bereinigen (Testdatenbank): sonst hat der
+    // Administrator globale Testrechte, die andere Tests maskieren würden.
+    {
+      const client = new Client({ connectionString: env.DATABASE_URL });
+      await client.connect();
+      try { await client.query("DELETE FROM dms_permissions WHERE id LIKE 'perm-%'"); }
+      finally { await client.end(); }
+    }
 
     // Hilfsfunktion: Anfrage aus dem Browser (gleiche Sitzung wie der Benutzer).
     const api = (url, options = {}) => page.evaluate(async ({ url, options }) => {
@@ -200,7 +209,7 @@ async function run() {
         await client.query('DELETE FROM dms_document_versions WHERE document_id=$1', [id]);
         await client.query('DELETE FROM dms_documents WHERE id=$1', [id]);
         for (const v of versions) {
-          const p = path.join('/tmp/dms-test-storage', v.storage_name.slice(0, 2), v.storage_name);
+          const p = path.join(DMS_STORAGE_DIR, v.storage_name.slice(0, 2), v.storage_name);
           if (fs.existsSync(p)) fs.unlinkSync(p);
         }
       }

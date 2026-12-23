@@ -9,6 +9,13 @@
 // Einspielen: NUR Administrator/Geschaeftsfuehrung, mit Bestaetigung, mit
 // automatischem Sicherheitsbackup des aktuellen Stands und in EINER
 // Transaktion - scheitert etwas, bleibt die Datenbank unveraendert.
+//
+// DMS-Dateien: Die Dateien werden VOR dem Datenbank-Restore in einen
+// temporaren Bereich kopiert und dort vollstaendig geprueft (Base64,
+// SHA-256, Zielpfad). Erst danach werden sie in die Ablage verschoben, die
+// Datenbanktransaktion committet und das Ergebnis nachgeprueft. Bei einem
+// Fehler werden die urspruenglichen Dateien zurueckgeholt; es entsteht kein
+// Teil-Zustand, in dem die Datenbank neue, aber fehlende Dokumente zeigt.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -23,6 +30,11 @@ const FORMAT = 'wwp-db-backup-v1';
 // laufende Anmeldung und das Migrationsprotokoll gehoeren zur Installation.
 const PRESERVED_TABLES = new Set(['sessions']);
 
+// Namen, die dms-storage erzeugt: UUID (optionale Extension). Alles andere
+// ist Pfadmanipulation oder eine fremde Struktur.
+const STORAGE_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9-]+)?$/;
+const BACKUP_FILE = /^wachtwerk-backup-[0-9T:-]+Z?\.json\.gz$/;
+
 function backupFileName() {
   // Millisekunden mitnehmen: mit Sekundenaufloesung ueberschreiben sich
   // mehrere Backups in derselben Sekunde gegenseitig (z. B. Backup und
@@ -31,11 +43,29 @@ function backupFileName() {
   return `wachtwerk-backup-${stamp}.json.gz`;
 }
 
+function dmsStorageDir() {
+  return path.resolve(process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms'));
+}
+
+// Zielpfad einer Datei in der Ablage (gleiche Struktur wie dms-storage.js:
+// Unterordner nach den ersten zwei Zeichen).
+function storageTarget(storageName) {
+  const name = String(storageName);
+  if (!STORAGE_NAME.test(name)) throw new Error('Ungültiger Dateiname');
+  const target = path.resolve(dmsStorageDir(), name.slice(0, 2), name);
+  if (!target.startsWith(dmsStorageDir() + path.sep)) throw new Error('Zielpfad ausserhalb der Dokumentenablage');
+  return target;
+}
+
+function sha256(buffer) {
+  return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
 function cleanupOldBackups() {
   if (!fs.existsSync(BACKUP_DIR)) return;
   const cutoff = Date.now() - RETENTION_DAYS * 24 * 3600 * 1000;
   for (const name of fs.readdirSync(BACKUP_DIR)) {
-    if (!/^wachtwerk-backup-.*\.json\.gz$/.test(name)) continue;
+    if (!BACKUP_FILE.test(name)) continue;
     const file = path.join(BACKUP_DIR, name);
     if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file);
   }
@@ -47,23 +77,120 @@ async function tableColumns(client, table) {
      WHERE table_schema='public' AND table_name=$1 ORDER BY ordinal_position`, [table])).rows;
 }
 
-// Erzeugt ein Backup und gibt Metadaten zurueck.
-// Dateien der DMS-Ablage (ausserhalb des Webroots) - sie gehoeren zum Backup.
+// Liest ALLE Dateien der DMS-Ablage. Jede Datei wird gelesen und gehasht;
+// ein Lesefehler beendet das Backup, statt eine unvollstaendige Menge zu
+// speichern (das waere spaeter ein stiller Datenverlust beim Restore).
+// Rueckgabe: { files: { [storageName]: {sha256, content(base64)} }, count }.
 function dmsStorageSnapshot() {
-  const dir = process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms');
+  const dir = dmsStorageDir();
   const files = {};
-  if (!fs.existsSync(dir)) return { dir, files };
-  for (const sub of fs.readdirSync(dir)) {
-    const subDir = path.join(dir, sub);
-    if (!fs.statSync(subDir).isDirectory()) continue;
-    for (const name of fs.readdirSync(subDir)) {
-      const buffer = fs.readFileSync(path.join(subDir, name));
-      files[name] = { sha256: crypto.createHash('sha256').update(buffer).digest('hex'), content: buffer.toString('base64') };
+  if (!fs.existsSync(dir)) return { dir, files, count: 0 };
+  for (const sub of fs.readdirSync(dir, { withFileTypes: true })) {
+    // Nur die von dms-storage erzeugten Zweizeichen-Unterordner. Tempo-/Restore-
+    // Verzeichnisse und fremde Eintraege werden ignoriert, nicht als Datei
+    // gelesen (sonst wuerde ein temporaer Restore-Backup kaputtgehen).
+    if (!sub.isDirectory() || !/^[0-9a-f]{2}$/.test(sub.name)) continue;
+    const subDir = path.join(dir, sub.name);
+    for (const entry of fs.readdirSync(subDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (entry.name.startsWith('.wwp-restore-tmp-')) continue; // laufender Restore
+      const buffer = fs.readFileSync(path.join(subDir, entry.name));
+      files[entry.name] = { sha256: sha256(buffer), content: buffer.toString('base64') };
     }
   }
-  return { dir, files };
+  return { dir, files, count: Object.keys(files).length };
 }
 
+// Prueft die DMS-Dateien des Backups auf gueltigen Base64-Inhalt und die
+// korrekte SHA-256-Pruefsumme, BEVOR irgendetwas geschrieben oder
+// restauriert wird. Wirft bei dem ersten fehlerhaften Eintrag.
+function parseDmsEntry(name, entry) {
+  if (!STORAGE_NAME.test(name)) throw new Error(`Ungültiger Dateiname (${String(name).slice(0, 40)})`);
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error(`Ungültiger Dateieintrag (${name.slice(0, 20)})`);
+  }
+  if (typeof entry.content !== 'string') throw new Error(`Ungültiger Base64-Inhalt (${name.slice(0, 20)})`);
+  if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) {
+    throw new Error(`Ungültige Prüfsumme (${name.slice(0, 20)})`);
+  }
+  if (entry.content.length === 0) throw new Error(`Leerer Dateiinhalt (${name.slice(0, 20)})`);
+  // Striktes Base64: nur Standardalphabet, korrekte Laenge/Padding. Die
+  // Lenkpruefung von Buffer.from akzeptiert z. B. "@@@@" oder Zeilenumbrueche
+  // stillschweigend - genau das soll hier nicht passieren.
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(entry.content) || entry.content.length % 4 !== 0) {
+    throw new Error(`Ungültiges Base64-Format (${name.slice(0, 20)})`);
+  }
+  const buffer = Buffer.from(entry.content, 'base64');
+  if (buffer.toString('base64') !== entry.content) {
+    throw new Error(`Ungültiges Base64-Format (Roundtrip, ${name.slice(0, 20)})`);
+  }
+  if (buffer.length === 0) throw new Error(`Leere Datei (${name.slice(0, 20)})`);
+  const digest = sha256(buffer);
+  if (digest !== entry.sha256) {
+    throw new Error(`Prüfsumme stimmt nicht (${name.slice(0, 20)}…) – Datei beschädigt oder manipuliert`);
+  }
+  return { name, buffer, sha256: entry.sha256 };
+}
+
+// Vorpruefung des kompletten Backups, BEVOR der Sicherheitsbackup oder die
+// Datenbanktransaktion angefasst wird. Prueft Format, Tabellen, DMS-Dateien
+// (Base64/SHA-256), die deklarierte Dateianzahl und - entscheidend - dass
+// ALLE in der Datenbank referenzierten Dateien im Backup enthalten sind.
+function preflightRestore(dump) {
+  if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {
+    return { ok: false, error: 'Unbekanntes Backup-Format.' };
+  }
+  for (const [table, entry] of Object.entries(dump.tables)) {
+    if (!/^[a-z_][a-z0-9_]*$/.test(table)) return { ok: false, error: `Ungültiger Tabellenname: ${table}` };
+    if (!Array.isArray(entry.rows)) return { ok: false, error: `Ungültige Daten in ${table}.` };
+  }
+
+  const files = dump.dmsFiles;
+  if (files !== undefined && (!files || typeof files !== 'object' || Array.isArray(files))) {
+    return { ok: false, error: 'Ungültige Dokumentdateien im Backup.' };
+  }
+  const entries = files ? Object.entries(files) : [];
+  let parsed;
+  try {
+    parsed = entries.map(([name, entry]) => parseDmsEntry(name, entry));
+  } catch (error) {
+    return { ok: false, error: `Backup-Dokumentdateien unvollständig oder beschädigt: ${error.message}. Es wurde nichts geändert.` };
+  }
+
+  // Die deklarierte Anzahl muss mit der tatsahelich gespeicherten Menge
+  // uebereinstimmen - eine manipulierte/kaputte Kopfzeile darf den Restore
+  // nicht als vollstaendig aussehen lassen.
+  if (dump.dmsFileCount !== undefined) {
+    if (!Number.isInteger(dump.dmsFileCount) || dump.dmsFileCount < 0) {
+      return { ok: false, error: 'Backup-Dokumentdateianzahl (dmsFileCount) ist ungültig. Es wurde nichts geändert.' };
+    }
+    if (dump.dmsFileCount !== parsed.length) {
+      return { ok: false, error: `Backup-Dokumentdateianzahl (dmsFileCount=${dump.dmsFileCount}) stimmt nicht mit den ${parsed.length} vorhandenen Dateien überein. Backup ist unvollständig. Es wurde nichts geändert.` };
+    }
+  }
+
+  // Jede in der Datenbank (auch alter Versionen geloeschter Dokumente)
+  // referenzierte Datei muss im Backup liegen. Sonst waere der Restore
+  // erfolgreich, aber Dokumente waeren danach unlesbar.
+  const versions = dump.tables.dms_document_versions && Array.isArray(dump.tables.dms_document_versions.rows)
+    ? dump.tables.dms_document_versions.rows : [];
+  const referenced = [...new Set(versions.map((row) => row.storage_name).filter(Boolean))];
+  if (files === undefined) {
+    if (referenced.length > 0) {
+      return { ok: false, error: `Backup enthält ${referenced.length} Dokumente mit Dateien, aber keine Dokumentdateien (dmsFiles fehlt). Es wurde nichts geändert.` };
+    }
+    return { ok: true, entries: [] };
+  }
+  const present = new Set(parsed.map((entry) => entry.name));
+  const missing = referenced.filter((name) => !present.has(name));
+  if (missing.length) {
+    return { ok: false, error: `Backup unvollständig: ${missing.length} in der Datenbank referenzierte Dokumentdatei(en) fehlen (z. B. ${missing.slice(0, 3).join(', ')}). Es wurde nichts geändert.` };
+  }
+  return { ok: true, entries: parsed };
+}
+
+// Erzeugt ein Backup und gibt Metadaten zurueck.
+// Dateien der DMS-Ablage (ausserhalb des Webroots) - sie gehoeren zum Backup.
 async function createBackup(pool) {
   const client = await pool.connect();
   try {
@@ -84,11 +211,25 @@ async function createBackup(pool) {
         rows
       };
     }
-    await client.query('COMMIT');
+
     // Dokumentdateien gehoeren zum Backup (Datenbank allein reicht nicht).
-    const storageSnapshot = dmsStorageSnapshot();
-    dump.dmsFiles = storageSnapshot.files;
-    dump.dmsFileCount = Object.keys(storageSnapshot.files).length;
+    // Wird VOR dem Schreiben der Backup-Datei geprueft: eine unvollstaendige
+    // DMS-Ablage darf kein "vollstaendiges" Backup erzeugen.
+    const storage = dmsStorageSnapshot();
+    let referenced = [];
+    try {
+      referenced = (await client.query('SELECT storage_name FROM dms_document_versions WHERE storage_name IS NOT NULL')).rows
+        .map((row) => row.storage_name);
+    } catch (_) {
+      // Tabelle existiert nicht (Datenbank ohne DMS) - dann gibt es keine Dokumentdateien.
+    }
+    const missing = [...new Set(referenced)].filter((name) => !(name in storage.files));
+    if (missing.length) {
+      throw new Error(`Backup unvollständig: ${missing.length} in der Datenbank referenzierte Dokumentdatei(en) fehlen in der Ablage (z. B. ${missing.slice(0, 3).join(', ')}). Es wurde kein Backup erstellt.`);
+    }
+    dump.dmsFiles = storage.files;
+    dump.dmsFileCount = storage.count; // Anzahl der tatsaechlich gespeicherten Dateien
+    await client.query('COMMIT');
     fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
     cleanupOldBackups();
     const name = backupFileName();
@@ -109,42 +250,10 @@ async function createBackup(pool) {
   }
 }
 
-// Stellt Dokumentdateien wieder her. Jede Datei wird gegen ihre Pruefsumme
-// geprueft; fehlende oder beschaedigte Dateien werden gemeldet (nie still).
-function restoreDmsFiles(files) {
-  const dir = path.resolve(process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms'));
-  let restored = 0;
-  const failed = [];
-  for (const [name, entry] of Object.entries(files || {})) {
-    try {
-      // SICHERHEITSGRENZE: Der Name kommt aus der hochgeladenen Datei und
-      // bestimmt den Zielpfad. Erlaubt sind ausschliesslich die Namen, die
-      // dms-storage selbst erzeugt (UUID oder UUID.bin, optional .tmp-...).
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9-]+)?$/.test(name)) {
-        throw new Error('Ungueltiger Dateiname');
-      }
-      if (!entry || typeof entry.content !== 'string' || !/^[0-9a-f]{64}$/.test(String(entry.sha256 || ''))) {
-        throw new Error('Ungueltiger Dateieintrag');
-      }
-      const buffer = Buffer.from(entry.content, 'base64');
-      const sha = crypto.createHash('sha256').update(buffer).digest('hex');
-      if (sha !== entry.sha256) throw new Error('Pruefsumme');
-      const target = path.resolve(dir, name.slice(0, 2), name);
-      if (!target.startsWith(dir + path.sep)) throw new Error('Zielpfad ausserhalb der Dokumentenablage');
-      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-      const tmp = `${target}.tmp-${process.pid}`;
-      fs.writeFileSync(tmp, buffer, { mode: 0o600 });
-      fs.renameSync(tmp, target);
-      restored += 1;
-    } catch (error) { failed.push({ name, reason: error.message }); }
-  }
-  return { restored, failed };
-}
-
 function listBackups() {
   if (!fs.existsSync(BACKUP_DIR)) return [];
   return fs.readdirSync(BACKUP_DIR)
-    .filter((name) => /^wachtwerk-backup-.*\.json\.gz$/.test(name))
+    .filter((name) => BACKUP_FILE.test(name))
     .map((name) => {
       const stat = fs.statSync(path.join(BACKUP_DIR, name));
       return { name, sizeBytes: stat.size, createdAt: stat.mtime.toISOString() };
@@ -153,16 +262,22 @@ function listBackups() {
 }
 
 function readBackup(name) {
-  if (!/^wachtwerk-backup-[0-9T:-]+Z?\.json\.gz$/.test(name)) return null;
+  if (!BACKUP_FILE.test(name)) return null;
   const file = path.join(BACKUP_DIR, name);
   if (!fs.existsSync(file)) return null;
   const buffer = fs.readFileSync(file);
-  return { buffer, dump: JSON.parse(zlib.gunzipSync(buffer)) };
+  try {
+    return { buffer, dump: JSON.parse(zlib.gunzipSync(buffer)) };
+  } catch (_) {
+    return null; // kaputte Backup-Datei wird nicht als Backup interpretiert
+  }
 }
 
 // Nimmt eine hochgeladene Backup-Datei an. Geprueft wird VOR dem Speichern:
-// gueltiges gzip, passendes Format und plausible Tabellen - eine kaputte oder
-// fremde Datei darf die Installation nicht erreichen.
+// gueltiges gzip, passendes Format, plausible Tabellen und - neuer - jede
+// Dokumentdatei (Base64, SHA-256, Anzahl) sowie die Vollstaendigkeit gegen
+// die Datenbank des Backups. Eine kaputte oder manipulierte Datei erreicht
+// die Installation nie.
 function saveUploadedBackup(buffer) {
   if (!buffer || !buffer.length) throw new Error('Leere Datei.');
   if (buffer.length > 200 * 1024 * 1024) throw new Error('Datei ist zu groß (max. 200 MB).');
@@ -175,21 +290,8 @@ function saveUploadedBackup(buffer) {
   if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {
     throw new Error('Unbekanntes Backup-Format (erwartet wird ein Backup aus dieser Anwendung).');
   }
-  // Dokumentdateien im Backup: Namen und Pruefsummen muessen gueltig sein,
-  // bevor die Datei gespeichert oder spaeter eingespielt wird.
-  if (dump.dmsFiles !== undefined) {
-    if (!dump.dmsFiles || typeof dump.dmsFiles !== 'object' || Array.isArray(dump.dmsFiles)) {
-      throw new Error('Ungültige Dokumentdateien im Backup.');
-    }
-    for (const [name, entry] of Object.entries(dump.dmsFiles)) {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9-]+)?$/.test(name)) {
-        throw new Error(`Ungültiger Dateiname im Backup: ${String(name).slice(0, 40)}`);
-      }
-      if (!entry || typeof entry.content !== 'string' || !/^[0-9a-f]{64}$/.test(String(entry.sha256 || ''))) {
-        throw new Error(`Ungültiger Dateieintrag im Backup: ${name.slice(0, 20)}`);
-      }
-    }
-  }
+  const preflight = preflightRestore(dump);
+  if (!preflight.ok) throw new Error(preflight.error);
   const tables = Object.keys(dump.tables);
   if (!tables.length || !tables.every((t) => /^[a-z_][a-z0-9_]*$/.test(t))) {
     throw new Error('Backup enthält keine gültigen Tabellen.');
@@ -206,165 +308,268 @@ function saveUploadedBackup(buffer) {
 
 function deleteBackup(name) {
   const file = path.join(BACKUP_DIR, name);
-  if (!/^wachtwerk-backup-[0-9T:-]+Z?\.json\.gz$/.test(name) || !fs.existsSync(file)) return false;
+  if (!BACKUP_FILE.test(name) || !fs.existsSync(file)) return false;
   fs.unlinkSync(file);
   return true;
 }
 
-// Spielt ein Backup ein. Gibt { ok, error?, restored, safetyBackup } zurueck.
-async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
-  if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {
-    return { ok: false, error: 'Unbekanntes Backup-Format.' };
-  }
-  for (const [table, entry] of Object.entries(dump.tables)) {
-    if (!/^[a-z_][a-z0-9_]*$/.test(table)) return { ok: false, error: `Ungültiger Tabellenname: ${table}` };
-    if (!Array.isArray(entry.rows)) return { ok: false, error: `Ungültige Daten in ${table}.` };
-    if (PRESERVED_TABLES.has(table)) continue;
-  }
-  // INTEGRITAETSPRUEFUNG VOR DEM RESTORE: Sind alle Dokumentdateien enthalten
-  // und unbeschaedigt? Sonst waere die Datenbank wiederhergestellt, obwohl
-  // Dateien fehlen - das darf nie als Erfolg gemeldet werden.
-  if (dump.dmsFiles && Object.keys(dump.dmsFiles).length) {
-    const broken = [];
-    for (const [name, entry] of Object.entries(dump.dmsFiles)) {
-      if (!entry || typeof entry.content !== 'string' || !/^[0-9a-f]{64}$/.test(String(entry.sha256 || ''))) {
-        broken.push(`${name.slice(0, 16)}… (unvollständiger Eintrag)`);
-        continue;
+// Kopiert die aktuellen Zieldateien, die ueberschrieben werden, in einen
+// Snapshot - damit ein Fehler WAHREN dessens Restore alte Inhalte zurueckholen
+// kann, statt sie mit dem Backup zu ueberschreiben und dann zu verlieren.
+function snapshotTargets(targets, snapshotDir) {
+  const snapshot = [];
+  targets.forEach((entry, index) => {
+    if (fs.existsSync(entry.target)) {
+      const backup = path.join(snapshotDir, String(index));
+      fs.copyFileSync(entry.target, backup);
+      snapshot.push({ index, target: entry.target, backup, existed: true });
+    } else {
+      snapshot.push({ index, target: entry.target, backup: null, existed: false });
+    }
+  });
+  return snapshot;
+}
+
+function rollbackTargets(snapshot, stagedDir, entries) {
+  for (const item of [...snapshot].reverse()) {
+    try {
+      if (item.existed) {
+        if (item.backup && fs.existsSync(item.backup)) fs.copyFileSync(item.backup, item.target);
+      } else if (fs.existsSync(item.target)) {
+        fs.unlinkSync(item.target); // war vorher nicht da -> nicht liegen lassen
       }
-      const buffer = Buffer.from(entry.content, 'base64');
-      if (crypto.createHash('sha256').update(buffer).digest('hex') !== entry.sha256) broken.push(`${name.slice(0, 16)}… (Prüfsumme)`);
-    }
-    if (broken.length) {
-      return { ok: false, error: `Backup-Dokumentdateien beschädigt oder unvollständig (${broken.slice(0, 3).join(', ')}${broken.length > 3 ? ' …' : ''}). Es wurde nichts geändert.` };
+    } catch (_) { // Der Sicherheitsbackup des alten Stands bleibt als Notfall.
     }
   }
+  // Reste der Verschiebung aufräumen (falls ein Rename partiell erfolgte).
+  for (const entry of entries) {
+    const staged = path.join(stagedDir, String(entry.index));
+    if (fs.existsSync(staged)) fs.unlinkSync(staged);
+  }
+}
+
+// Verschiebt die geprueften Dateien aus dem Temp-Bereich ins Ziel und
+// prueft danach jede Datei noch einmal. Wirft bei einem Fehler.
+function swapFiles(stagedDir, entries) {
+  const swapped = [];
+  for (const entry of entries) {
+    const source = path.join(stagedDir, String(entry.index));
+    let target;
+    try {
+      target = storageTarget(entry.name);
+    } catch (error) {
+      throw new Error(`Zielpfad für ${entry.name.slice(0, 20)} ungültig: ${error.message}`);
+    }
+    try {
+      fs.renameSync(source, target);
+    } catch (error) {
+      if (error.code !== 'EXDEV') throw error;
+      // Unterschiedliches Dateisystem (z. B. Ablage auf eigenem Mount):
+      // Kopieren in eine Temp-Datei im Ziel und atomar umbenennen.
+      const tmp = `${target}.wwp-restore-tmp-${process.pid}-${entry.index}`;
+      fs.copyFileSync(source, tmp, { mode: 0o600 });
+      if (sha256(fs.readFileSync(tmp)) !== entry.sha256) throw new Error(`Prüfsumme nach Kopie (${entry.name.slice(0, 20)})`);
+      fs.renameSync(tmp, target);
+    }
+    swapped.push({ index: entry.index, target });
+  }
+  return swapped;
+}
+
+function verifyStaged(stagedDir, entries) {
+  for (const entry of entries) {
+    const staged = path.join(stagedDir, String(entry.index));
+    if (!fs.existsSync(staged)) throw new Error(`Datei fehlt in der Vorbereitung (${entry.name.slice(0, 20)})`);
+    if (sha256(fs.readFileSync(staged)) !== entry.sha256) {
+      throw new Error(`Prüfsumme in der Vorbereitung stimmt nicht (${entry.name.slice(0, 20)})`);
+    }
+  }
+}
+
+function verifyTargets(entries) {
+  for (const entry of entries) {
+    const target = storageTarget(entry.name);
+    if (!fs.existsSync(target)) throw new Error(`Datei fehlt nach dem Restore (${entry.name.slice(0, 20)})`);
+    if (sha256(fs.readFileSync(target)) !== entry.sha256) {
+      throw new Error(`Datei nach dem Restore beschädigt (${entry.name.slice(0, 20)})`);
+    }
+  }
+}
+
+// Nimmt eine hochgeladene Backup-Datei an. Geprueft wird VOR dem Speichern:
+// gueltiges gzip, passendes Format und plausible Tabellen - eine kaputte oder
+// fremde Datei darf die Installation nicht erreichen.
+//
+// ACHTUNG: Diese Funktion prueft das Backup, aber sie schreibt es nur in den
+// Backup-Ordner. Das eigentliche Wiederherstellen erfolgt ausschliesslich in
+// restoreBackup() mit Vorpruefung, temporaerer Ablage und Transaktion.
+async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
+  const preflight = preflightRestore(dump);
+  if (!preflight.ok) return preflight;
 
   // Sicherheitsbackup des aktuellen Stands, damit ein Einspielen rueckgaengig ist.
   const safetyBackup = createSafetyBackup ? (await createBackup(pool)).name : null;
 
-  const client = await pool.connect();
+  // Dateien vollstaendig in einen Temp-Bereich (gleiches Dateisystem wie die
+  // Ablage, aber ausserhalb davon) kopieren und dort pruefen. Erst wenn ALLE
+  // Dateien geprueft sind, wird die Datenbanktransaktion geoeffnet.
+  const stagedDir = fs.mkdtempSync(path.join(path.dirname(dmsStorageDir()), '.wwp-restore-'));
+  const snapshotDir = path.join(stagedDir, 'snapshot');
+  fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+  const entries = preflight.entries.map((entry, index) => ({ ...entry, index }));
+  let committed = false;
   try {
-    // Wie applyStatePatch: die Anwendung verwendet einen anderen Pool als
-    // pg_dump-aehnliche Werkzeuge. Sitzungsweite Einstellungen werden explizit
-    // gesetzt, damit die Transaktion sicher committet wird.
-    await client.query('BEGIN');
-    // Diagnose: jede Anweisung mit Savepoint - der erste Fehler wird gemeldet,
-    // statt die ganze Transaktion in einen abgebrochenen Zustand zu bringen.
-    const guarded = async (label, sql, params) => {
-      await client.query('SAVEPOINT step');
-      try {
-        const r = params ? await client.query(sql, params) : await client.query(sql);
-        await client.query('RELEASE SAVEPOINT step');
-        return r;
-      } catch (error) {
-        await client.query('ROLLBACK TO SAVEPOINT step').catch(() => {});
-        throw new Error(`Schritt "${label}" fehlgeschlagen: ${error.message}`);
-      }
-    };
-    console.log('[backup] Restore gestartet, Tabellen:', Object.keys(dump.tables).length);
-    const existing = (await client.query(
-      "SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows.map((r) => r.tablename);
+    for (const entry of entries) {
+      const staged = path.join(stagedDir, String(entry.index));
+      fs.writeFileSync(staged, entry.buffer, { mode: 0o600 });
+    }
+    verifyStaged(stagedDir, entries);
+    const snapshot = snapshotTargets(entries.map((entry) => ({ target: storageTarget(entry.name) })), snapshotDir);
 
-    // VOLLSTAENDIGKEIT VOR DEM LEEREN: Der Restore leert alle Tabellen -
-    // fehlt eine Tabelle im Backup, waeren ihre Daten danach stillschweigend weg.
-    // Deshalb wird hier abgebrochen, BEVOR etwas geloescht wird.
-    const expected = existing.filter((t) => !PRESERVED_TABLES.has(t));
-    const missingTables = expected.filter((t) => !dump.tables[t]);
-    if (missingTables.length) {
-      await client.query('ROLLBACK');
-      return { ok: false, error: `Backup unvollständig: es fehlen Tabellen (${missingTables.slice(0, 5).join(', ')}${missingTables.length > 5 ? ' …' : ''}). Es wurde nichts geändert.`, safetyBackup };
-    }
-    // Auch die Spalten muessen zur Installation passen: eine NOT-NULL-Spalte ohne
-    // Vorgabewert, die im Backup fehlt, wuerde beim Einfuegen scheitern oder
-    // Daten stillschweigend auf Vorgabewerte setzen.
-    const requiredColumns = (await client.query(
-      `SELECT table_name, column_name FROM information_schema.columns
-       WHERE table_schema='public' AND is_nullable='NO' AND column_default IS NULL AND is_identity='NO'`)).rows;
-    const missingColumns = requiredColumns.filter((c) => !PRESERVED_TABLES.has(c.table_name)
-      && dump.tables[c.table_name]
-      && !(dump.tables[c.table_name].columns || {})[c.column_name]
-      && (dump.tables[c.table_name].rows || []).length > 0);
-    if (missingColumns.length) {
-      await client.query('ROLLBACK');
-      return { ok: false, error: `Backup passt nicht zur Installation: Pflichtspalten fehlen (${missingColumns.slice(0, 3).map((c) => `${c.table_name}.${c.column_name}`).join(', ')}). Es wurde nichts geändert.`, safetyBackup };
-    }
-    let restored = 0;
-    // Alle Tabellen in EINER Anweisung leeren: so sind die Fremdschluessel
-    // zwischen den Tabellen immer zugleich erfuellt (DELETE je Tabelle einzeln
-    // scheiterte an Verweisen anderer Tabellen).
-    // RESTART IDENTITY: setzt auch die Sequenzen zurueck - sonst vergibt die
-    // Datenbank beim naechsten Datensatz eine bereits belegte ID und der
-    // Insert scheitert mit ON CONFLICT (der Restore meldete dann Erfolg,
-    // weil der Fehler verschluckt wurde).
-    const toClear = existing.filter((t) => !PRESERVED_TABLES.has(t));
-    if (toClear.length) {
-      await guarded('TRUNCATE', `TRUNCATE ${toClear.map((t) => `public."${t}"`).join(', ')} RESTART IDENTITY CASCADE`);
-    }
-    // Reihenfolge nach Fremdschluesseln: eine Tabelle erst einfuegen, wenn die
-    // Tabellen, auf die sie verweist, schon gefuellt sind.
-    const dependencies = (await client.query(
-      `SELECT src.relname AS table_name, target.relname AS references_table
-       FROM pg_constraint con
-       JOIN pg_class src ON src.oid = con.conrelid
-       JOIN pg_class target ON target.oid = con.confrelid
-       WHERE con.contype = 'f' AND src.relname <> target.relname`)).rows;
-    const insertOrder = [];
-    const remaining = Object.keys(dump.tables).filter((t) => !PRESERVED_TABLES.has(t) && existing.includes(t));
-    while (remaining.length) {
-      const ready = remaining.filter((t) => !dependencies.some((d) => d.table_name === t && remaining.includes(d.references_table)));
-      if (!ready.length) { insertOrder.push(...remaining); break; } // Zyklus: Rest in beliebiger Reihenfolge
-      for (const t of ready) { insertOrder.push(t); remaining.splice(remaining.indexOf(t), 1); }
-    }
-    for (const table of insertOrder) {
-      const entry = dump.tables[table];
-      const types = entry.columns || {};
-      for (const row of entry.rows) {
-        const columns = Object.keys(row);
-        if (!columns.length) continue;
-        const placeholders = columns.map((c, i) => {
-          const type = types[c] || '';
-          return ['json', 'jsonb', 'date', 'timestamp with time zone', 'timestamp without time zone'].includes(type)
-            ? `$${i + 1}::${type}` : `$${i + 1}`;
-        }).join(',');
-        await guarded(`${table} (id ${row.id ?? row.operation_id ?? '?'})`,
-          `INSERT INTO public."${table}" (${columns.map((c) => `"${c}"`).join(',')}) VALUES (${placeholders})`,
-          columns.map((c) => row[c]));
-        restored += 1;
+    const client = await pool.connect();
+    try {
+      // Wie applyStatePatch: die Anwendung verwendet einen anderen Pool als
+      // pg_dump-aehnliche Werkzeuge. Sitzungsweite Einstellungen werden explizit
+      // gesetzt, damit die Transaktion sicher committet wird.
+      await client.query('BEGIN');
+      // Diagnose: jede Anweisung mit Savepoint - der erste Fehler wird gemeldet,
+      // statt die ganze Transaktion in einen abgebrochenen Zustand zu bringen.
+      const guarded = async (label, sql, params) => {
+        await client.query('SAVEPOINT step');
+        try {
+          const r = params ? await client.query(sql, params) : await client.query(sql);
+          await client.query('RELEASE SAVEPOINT step');
+          return r;
+        } catch (error) {
+          await client.query('ROLLBACK TO SAVEPOINT step').catch(() => {});
+          throw new Error(`Schritt "${label}" fehlgeschlagen: ${error.message}`);
+        }
+      };
+      console.log('[backup] Restore gestartet, Tabellen:', Object.keys(dump.tables).length);
+      const existing = (await client.query(
+        "SELECT tablename FROM pg_tables WHERE schemaname='public'")).rows.map((r) => r.tablename);
+
+      // VOLLSTAENDIGKEIT VOR DEM LEEREN: Der Restore leert alle Tabellen -
+      // fehlt eine Tabelle im Backup, waeren ihre Daten danach stillschweigend weg.
+      // Deshalb wird hier abgebrochen, BEVOR etwas geloescht wird.
+      const expected = existing.filter((t) => !PRESERVED_TABLES.has(t));
+      const missingTables = expected.filter((t) => !dump.tables[t]);
+      if (missingTables.length) {
+        await client.query('ROLLBACK');
+        throw new Error(`Backup unvollständig: es fehlen Tabellen (${missingTables.slice(0, 5).join(', ')}${missingTables.length > 5 ? ' …' : ''}). Es wurde nichts geändert.`);
       }
-    }
-    // Sequence-Werte nachziehen, sonst kollidieren neue Datensätze mit alten IDs.
-    // WICHTIG: je Tabelle mit Savepoint - eine Tabelle ohne Sequenz wuerde sonst
-    // die ganze Transaktion abbrechen (setval auf NULL), und das COMMIT scheitert
-    // mit "current transaction is aborted" - der Restore meldete dann trotzdem
-    // Fehler, nachdem die Daten schon halb geschrieben waren.
-    for (const table of existing) {
-      if (PRESERVED_TABLES.has(table)) continue;
-      await client.query('SAVEPOINT seq');
-      try {
-        await client.query(`SELECT setval(pg_get_serial_sequence('public."${table}"', 'id'),
-          COALESCE((SELECT MAX(id) FROM public."${table}"), 1))`);
-        await client.query('RELEASE SAVEPOINT seq');
-      } catch (_) {
-        await client.query('ROLLBACK TO SAVEPOINT seq');
+      // Auch die Spalten muessen zur Installation passen: eine NOT-NULL-Spalte ohne
+      // Vorgabewert, die im Backup fehlt, wuerde beim Einfuegen scheitern oder
+      // Daten stillschweigend auf Vorgabewerte setzen.
+      const requiredColumns = (await client.query(
+        `SELECT table_name, column_name FROM information_schema.columns
+         WHERE table_schema='public' AND is_nullable='NO' AND column_default IS NULL AND is_identity='NO'`)).rows;
+      const missingColumns = requiredColumns.filter((c) => !PRESERVED_TABLES.has(c.table_name)
+        && dump.tables[c.table_name]
+        && !(dump.tables[c.table_name].columns || {})[c.column_name]
+        && (dump.tables[c.table_name].rows || []).length > 0);
+      if (missingColumns.length) {
+        await client.query('ROLLBACK');
+        throw new Error(`Backup passt nicht zur Installation: Pflichtspalten fehlen (${missingColumns.slice(0, 3).map((c) => `${c.table_name}.${c.column_name}`).join(', ')}). Es wurde nichts geändert.`);
       }
+      let restored = 0;
+      // Alle Tabellen in EINER Anweisung leeren: so sind die Fremdschluessel
+      // zwischen den Tabellen immer zugleich erfuellt (DELETE je Tabelle einzeln
+      // scheiterte an Verweisen anderer Tabellen).
+      // RESTART IDENTITY: setzt auch die Sequenzen zurueck - sonst vergibt die
+      // Datenbank beim naechsten Datensatz eine bereits belegte ID und der
+      // Insert scheitert mit ON CONFLICT (der Restore meldete dann Erfolg,
+      // weil der Fehler verschluckt wurde).
+      const toClear = existing.filter((t) => !PRESERVED_TABLES.has(t));
+      if (toClear.length) {
+        await guarded('TRUNCATE', `TRUNCATE ${toClear.map((t) => `public."${t}"`).join(', ')} RESTART IDENTITY CASCADE`);
+      }
+      // Reihenfolge nach Fremdschluesseln: eine Tabelle erst einfuegen, wenn die
+      // Tabellen, auf die sie verweist, schon gefuellt sind.
+      const dependencies = (await client.query(
+        `SELECT src.relname AS table_name, target.relname AS references_table
+         FROM pg_constraint con
+         JOIN pg_class src ON src.oid = con.conrelid
+         JOIN pg_class target ON target.oid = con.confrelid
+         WHERE con.contype = 'f' AND src.relname <> target.relname`)).rows;
+      const insertOrder = [];
+      const remaining = Object.keys(dump.tables).filter((t) => !PRESERVED_TABLES.has(t) && existing.includes(t));
+      while (remaining.length) {
+        const ready = remaining.filter((t) => !dependencies.some((d) => d.table_name === t && remaining.includes(d.references_table)));
+        if (!ready.length) { insertOrder.push(...remaining); break; } // Zyklus: Rest in beliebiger Reihenfolge
+        for (const t of ready) { insertOrder.push(t); remaining.splice(remaining.indexOf(t), 1); }
+      }
+      for (const table of insertOrder) {
+        const entry = dump.tables[table];
+        const types = entry.columns || {};
+        for (const row of entry.rows) {
+          const columns = Object.keys(row);
+          if (!columns.length) continue;
+          const placeholders = columns.map((c, i) => {
+            const type = types[c] || '';
+            return ['json', 'jsonb', 'date', 'timestamp with time zone', 'timestamp without time zone'].includes(type)
+              ? `$${i + 1}::${type}` : `$${i + 1}`;
+          }).join(',');
+          await guarded(`${table} (id ${row.id ?? row.operation_id ?? '?'})`,
+            `INSERT INTO public."${table}" (${columns.map((c) => `"${c}"`).join(',')}) VALUES (${placeholders})`,
+            columns.map((c) => row[c]));
+          restored += 1;
+        }
+      }
+      // Sequence-Werte nachziehen, sonst kollidieren neue Datensaetze mit alten IDs.
+      // WICHTIG: je Tabelle mit Savepoint - eine Tabelle ohne Sequenz wuerde sonst
+      // die ganze Transaktion abbrechen (setval auf NULL), und das COMMIT scheitert
+      // mit "current transaction is aborted" - der Restore meldete dann trotzdem
+      // Fehler, nachdem die Daten schon halb geschrieben waren.
+      for (const table of existing) {
+        if (PRESERVED_TABLES.has(table)) continue;
+        await client.query('SAVEPOINT seq');
+        try {
+          await client.query(`SELECT setval(pg_get_serial_sequence('public."${table}"', 'id'),
+            COALESCE((SELECT MAX(id) FROM public."${table}"), 1))`);
+          await client.query('RELEASE SAVEPOINT seq');
+        } catch (_) {
+          await client.query('ROLLBACK TO SAVEPOINT seq');
+        }
+      }
+
+      // Ab hier: Dateien dauerhaft einspielen (nach der Vorpruefung, vor dem
+      // Commit). Bei einem Fehler wird die Transaktion zurueckgerollt und die
+      // ueberschriebenen Dateien aus dem Snapshot zurueckgeholt.
+      swapFiles(stagedDir, entries);
+      verifyTargets(entries);
+
+      await client.query('COMMIT');
+      committed = true;
+      console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', entries.length, 'Dokumentdateien');
+      // Nachteilig, aber praktisch unvermeidbar: Nach dem Commit noetig eine
+      // letzte Kontrolle. Sie schlaeg nur bei externer Maehnung an - dann wird
+      // es eindeutig als Teilergebnis gemeldet, nicht als Erfolg.
+      verifyTargets(entries);
+      return { ok: true, restored, safetyBackup, dmsFiles: { restored: entries.length, failed: [] } };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      rollbackTargets(snapshot, stagedDir, entries);
+      const message = String(error.message || error).slice(0, 300);
+      const isFileProblem = /Dokumentdatei|Datei|Prüfsumme|Base64|Zielpfad/.test(message);
+      return {
+        ok: false,
+        partial: Boolean(committed),
+        restored: 0,
+        safetyBackup,
+        error: isFileProblem
+          ? `Wiederherstellung abgebrochen, die Dokumentdateien sind unvollständig: ${message}. Die Datenbank wurde nicht geändert; das Sicherheitsbackup des vorherigen Stands liegt vor.`
+          : `Einspielen abgebrochen (nichts geändert): ${message}`
+      };
+    } finally {
+      client.release();
     }
-    await client.query('COMMIT');
-    // Dokumentdateien wiederherstellen und Pruefsummen vergleichen.
-    const fileResult = restoreDmsFiles(dump.dmsFiles || {});
-    console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', fileResult.restored, 'Dokumentdateien');
-    // Die Datenbank ist wiederhergestellt. Wenn dabei Dokumentdateien fehlen
-    // oder beschädigt waren, ist das Ergebnis TEILWEISE - ehrlich melden.
-    if (fileResult.failed.length) {
-      return { ok: false, partial: true, restored, safetyBackup, dmsFiles: fileResult,
-        error: `Datenbank wiederhergestellt, aber ${fileResult.failed.length} Dokumentdatei(en) fehlen oder sind beschädigt: ${fileResult.failed.slice(0, 3).map((f) => f.name.slice(0, 16) + '…').join(', ')}. Das Sicherheitsbackup des vorherigen Stands liegt vor.` };
-    }
-    return { ok: true, restored, safetyBackup, dmsFiles: fileResult };
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    return { ok: false, error: `Einspielen abgebrochen (nichts geändert): ${error.message.slice(0, 150)}`, safetyBackup };
+    // Vor dem Commit oder bei einem Fehler vor der Transaktion: nichts aendern.
+    return { ok: false, error: `Wiederherstellung abgebrochen, es wurde nichts geändert: ${String(error.message || error).slice(0, 300)}` };
   } finally {
-    client.release();
+    fs.rmSync(stagedDir, { recursive: true, force: true });
   }
 }
 
-module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, BACKUP_DIR, RETENTION_DAYS };
+module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, storageTarget, BACKUP_DIR, RETENTION_DAYS };

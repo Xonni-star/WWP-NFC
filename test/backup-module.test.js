@@ -13,6 +13,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { Client } = require('../node_modules/pg');
 
 function loadEnv(file) {
@@ -48,6 +49,33 @@ process.env.BACKUP_DIR = tmpDir;
 const backup = require('../server/backup');
 
 const pool = new (require('../node_modules/pg').Pool)({ connectionString: env.DATABASE_URL });
+
+// Die geteilte Testdatenbank kann DMS-Dokumente enthalten, deren Dateien
+// nicht mehr in der Ablage liegen. Ein Backup muss eine konsistente DMS-Menge
+// sichern - solche verwaisten Verweise werden hier entfernt, bevor geprüft
+// wird. Sie sind Testdaten ohne nutzbare Datei.
+async function cleanupDanglingDmsDocuments() {
+  const storageDir = process.env.DMS_STORAGE_DIR;
+  if (!storageDir) return;
+  const { rows } = await pool.query('SELECT storage_name FROM dms_document_versions');
+  const existing = new Set(rows.map((row) => row.storage_name).filter((name) => {
+    if (!name) return false;
+    return fs.existsSync(path.join(storageDir, name.slice(0, 2), name));
+  }));
+  const { rows: dangling } = await pool.query(
+    'SELECT DISTINCT document_id FROM dms_document_versions WHERE storage_name IS NOT NULL AND storage_name <> \'\''
+  );
+  const ids = dangling.map((row) => row.document_id).filter((id) => !existing.has(id));
+  if (!ids.length) return;
+  await pool.query('DELETE FROM dms_audit WHERE document_id = ANY($1::text[])', [ids]);
+  await pool.query('DELETE FROM dms_document_tags WHERE document_id = ANY($1::text[])', [ids]);
+  await pool.query('DELETE FROM dms_approvals WHERE document_id = ANY($1::text[])', [ids]);
+  await pool.query('DELETE FROM dms_document_versions WHERE document_id = ANY($1::text[])', [ids]);
+  await pool.query('DELETE FROM dms_documents WHERE id = ANY($1::text[])', [ids]);
+  console.log(`backup-module: ${ids.length} DMS-Dokument(e) ohne Datei in der Testablage entfernt`);
+}
+
+test.before(async () => { await cleanupDanglingDmsDocuments(); });
 
 test.after(async () => {
   await pool.end();
@@ -231,4 +259,153 @@ test('DMS-Dokumentdateien werden mitgesichert und beim Restore geprueft wiederhe
     delete process.env.DMS_STORAGE_DIR;
     fsMod.rmSync(storageDir, { recursive: true, force: true });
   }
+});
+
+// --- Hilfsfunktionen fuer die DMS-Integritaets-Tests ----------------------
+
+const sha256Hex = (buffer) => require('crypto').createHash('sha256').update(buffer).digest('hex');
+
+async function insertDmsDocumentWithFile(storageDir, content) {
+  const name = require('crypto').randomUUID();
+  const dir = path.join(storageDir, name.slice(0, 2));
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, name), content, { mode: 0o600 });
+  const user = (await pool.query('SELECT id FROM users ORDER BY id LIMIT 1')).rows[0];
+  const docId = 'doc-test-' + require('crypto').randomUUID();
+  const verId = 'ver-test-' + require('crypto').randomUUID();
+  await pool.query(
+    `INSERT INTO dms_documents (id, titel, beschreibung, status, current_version, created_by)
+     VALUES ($1,'Restore-Test','','entwurf',1,$2)`, [docId, user?.id || null]);
+  await pool.query(
+    `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256)
+     VALUES ($1,$2,1,'test.pdf',$3,'application/pdf',$4,$5)`,
+    [verId, docId, name, content.length, sha256Hex(content)]);
+  return { docId, name, content };
+}
+
+async function deleteDmsDocument(docId) {
+  await pool.query('DELETE FROM dms_audit WHERE document_id=$1', [docId]).catch(() => {});
+  await pool.query('DELETE FROM dms_document_tags WHERE document_id=$1', [docId]).catch(() => {});
+  await pool.query('DELETE FROM dms_approvals WHERE document_id=$1', [docId]).catch(() => {});
+  await pool.query('DELETE FROM dms_document_versions WHERE document_id=$1', [docId]).catch(() => {});
+  await pool.query('DELETE FROM dms_documents WHERE id=$1', [docId]).catch(() => {});
+}
+
+test('Backup enthält die tatsächliche Anzahl der DMS-Dateien', async () => {
+  const storageDir = fs.mkdtempSync('/tmp/wwp-dms-count-');
+  process.env.DMS_STORAGE_DIR = storageDir;
+  try {
+    // Drei unabhaengige Dateien anlegen (eine davon bleibt nach dem Restore liegen).
+    const made = [];
+    for (let i = 0; i < 3; i += 1) made.push(await insertDmsDocumentWithFile(storageDir, Buffer.from(`PDF-${i}\n%%EOF\n`)));
+
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+    assert.equal(created.dmsFiles, 3, `Erwartet 3 Dateien, gemeldet: ${created.dmsFiles}`);
+    assert.equal(dump.dmsFileCount, 3);
+    assert.equal(Object.keys(dump.dmsFiles).length, 3);
+    for (const item of made) assert.ok(dump.dmsFiles[item.name], `Datei ${item.name} fehlt im Backup`);
+
+    // Restore stellt alle drei wieder her und die Datenbank passt dazu.
+    fs.unlinkSync(path.join(storageDir, made[0].name.slice(0, 2), made[0].name));
+    const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.dmsFiles.restored, 3);
+    for (const item of made) {
+      const restored = fs.readFileSync(path.join(storageDir, item.name.slice(0, 2), item.name));
+      assert.ok(restored.equals(item.content), `Datei ${item.name} weicht nach Restore ab`);
+    }
+    for (const item of made) await deleteDmsDocument(item.docId);
+  } finally {
+    delete process.env.DMS_STORAGE_DIR;
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+});
+
+test('Backup mit abweichender dmsFileCount wird abgewiesen, bevor etwas geändert wird', async () => {
+  const created = await backup.createBackup(pool);
+  const { dump } = backup.readBackup(created.name);
+  dump.dmsFileCount = dump.dmsFileCount + 1;
+  const before = await rowCounts();
+  const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /dmsFileCount|Anzahl/);
+  assert.deepEqual(await rowCounts(), before, 'Datenbank darf bei einer abweichenden Anzahl nicht veraendert werden');
+});
+
+test('Backup mit fehlender referenzierter Dokumentdatei wird abgewiesen', async () => {
+  const storageDir = fs.mkdtempSync('/tmp/wwp-dms-missing-');
+  process.env.DMS_STORAGE_DIR = storageDir;
+  try {
+    const item = await insertDmsDocumentWithFile(storageDir, Buffer.from('%PDF-1.4\nreferenziert\n%%EOF\n'));
+    try {
+      const created = await backup.createBackup(pool);
+      const { dump } = backup.readBackup(created.name);
+      // Genau die kuenstliche Manipulation: eine Datei aus dem Backup nehmen,
+      // die Anzahl anpassen - die Datenbank verweist aber weiterhin darauf.
+      delete dump.dmsFiles[item.name];
+      dump.dmsFileCount = Object.keys(dump.dmsFiles).length;
+      const before = await rowCounts();
+      const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+      assert.equal(result.ok, false, 'fehlende referenzierte Datei darf nicht als Erfolg gelten');
+      assert.match(result.error, /fehlt|unvollständig/);
+      assert.deepEqual(await rowCounts(), before, 'Datenbank darf nicht veraendert werden');
+      assert.ok(fs.existsSync(path.join(storageDir, item.name.slice(0, 2), item.name)), 'Datei auf der Platte darf nicht entfernt werden');
+    } finally {
+      await deleteDmsDocument(item.docId);
+    }
+  } finally {
+    delete process.env.DMS_STORAGE_DIR;
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+});
+
+test('Backup wird nicht erstellt, wenn eine referenzierte Datei fehlt', async () => {
+  const storageDir = fs.mkdtempSync('/tmp/wwp-dms-nofile-');
+  process.env.DMS_STORAGE_DIR = storageDir;
+  try {
+    const item = await insertDmsDocumentWithFile(storageDir, Buffer.from('%PDF-1.4\ngesichert\n%%EOF\n'));
+    try {
+      const created = await backup.createBackup(pool);
+      assert.equal(created.dmsFiles, 1);
+      // Datei loeschen: ein Backup waere unvollstaendig und darf nicht entstehen.
+      fs.unlinkSync(path.join(storageDir, item.name.slice(0, 2), item.name));
+      await assert.rejects(() => backup.createBackup(pool), /fehlt|unvollständig/);
+      // Der Restore der gueltigen Sicherung stellt die Datei wieder her.
+      const { dump } = backup.readBackup(created.name);
+      const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+      assert.equal(result.ok, true, result.error);
+      assert.ok(fs.existsSync(path.join(storageDir, item.name.slice(0, 2), item.name)), 'Datei wurde nicht wiederhergestellt');
+    } finally {
+      await deleteDmsDocument(item.docId);
+    }
+  } finally {
+    delete process.env.DMS_STORAGE_DIR;
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+});
+
+test('Ungültiges Base64 oder eine falsche Prüfsumme wird vor dem Restore abgewiesen', async () => {
+  const name = require('crypto').randomUUID();
+  const good = Buffer.from('%PDF-1.4\ntest\n%%EOF\n');
+  const goodEntry = { sha256: sha256Hex(good), content: good.toString('base64') };
+  const build = (entry) => zlib.gzipSync(JSON.stringify({
+    format: 'wwp-db-backup-v1',
+    tables: { users: { columns: {}, rows: [] } },
+    dmsFiles: { [name]: entry },
+    dmsFileCount: 1
+  }));
+
+  // Nicht-Base64 (Zeichen, die Buffer.from stillschweigend ignoriert).
+  assert.throws(() => backup.saveUploadedBackup(build({ sha256: sha256Hex(Buffer.from('x')), content: '@@@@' })), /Base64/);
+  // Zeilenumbruch ist ebenfalls kein gueltiges Einzel-Base64.
+  assert.throws(() => backup.saveUploadedBackup(build({ sha256: sha256Hex(Buffer.from('x')), content: 'aGVs\nbG8=' })), /Base64/);
+  // Gueltig, aber Inhalt weicht ab.
+  assert.throws(() => backup.saveUploadedBackup(build({ sha256: '0'.repeat(64), content: goodEntry.content })), /Prüfsumme|beschädigt/);
+
+  // Und genauso beim direkten Restore (nicht nur beim Upload).
+  const before = await rowCounts();
+  const result = await backup.restoreBackup(pool, JSON.parse(zlib.gunzipSync(build({ sha256: '0'.repeat(64), content: goodEntry.content }))), { createSafetyBackup: false });
+  assert.equal(result.ok, false);
+  assert.deepEqual(await rowCounts(), before);
 });

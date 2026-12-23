@@ -6,10 +6,11 @@
 //
 // Laeuft ausschliesslich gegen die Testinstanz.
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Client } = require('../../node_modules/pg');
-const { launch, login, createRunner, ACCOUNTS } = require('./helpers');
+const { launch, login, createRunner, ACCOUNTS, DMS_STORAGE_DIR } = require('./helpers');
 
 function loadEnv(file) {
   const raw = fs.readFileSync(file, 'utf8');
@@ -28,6 +29,13 @@ async function withDb(fn) {
 }
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
+const PASSWORD = 'Wachtwerk-Test-2026!';
+
+function scryptHash(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64, { N: 2 ** 15, r: 8, p: 1, maxmem: 96 * 1024 * 1024 }).toString('hex');
+  return `scrypt$32768$8$1$${salt}$${hash}`;
+}
 
 async function run() {
   const runner = createRunner('dms-employee');
@@ -35,11 +43,38 @@ async function run() {
   let docId = null;
   let permissionId = null;
   let employeeId = null;
+  let createdEmployeeId = null;
+  let createdUser = null;
   try {
     await login(admin.page);
 
     // Ein eigenes Personalakten-Dokument fuer den Mitarbeiter anlegen (Admin mit Freigabe).
-    const employee = await withDb(async (c) => (await c.query('SELECT id FROM employees ORDER BY id LIMIT 1')).rows[0]);
+    // Wichtig: genau das Konto und die Personalakte, die zueinander passen -
+    // "erster Mitarbeiter" kann sich durch Testdaten von anderen Tests ändern.
+    // Eigenes, konsistentes Paar (Konto + Personalakte) mit eindeutiger ID.
+    // Der Test haengt damit nicht an Seed-Daten oder Resten anderer Tests
+    // (Personalakten/Konten koennen durch andere Tests angelegt/entfernt werden).
+    const stamp = Date.now();
+    const empId = `emp-dms-test-${stamp}`;
+    const userId = `u-dms-test-${stamp}`;
+    const email = `${userId}@example.test`;
+    // number == id: die App kann die Personalakte je nach Pfad ueber id
+    // oder number aufloesen; beides muss auf dieselbe Zeile zeigen.
+    const number = empId;
+    await withDb(async (c) => {
+      // Datenstruktur wie im Seed (id/number/status), sonst gilt die
+      // Personalakte in der DMS-Pruefung als inaktiv/fehlt.
+      await c.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3::jsonb)',
+        [empId, number, JSON.stringify({ id: empId, first: 'DMS', last: 'Test', number, status: 'Aktiv', phone: '' })]);
+      await c.query(
+        `INSERT INTO users (id,email,name,role,password_hash,employee_id,status)
+         VALUES ($1,$2,$3,'employee',$4,$5,'Aktiv')`,
+        [userId, email, 'DMS Test', scryptHash(PASSWORD), empId]);
+    });
+    createdEmployeeId = empId;
+    createdUser = { email, password: PASSWORD };
+    employeeUser = { id: userId, email, employee_id: empId };
+    employee = { id: empId };
     employeeId = employee.id;
     const adminUser = await withDb(async (c) => (await c.query("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")).rows[0]);
     permissionId = await withDb(async (c) => (await c.query(
@@ -55,8 +90,7 @@ async function run() {
     docId = up.body.id;
     await admin.browser.close();
 
-    // Dem Mitarbeiter NUR Lesen freigeben.
-    const employeeUser = await withDb(async (c) => (await c.query("SELECT id, email FROM users WHERE role='employee' ORDER BY id LIMIT 1")).rows[0]);
+    // Dem Mitarbeiter NUR Lesen freigeben (das bereits ermittelte Konto).
     const employeePermissionId = await withDb(async (c) => (await c.query(
       `INSERT INTO dms_permissions (id, user_id, employee_id, can_view, can_edit, can_approve, granted_by)
        VALUES ($1,$2,$3,true,false,false,$4) RETURNING id`, [`perm-emp-read-${Date.now()}`, employeeUser.id, employeeId, adminUser.id])).rows[0].id);
@@ -64,7 +98,7 @@ async function run() {
     // Als Mitarbeiter pruefen.
     const employeeBrowser = await launch('desktop-full-hd');
     try {
-      await login(employeeBrowser.page, ACCOUNTS.employee);
+      await login(employeeBrowser.page, createdUser ? { email: createdUser.email, password: createdUser.password } : ACCOUNTS.employee);
 
       await runner.check('EM-001 Mitarbeiter darf sein freigegebenes Dokument LESEN', async () => {
         const result = await employeeBrowser.page.evaluate(async (id) => {
@@ -129,17 +163,23 @@ async function run() {
     }
   } finally {
     await withDb(async (c) => {
-      if (permissionId) await c.query('DELETE FROM dms_permissions WHERE id=$1', [permissionId]);
+      // Zuerst Dokument/Versionen/Dateien (FK auf employees), dann Berechtigungen,
+      // Konten und zuletzt die eigene Personalakte.
       if (docId) {
         const versions = (await c.query('SELECT storage_name FROM dms_document_versions WHERE document_id=$1', [docId])).rows;
         await c.query('DELETE FROM dms_audit WHERE document_id=$1', [docId]);
+        await c.query('DELETE FROM dms_approvals WHERE document_id=$1', [docId]);
+        await c.query('DELETE FROM dms_document_tags WHERE document_id=$1', [docId]);
         await c.query('DELETE FROM dms_document_versions WHERE document_id=$1', [docId]);
         await c.query('DELETE FROM dms_documents WHERE id=$1', [docId]);
         for (const v of versions) {
-          const p = path.join('/home/xonni/.local/share/wachtwerk/dms', v.storage_name.slice(0, 2), v.storage_name);
+          const p = path.join(DMS_STORAGE_DIR, v.storage_name.slice(0, 2), v.storage_name);
           if (fs.existsSync(p)) fs.unlinkSync(p);
         }
       }
+      if (permissionId) await c.query('DELETE FROM dms_permissions WHERE id=$1', [permissionId]);
+      if (createdUser) await c.query('DELETE FROM users WHERE id=$1', [createdUser.id]);
+      if (createdEmployeeId) await c.query('DELETE FROM employees WHERE id=$1', [createdEmployeeId]);
     });
   }
   return runner.results;

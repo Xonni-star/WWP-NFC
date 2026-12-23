@@ -4,7 +4,12 @@
 //   LD_LIBRARY_PATH=<chromium-verzeichnis> node tests/browser/run-all.js
 //
 // Voraussetzung: die Testinstanz läuft auf http://127.0.0.1:8099 (eigene
-// Testdatenbank, synthetische Demo-Daten, keine Produktivdaten).
+// Testdatenbank, synthetische Demo-Daten, keine Produktivdaten) und verwendet
+// dieselbe DMS-Ablage wie die Tests (DMS_STORAGE_DIR, standardmäßig
+// /tmp/dms-test-storage). Die DMS-Tests schreiben/löschen dort ausschließlich.
+//
+// Die DMS-Gruppen sind vollständig in dieser Liste - keine Testdatei wird
+// übersprungen. Eine fehlgeschlagene Prüfung setzt den Exit-Code auf 1.
 
 const groups = [
   ['login', require('./login.test')],
@@ -23,7 +28,18 @@ const groups = [
   ['button-inventory', require('./button-inventory.test')],
   ['xss', require('./xss.test')],
   ['exports', require('./exports.test')],
-  ['backup-ui', require('./backup-ui.test')]
+  ['backup-ui', require('./backup-ui.test')],
+  // DMS: API, Freigaben, Personalakten, Ordner, Berechtigungen, Oberfläche
+  ['dms-api', require('./dms-api.test')],
+  ['dms-approvals', require('./dms-approvals.test')],
+  ['dms-employee', require('./dms-employee.test')],
+  ['dms-folders', require('./dms-folders.test')],
+  ['dms-permissions', require('./dms-permissions.test')],
+  ['dms-security-matrix', require('./dms-security-matrix.test')],
+  ['dms-ui', require('./dms-ui.test')],
+  // Zuletzt: ein Restore ersetzt die Datenbank - danach laufen keine Tests mehr,
+  // die sich auf Daten vor dem Restore verlassen.
+  ['dms-backup-restore', require('./dms-backup-restore.test')]
 ];
 
 (async () => {
