@@ -157,7 +157,7 @@ async function rowCounts() {
   const tables = (await pool.query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename")).rows.map((r) => r.tablename);
   const out = {};
   for (const table of tables) {
-    if (table === 'sessions') continue;
+    if (table === 'sessions' || table === 'wwp_restore_state') continue; // interne Restore-Marker-Tabelle
     out[table] = (await pool.query(`SELECT count(*)::int n FROM "${table}"`)).rows[0].n;
   }
   return out;
@@ -502,4 +502,154 @@ test('Ungültiges Base64 oder eine falsche Prüfsumme wird vor dem Restore abgew
   const result = await backup.restoreBackup(pool, JSON.parse(zlib.gunzipSync(build({ sha256: '0'.repeat(64), content: goodEntry.content }))), { createSafetyBackup: false });
   assert.equal(result.ok, false);
   assert.deepEqual(await rowCounts(), before);
+});
+
+test('Restore in vollständig leerem DMS-Speicher legt Zielordner an und stellt Datei/DB wieder her', async () => {
+  const storageDir = fs.mkdtempSync('/tmp/wwp-dms-empty-');
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  process.env.DMS_STORAGE_DIR = storageDir;
+  let item = null;
+  try {
+    item = await insertDmsDocumentWithFile(storageDir, Buffer.from('%PDF-1.4\nleer-stand\n%%EOF\n'));
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+
+    // Wie auf einer neuen Installation: die gesamte Ablage ist leer, die
+    // Zwei-Zeichen-Unterordner existieren nicht.
+    fs.rmSync(storageDir, { recursive: true, force: true });
+    assert.equal(fs.existsSync(storageDir), false, 'Testvoraussetzung: Speicher muss leer sein');
+
+    const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.dmsFiles.restored, created.dmsFiles);
+    const restoredPath = path.join(storageDir, item.name.slice(0, 2), item.name);
+    assert.ok(fs.existsSync(path.dirname(restoredPath)), 'Zielordner wurde nicht angelegt');
+    assert.ok(fs.existsSync(restoredPath), 'Datei wurde nicht wiederhergestellt');
+    assert.ok(fs.readFileSync(restoredPath).equals(item.content), 'Dateiinhalt weicht ab');
+    assert.equal((await pool.query('SELECT id FROM dms_documents WHERE id=$1', [item.docId])).rowCount, 1,
+      'DMS-Dokument nicht wiederhergestellt');
+  } finally {
+    if (item) await deleteDmsDocument(item.docId).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+});
+
+test('Sequenzbehandlung: Text-PK ohne Sequenz und Serial-Tabelle werden getrennt behandelt', async () => {
+  const textTable = 'wwp_test_seq_text';
+  const serialTable = 'wwp_test_seq_serial';
+  await pool.query(`CREATE TABLE IF NOT EXISTS ${textTable} (id text PRIMARY KEY, label text)`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS ${serialTable} (id serial PRIMARY KEY, label text)`);
+  await pool.query(`DELETE FROM ${textTable}`);
+  await pool.query(`DELETE FROM ${serialTable}`);
+  await pool.query(`INSERT INTO ${textTable} (id,label) VALUES ('t1','eins')`);
+  await pool.query(`INSERT INTO ${serialTable} (label) VALUES ('eins')`);
+  try {
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+    // Aendern: die Serial-Sequenz darf nach dem Restore nicht kollidieren.
+    await pool.query(`UPDATE ${textTable} SET label='geaendert' WHERE id='t1'`);
+    await pool.query(`INSERT INTO ${serialTable} (label) VALUES ('zwei')`);
+    const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+    assert.equal(result.ok, true, result.error);
+    assert.equal((await pool.query(`SELECT label FROM ${textTable} WHERE id='t1'`)).rows[0].label, 'eins',
+      'Text-PK-Tabelle nicht wiederhergestellt');
+    assert.deepEqual((await pool.query(`SELECT label FROM ${serialTable} ORDER BY id`)).rows.map(r => r.label), ['eins'],
+      'Serial-Tabelle nicht wiederhergestellt');
+    const next = (await pool.query(`INSERT INTO ${serialTable} (label) VALUES ('drei') RETURNING id`)).rows[0];
+    assert.ok(Number(next.id) > 1, `Serial-Sequenz nicht fortgesetzt (nächster id=${next.id})`);
+  } finally {
+    await pool.query(`DELETE FROM ${textTable}`).catch(() => {});
+    await pool.query(`DELETE FROM ${serialTable}`).catch(() => {});
+    await pool.query(`DROP TABLE IF EXISTS ${textTable}, ${serialTable}`).catch(() => {});
+  }
+});
+
+test('Absturz nach dem Datei-Swap vor dem Commit: Recovery stellt Dateien/DB auf den alten Stand zurück', async () => {
+  const root = fs.mkdtempSync('/tmp/wwp-crash-swap-');
+  const storageDir = path.join(root, 'dms');
+  fs.mkdirSync(storageDir, { recursive: true });
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  process.env.DMS_STORAGE_DIR = storageDir;
+  let item = null;
+  const marker = 'crash-swap-' + Date.now();
+  try {
+    item = await insertDmsDocumentWithFile(storageDir, Buffer.from('%PDF-1.4\noriginal\n%%EOF\n'));
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+
+    // Nach dem Backup ändern: DB-Marker und Datei = alter Stand vor dem Restore.
+    await pool.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)',
+      [marker, 'CRASH-SWAP', JSON.stringify({ id: marker, first: 'Crash', last: 'Swap' })]);
+    const modified = Buffer.from('%PDF-1.4\nMODIFIED\n%%EOF\n');
+    const targetPath = path.join(storageDir, item.name.slice(0, 2), item.name);
+    fs.writeFileSync(targetPath, modified, { mode: 0o600 });
+
+    // Simulierter Absturz NACH dem Swap, VOR dem Commit.
+    const crashed = await backup.restoreBackup(pool, dump, {
+      createSafetyBackup: false,
+      __testCrashAfter: 'swap'
+    });
+    assert.equal(crashed.ok, false, 'simulierter Absturz darf nicht als Erfolg gelten');
+    assert.equal(crashed.crash, true, 'Crash-Marker fehlt');
+    // DB ist alt (Transaktion rollbackt, Marker-Employee vorhanden),
+    // Datei ist bereits neu (Backup-Fassung), Journal liegt an.
+    assert.ok(await employeeExists(marker), 'DB darf nach dem Absturz vor dem Commit alt sein');
+    assert.ok(fs.readFileSync(targetPath).equals(item.content), 'nach dem Swap muss die Backup-Fassung liegen');
+
+    const recovery = await backup.recoverInterruptedRestore(pool);
+    assert.equal(recovery.errors.length, 0, JSON.stringify(recovery.errors));
+    assert.ok(recovery.recovered >= 1, 'Alter Stand wurde nicht wiederhergestellt');
+    assert.ok(fs.readFileSync(targetPath).equals(modified), 'nach dem Recovery muss die alte Fassung liegen');
+    assert.ok(await employeeExists(marker), 'DB muss nach dem Recovery alt sein');
+  } finally {
+    if (item) await deleteDmsDocument(item.docId).catch(() => {});
+    await pool.query('DELETE FROM employees WHERE id=$1', [marker]).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Absturz nach dem COMMIT: Recovery behält neuen DB- und Dateistand', async () => {
+  const root = fs.mkdtempSync('/tmp/wwp-crash-commit-');
+  const storageDir = path.join(root, 'dms');
+  fs.mkdirSync(storageDir, { recursive: true });
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  process.env.DMS_STORAGE_DIR = storageDir;
+  let item = null;
+  const marker = 'crash-commit-' + Date.now();
+  try {
+    item = await insertDmsDocumentWithFile(storageDir, Buffer.from('%PDF-1.4\noriginal\n%%EOF\n'));
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+
+    // Nach dem Backup ändern: alter Stand mit Marker und modifizierter Datei.
+    await pool.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)',
+      [marker, 'CRASH-COMMIT', JSON.stringify({ id: marker, first: 'Crash', last: 'Commit' })]);
+    const modified = Buffer.from('%PDF-1.4\nMODIFIED\n%%EOF\n');
+    const targetPath = path.join(storageDir, item.name.slice(0, 2), item.name);
+    fs.writeFileSync(targetPath, modified, { mode: 0o600 });
+
+    // Simulierter Absturz NACH dem COMMIT (vor der Aufräumung).
+    const crashed = await backup.restoreBackup(pool, dump, {
+      createSafetyBackup: false,
+      __testCrashAfter: 'commit'
+    });
+    assert.equal(crashed.ok, false, 'simulierter Absturz darf nicht als Erfolg gelten');
+    assert.equal(crashed.crash, true, 'Crash-Marker fehlt');
+    // DB neu (ohne Marker, mit Backup-Daten), Datei neu (Backup-Fassung).
+    assert.equal(await employeeExists(marker), false, 'DB nach Commit darf neu sein');
+    assert.ok(fs.readFileSync(targetPath).equals(item.content), 'nach dem Commit muss die Backup-Fassung liegen');
+
+    const recovery = await backup.recoverInterruptedRestore(pool);
+    assert.equal(recovery.errors.length, 0, JSON.stringify(recovery.errors));
+    assert.ok(recovery.kept >= 1, 'Neuer Stand darf nicht zurückgerollt werden');
+    assert.ok(fs.readFileSync(targetPath).equals(item.content), 'Datei muss neu bleiben');
+    assert.equal(await employeeExists(marker), false, 'DB muss neu bleiben');
+  } finally {
+    if (item) await deleteDmsDocument(item.docId).catch(() => {});
+    await pool.query('DELETE FROM employees WHERE id=$1', [marker]).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -30,7 +30,7 @@ const FORMAT = 'wwp-db-backup-v1';
 
 // Tabellen, die beim Einspielen NICHT ueberschrieben werden duerfen: die
 // laufende Anmeldung und das Migrationsprotokoll gehoeren zur Installation.
-const PRESERVED_TABLES = new Set(['sessions']);
+const PRESERVED_TABLES = new Set(['sessions', 'wwp_restore_state']);
 
 // Namen, die dms-storage erzeugt: UUID (optionale Extension). Alles andere
 // ist Pfadmanipulation oder eine fremde Struktur.
@@ -362,6 +362,11 @@ function swapFiles(stagedDir, entries) {
     } catch (error) {
       throw new Error(`Zielpfad für ${entry.name.slice(0, 20)} ungültig: ${error.message}`);
     }
+    // Zielordner explizit anlegen: auf einer neuen Installation kann die
+    // DMS-Struktur (z. B. "ab/") noch nicht existieren. Ein Rename in einen
+    // nicht vorhandenen Unterordner scheitert sonst mit ENOENT, obwohl die
+    // Datei und die Datenbank korrekt wären.
+    fs.mkdirSync(path.dirname(target), { recursive: true });
     try {
       fs.renameSync(source, target);
     } catch (error) {
@@ -398,6 +403,93 @@ function verifyTargets(entries) {
   }
 }
 
+// --- Absturz-Recovery fuer Restore -------------------------------------
+// Zwischen Datei-Swap und COMMIT kann der Prozess hart sterben (SIGKILL,
+// Reboot). Dann ist die Datenbank alt (Transaktion rollbackt) und die
+// bereits ausgetauschten Dateien neu - der normale Catch/ Rollback laeuft
+// nicht mehr. Deshalb:
+//   * vor dem Swap wird ein Journal (Snapshot + Token) in dem Temp-Verzeichnis
+//     geschrieben,
+//   * wird vor dem COMMIT ein Marker mit demselben Token in der DB gesetzt,
+//   * ruft die Recovery (vor dem naechsten Restore) Marker/Journal ab:
+//     kein/alter Marker -> Commit nicht erfolgt -> Dateien aus dem Snapshot
+//     auf den alten Stand zurückspielen, Reste entfernen;
+//     passender Marker -> Commit erfolgt -> neuen DB-/Dateistand behalten und
+//     Reste entfernen.
+// So ist ein Absturz in beiden Fenstern wiederherstellbar, nicht nur ein
+// Programmfehler im normalen Pfad.
+const RESTORE_STATE_TABLE = 'wwp_restore_state';
+
+function writeRestoreJournal(stagedDir, journal) {
+  const target = path.join(stagedDir, 'journal.json');
+  const tmp = `${target}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(journal, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, target); // atomar: kein halbes Journal
+}
+
+async function upsertRestoreMarker(client, token) {
+  await client.query(`CREATE TABLE IF NOT EXISTS ${RESTORE_STATE_TABLE} (
+    id integer PRIMARY KEY DEFAULT 1,
+    token text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+  )`);
+  await client.query(
+    `INSERT INTO ${RESTORE_STATE_TABLE} (id, token, updated_at) VALUES (1, $1, now())
+     ON CONFLICT (id) DO UPDATE SET token = EXCLUDED.token, updated_at = now()`,
+    [token]
+  );
+}
+
+async function readRestoreMarker(pool) {
+  try {
+    return (await pool.query(`SELECT token FROM ${RESTORE_STATE_TABLE} WHERE id=1`)).rows[0]?.token || null;
+  } catch (_) {
+    return null; // Tabelle existiert noch nicht -> kein Commit-Marker
+  }
+}
+
+async function recoverInterruptedRestore(pool) {
+  const parent = path.dirname(dmsStorageDir());
+  if (!fs.existsSync(parent)) return { recovered: 0, kept: 0, errors: [] };
+  const dirs = fs.readdirSync(parent, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name.startsWith('.wwp-restore-'));
+  let recovered = 0;
+  let kept = 0;
+  const errors = [];
+  for (const d of dirs) {
+    const stagedDir = path.join(parent, d.name);
+    const journalPath = path.join(stagedDir, 'journal.json');
+    if (!fs.existsSync(journalPath)) {
+      // Kein Journal: der Swap hatte noch nicht begonnen -> Reste safe entfernen.
+      fs.rmSync(stagedDir, { recursive: true, force: true });
+      continue;
+    }
+    let journal;
+    try {
+      journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
+    } catch (error) {
+      errors.push(`${d.name}: Journal nicht lesbar (${error.message})`);
+      continue; // nicht löschen: Beweis/Notfall bleibt erhalten
+    }
+    const marker = await readRestoreMarker(pool);
+    if (marker && marker === journal.token) {
+      // Commit erfolgte (DB neu, Dateien neu): neuen Stand behalten.
+      fs.rmSync(stagedDir, { recursive: true, force: true });
+      kept += 1;
+    } else {
+      // Commit nicht erfolgt (DB alt): Dateien aus dem Snapshot zurückspielen.
+      try {
+        rollbackTargets(journal.snapshot || [], stagedDir, journal.entries || []);
+        fs.rmSync(stagedDir, { recursive: true, force: true });
+        recovered += 1;
+      } catch (error) {
+        errors.push(`${d.name}: Rollback fehlgeschlagen (${error.message})`);
+      }
+    }
+  }
+  return { recovered, kept, errors };
+}
+
 // Nimmt eine hochgeladene Backup-Datei an. Geprueft wird VOR dem Speichern:
 // gueltiges gzip, passendes Format und plausible Tabellen - eine kaputte oder
 // fremde Datei darf die Installation nicht erreichen.
@@ -405,9 +497,16 @@ function verifyTargets(entries) {
 // ACHTUNG: Diese Funktion prueft das Backup, aber sie schreibt es nur in den
 // Backup-Ordner. Das eigentliche Wiederherstellen erfolgt ausschliesslich in
 // restoreBackup() mit Vorpruefung, temporaerer Ablage und Transaktion.
-async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
+async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCrashAfter = null } = {}) {
   const preflight = preflightRestore(dump);
   if (!preflight.ok) return preflight;
+
+  // Reste eines vorherigen harten Absturzs vorher klären: sonst würden
+  // Sicherheitsbackup/neuer Restore auf einem inkonsistenten Stand arbeiten.
+  const recovery = await recoverInterruptedRestore(pool);
+  if (recovery.errors.length > 0) {
+    return { ok: false, error: `Absturz-Recovery unvollständig, nichts geändert: ${recovery.errors.join('; ')}` };
+  }
 
   // Sicherheitsbackup des aktuellen Stands, damit ein Einspielen rueckgaengig ist.
   const safetyBackup = createSafetyBackup ? (await createBackup(pool)).name : null;
@@ -420,6 +519,7 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
   fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
   const entries = preflight.entries.map((entry, index) => ({ ...entry, index }));
   let committed = false;
+  let crash = null; // nur für Tests: simulierter Absturz (siehe __testCrashAfter)
   try {
     for (const entry of entries) {
       const staged = path.join(stagedDir, String(entry.index));
@@ -519,16 +619,38 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
         }
       }
       // Sequence-Werte nachziehen, sonst kollidieren neue Datensaetze mit alten IDs.
-      // WICHTIG: je Tabelle mit Savepoint - eine Tabelle ohne Sequenz wuerde sonst
-      // die ganze Transaktion abbrechen (setval auf NULL), und das COMMIT scheitert
-      // mit "current transaction is aborted" - der Restore meldete dann trotzdem
-      // Fehler, nachdem die Daten schon halb geschrieben waren.
-      for (const table of existing) {
-        if (PRESERVED_TABLES.has(table)) continue;
+      // Zielgerichtet: nur tatsaechliche Serial-/Identity-Spalten mit passender
+      // Sequenz UND numerischem Typ werden gesetzt. Tabellen ohne id/Sequenz
+      // (z. B. Text-PK, Verweis-Tabelle) werden uebersprungen, statt die
+      // Transaktion per setval(NULL) abzubrechen. Frueher lief hier z. B.
+      // "COALESCE types text and integer cannot be matched" (Text-id) oder
+      // "column \"id\" does not exist" (Tabelle ohne id) - nur per Savepoint
+      // versteckt, das COMMIT war dann gefaehrdet.
+      const serialColumns = (await client.query(
+        `SELECT table_name, column_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema='public'
+           AND table_name = ANY($1::text[])
+           AND data_type IN ('integer','bigint')
+           AND (is_identity = 'YES' OR column_default ~* 'nextval')`,
+        [toClear]
+      )).rows;
+      for (const { table_name, column_name } of serialColumns) {
         await client.query('SAVEPOINT seq');
         try {
-          await client.query(`SELECT setval(pg_get_serial_sequence('public."${table}"', 'id'),
-            COALESCE((SELECT MAX(id) FROM public."${table}"), 1))`);
+          const sequence = (await client.query(
+            `SELECT pg_get_serial_sequence($1, $2) AS seq`,
+            [`public."${table_name}"`, column_name]
+          )).rows[0]?.seq;
+          if (!sequence) {
+            await client.query('RELEASE SAVEPOINT seq');
+            continue;
+          }
+          const quotedColumn = `"${String(column_name).replace(/"/g, '""')}"`;
+          await client.query(
+            `SELECT setval($1::regclass, GREATEST(COALESCE((SELECT MAX(${quotedColumn}) FROM public."${table_name}"), 1), 1))`,
+            [sequence]
+          );
           await client.query('RELEASE SAVEPOINT seq');
         } catch (_) {
           await client.query('ROLLBACK TO SAVEPOINT seq');
@@ -536,37 +658,59 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
       }
 
       // Ab hier: Dateien dauerhaft einspielen (nach der Vorpruefung, vor dem
-      // Commit). Bei einem Fehler wird die Transaktion zurueckgerollt und die
-      // ueberschriebenen Dateien aus dem Snapshot zurueckgeholt.
+      // Commit). ZUERST das Journal (Snapshot + Token) schreiben, damit ein
+      // harter Absturz nach dem Swap durch die Recovery rekonstruierbar ist.
+      const restoreToken = crypto.randomUUID();
+      writeRestoreJournal(stagedDir, {
+        version: 1,
+        token: restoreToken,
+        entries: entries.map((e) => ({ index: e.index, name: e.name, sha256: e.sha256 })),
+        snapshot
+      });
       swapFiles(stagedDir, entries);
       verifyTargets(entries);
 
-      // Commit als LETZTER schreibender Schritt: Die Dateien sind vorher
-      // gesichert und geprueft. Nach dem Commit gibt es keine Datei-Operation
-      // mehr, die einen Teil-Zustand (neue DB, alte Dateien) erzeugen koennte.
+      if (__testCrashAfter === 'swap') {
+        crash = 'swap';
+        throw new Error('__TEST_CRASH_AFTER_SWAP');
+      }
+
+      // Commit-Marker im selben Commit wie die Daten: der Marker ist der
+      // Beweis, dass der neue Stand aktiv ist. Nach dem Commit gibt es keine
+      // Datei-Operation mehr, die einen Teil-Zustand (neue DB, alte Dateien)
+      // erzeugen koennte.
+      await upsertRestoreMarker(client, restoreToken);
       await client.query('COMMIT');
       committed = true;
+
+      if (__testCrashAfter === 'commit') {
+        crash = 'commit';
+        throw new Error('__TEST_CRASH_AFTER_COMMIT');
+      }
       console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', entries.length, 'Dokumentdateien');
       return { ok: true, restored, safetyBackup, dmsFiles: { restored: entries.length, failed: [] } };
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
       // Nur VOR dem Commit zurueckspielen: Nach einem erfolgreichen Commit
       // waere ein Datei-Rollback den neuen DB-Stand mit alten Dateien
-      // kombinieren. Dann bleibt der neue Stand (DB+Dateien) und der Fehler
-      // wird als reine Abschlussmeldung gemeldet.
-      if (!committed) rollbackTargets(snapshot, stagedDir, entries);
+      // kombinieren. Ein simulierter Absturz nach dem Swap laesst die Dateien
+      // bewusst neu (die Recovery übernimmt abhängig vom Marker).
+      if (!committed && crash !== 'swap') rollbackTargets(snapshot, stagedDir, entries);
       const message = String(error.message || error).slice(0, 300);
       const isFileProblem = /Dokumentdatei|Datei|Prüfsumme|Base64|Zielpfad/.test(message);
       return {
         ok: false,
+        crash: Boolean(crash),
         partial: false,
         restored: 0,
         safetyBackup,
-        error: committed
-          ? `Die Datenbank wurde committet und die Dateien sind bereits eingespielt; der Fehler trat erst nach dem Commit auf: ${message}`
-          : isFileProblem
-            ? `Wiederherstellung abgebrochen (vor dem Commit): die urspruenglichen Dokumentdateien wurden wiederhergestellt, die Datenbank wurde nicht geaendert: ${message}`
-            : `Einspielen abgebrochen (vor dem Commit, nichts geaendert): ${message}`
+        error: crash
+          ? `Test: simulierter Absturz nach "${crash}" (DB/Dateien wie nach diesem Schritt; Recovery mit recoverInterruptedRestore aufrufen)`
+          : committed
+            ? `Die Datenbank wurde committet und die Dateien sind bereits eingespielt; der Fehler trat erst nach dem Commit auf: ${message}`
+            : isFileProblem
+              ? `Wiederherstellung abgebrochen (vor dem Commit): die urspruenglichen Dokumentdateien wurden wiederhergestellt, die Datenbank wurde nicht geaendert: ${message}`
+              : `Einspielen abgebrochen (vor dem Commit, nichts geaendert): ${message}`
       };
     } finally {
       client.release();
@@ -575,8 +719,8 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
     // Vor dem Commit oder bei einem Fehler vor der Transaktion: nichts aendern.
     return { ok: false, error: `Wiederherstellung abgebrochen, es wurde nichts geändert: ${String(error.message || error).slice(0, 300)}` };
   } finally {
-    fs.rmSync(stagedDir, { recursive: true, force: true });
+    if (!crash) fs.rmSync(stagedDir, { recursive: true, force: true });
   }
 }
 
-module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, storageTarget, BACKUP_DIR, RETENTION_DAYS };
+module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, storageTarget, BACKUP_DIR, RETENTION_DAYS, recoverInterruptedRestore };
