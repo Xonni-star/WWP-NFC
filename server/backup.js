@@ -435,6 +435,21 @@ function verifyTargets(entries) {
 // Programmfehler im normalen Pfad.
 const RESTORE_STATE_TABLE = 'wwp_restore_state';
 
+// Verbindliche Sperre gegen parallele Restore-Vorgänge. Mehrere Prozesse
+// muessen sich austauschen koennen, deshalb ein PostgreSQL Advisory Lock
+// (session-behaftet: wird beim Verbindungsabbruch automatisch freigegeben).
+// Der Namespace ist fest; der Marker wwp_restore_state (id=1) ist fuer alle
+// Restores dieselbe Ressource.
+const RESTORE_LOCK_KEYS = [0x7770, 0x5252]; // Namespace "wwp-restore"
+
+async function acquireRestoreLock(client) {
+  const result = await client.query(
+    'SELECT pg_try_advisory_lock($1::int, $2::int) AS locked',
+    RESTORE_LOCK_KEYS
+  );
+  return result.rows[0]?.locked === true;
+}
+
 function writeRestoreJournal(stagedDir, journal) {
   const target = path.join(stagedDir, 'journal.json');
   const tmp = `${target}.tmp`;
@@ -552,41 +567,64 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
   const preflight = preflightRestore(dump);
   if (!preflight.ok) return preflight;
 
-  // Reste eines vorherigen harten Absturzs vorher klären: sonst würden
-  // Sicherheitsbackup/neuer Restore auf einem inkonsistenten Stand arbeiten.
-  const recovery = await recoverInterruptedRestore(pool);
-  if (recovery.errors.length > 0) {
-    return { ok: false, error: `Absturz-Recovery unvollständig, nichts geändert: ${recovery.errors.join('; ')}` };
-  }
-
-  // Sicherheitsbackup des aktuellen Stands, damit ein Einspielen rueckgaengig ist.
-  const safetyBackup = createSafetyBackup ? (await createBackup(pool)).name : null;
-
   // Dateien vollstaendig in einen Temp-Bereich (gleiches Dateisystem wie die
   // Ablage, aber ausserhalb davon) kopieren und dort pruefen. Erst wenn ALLE
   // Dateien geprueft sind, wird die Datenbanktransaktion geoeffnet.
   const storageParent = path.dirname(dmsStorageDir());
   fs.mkdirSync(storageParent, { recursive: true }); // CI/frische Installation: Parent kann fehlen
-  const stagedDir = fs.mkdtempSync(path.join(storageParent, '.wwp-restore-'));
-  const snapshotDir = path.join(stagedDir, 'snapshot');
-  fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
-  const entries = preflight.entries.map((entry, index) => ({ ...entry, index }));
+  let stagedDir = null;
+  let snapshotDir = null;
+  let entries = [];
+  let client = null;
+  let locked = false;
+  let snapshot = [];
+  let rollbackFailed = false;
+  let transactionStarted = false;
+  let lockRejected = false;
+  let safetyBackup = null;
   let committed = false;
   let crash = null; // nur für Tests: simulierter Absturz (siehe __testCrashAfter)
   try {
+    // Verbindliche Sperre gegen parallele Restores (auch ueber mehrere
+    // Prozesse): beide nutzen denselben Marker wwp_restore_state (id=1).
+    client = await pool.connect();
+    locked = await acquireRestoreLock(client);
+    if (!locked) {
+      lockRejected = true;
+      throw new Error('Eine andere Wiederherstellung läuft bereits (Restore-Sperre). Bitte kurz warten und erneut versuchen.');
+    }
+
+    // Reste eines vorherigen harten Absturzs vorher klären: sonst würden
+    // Sicherheitsbackup/neuer Restore auf einem inkonsistenten Stand arbeiten.
+    const recovery = await recoverInterruptedRestore(pool);
+    if (recovery.errors.length > 0) {
+      return { ok: false, error: `Absturz-Recovery unvollständig, nichts geändert: ${recovery.errors.join('; ')}` };
+    }
+
+    // Sicherheitsbackup des aktuellen Stands, damit ein Einspielen rueckgaengig ist.
+    safetyBackup = createSafetyBackup ? (await createBackup(pool)).name : null;
+
+    // Staging-Verzeichnis erst NACH der Recovery: ein frisches, noch leeres
+    // Verzeichnis wuerde von der Recovery als "Restore ohne Journal" fuer
+    // gelten und wuerde gleich wieder geloescht.
+    stagedDir = fs.mkdtempSync(path.join(storageParent, '.wwp-restore-'));
+    snapshotDir = path.join(stagedDir, 'snapshot');
+    fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+    entries = preflight.entries.map((entry, index) => ({ ...entry, index }));
+
     for (const entry of entries) {
       const staged = path.join(stagedDir, String(entry.index));
       fs.writeFileSync(staged, entry.buffer, { mode: 0o600 });
     }
     verifyStaged(stagedDir, entries);
-    const snapshot = snapshotTargets(entries.map((entry) => ({ target: storageTarget(entry.name) })), snapshotDir);
+    snapshot = snapshotTargets(entries.map((entry) => ({ target: storageTarget(entry.name) })), snapshotDir);
 
-    const client = await pool.connect();
     try {
       // Wie applyStatePatch: die Anwendung verwendet einen anderen Pool als
       // pg_dump-aehnliche Werkzeuge. Sitzungsweite Einstellungen werden explizit
       // gesetzt, damit die Transaktion sicher committet wird.
       await client.query('BEGIN');
+      transactionStarted = true;
       // Diagnose: jede Anweisung mit Savepoint - der erste Fehler wird gemeldet,
       // statt die ganze Transaktion in einen abgebrochenen Zustand zu bringen.
       const guarded = async (label, sql, params) => {
@@ -743,37 +781,74 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
       console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', entries.length, 'Dokumentdateien');
       return { ok: true, restored, safetyBackup, dmsFiles: { restored: entries.length, failed: [] } };
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
       // Nur VOR dem Commit zurueckspielen: Nach einem erfolgreichen Commit
       // waere ein Datei-Rollback den neuen DB-Stand mit alten Dateien
       // kombinieren. Ein simulierter Absturz nach dem Swap laesst die Dateien
-      // bewusst neu (die Recovery übernimmt abhängig vom Marker).
-      if (!committed && crash !== 'swap') rollbackTargets(snapshot, stagedDir, entries);
-      const message = String(error.message || error).slice(0, 300);
-      const isFileProblem = /Dokumentdatei|Datei|Prüfsumme|Base64|Zielpfad/.test(message);
-      return {
-        ok: false,
-        crash: Boolean(crash),
-        partial: false,
-        restored: 0,
-        safetyBackup,
-        error: crash
-          ? `Test: simulierter Absturz nach "${crash}" (DB/Dateien wie nach diesem Schritt; Recovery mit recoverInterruptedRestore aufrufen)`
-          : committed
-            ? `Die Datenbank wurde committet und die Dateien sind bereits eingespielt; der Fehler trat erst nach dem Commit auf: ${message}`
-            : isFileProblem
-              ? `Wiederherstellung abgebrochen (vor dem Commit): die urspruenglichen Dokumentdateien wurden wiederhergestellt, die Datenbank wurde nicht geaendert: ${message}`
-              : `Einspielen abgebrochen (vor dem Commit, nichts geaendert): ${message}`
-      };
-    } finally {
-      client.release();
+      // bewusst neu (die Recovery uebernimmt abhaengig vom Marker).
+      if (transactionStarted && !committed) {
+        await client.query('ROLLBACK').catch(() => {});
+        // Nach einem simulierten Absturz vor dem Swap werden die Dateien
+        // bewusst nicht zurueckgerollt (uebernimmt die Recovery); die
+        // Datenbanktransaktion trotzdem immer beenden, sonst leakt der
+        // Pool-Client eine offene Transaktion.
+        if (crash !== 'swap') {
+          try {
+            rollbackTargets(snapshot, stagedDir, entries);
+          } catch (rollbackError) {
+            // Der Rollback ist unvollstaendig: Journal/Snapshot MUESSEN erhalten
+            // bleiben, sonst waesse der fehlgeschlagene Zustand unwiederbringlich
+            // sein (die Dateien waren bereits teilweise ausgewechselt).
+            rollbackFailed = true;
+            throw new Error(`${error.message} | Rollback der Dokumentdateien nicht vollständig: ${rollbackError.message}`);
+          }
+        }
+      }
+      throw error;
     }
   } catch (error) {
-    // Vor dem Commit oder bei einem Fehler vor der Transaktion: nichts aendern.
-    return { ok: false, error: `Wiederherstellung abgebrochen, es wurde nichts geändert: ${String(error.message || error).slice(0, 300)}` };
+    if (lockRejected) {
+      return { ok: false, error: error.message };
+    }
+    if (crash) {
+      return {
+        ok: false, crash: true, partial: false, restored: 0, safetyBackup,
+        error: `Test: simulierter Absturz nach "${crash}" (DB/Dateien wie nach diesem Schritt; Recovery mit recoverInterruptedRestore aufrufen)`
+      };
+    }
+    if (rollbackFailed) {
+      // Der Fehler ist der fehlgeschlagene Rollback: Journal/Snapshot bleiben
+      // bewusst im Staging-Verzeichnis (nicht loeschen!) und werden im Fehler
+      // genannt, damit die erneute Recovery sie findet.
+      return {
+        ok: false, partial: false, restored: 0, safetyBackup, journalDir: stagedDir,
+        error: `Wiederherstellung abgebrochen: Rollback der Dokumentdateien nicht vollständig. Die ursprünglichen Dateien wurden nicht vollständig wiederhergestellt; Journal und Snapshot bleiben unter ${stagedDir} erhalten (Recovery kann erneut versuchen). ${error.message}`
+      };
+    }
+    const message = String(error.message || error).slice(0, 300);
+    const isFileProblem = /Dokumentdatei|Datei|Prüfsumme|Base64|Zielpfad/.test(message);
+    return {
+      ok: false,
+      crash: false,
+      partial: false,
+      restored: 0,
+      safetyBackup,
+      error: committed
+        ? `Die Datenbank wurde committet und die Dateien sind bereits eingespielt; der Fehler trat erst nach dem Commit auf: ${message}`
+        : isFileProblem
+          ? `Wiederherstellung abgebrochen (vor dem Commit): die ursprünglichen Dokumentdateien wurden wiederhergestellt, die Datenbank wurde nicht geändert: ${message}`
+          : `Einspielen abgebrochen (vor dem Commit, nichts geändert): ${message}`
+    };
   } finally {
-    if (!crash) fs.rmSync(stagedDir, { recursive: true, force: true });
+    // Verbindung immer freigeben (auch bei einer abgelehnten Sperre vor dem
+    // inneren Block) und die Restore-Sperre auf dieser Verbindung lösen.
+    if (client) {
+      if (locked) await client.query('SELECT pg_advisory_unlock($1::int, $2::int)', RESTORE_LOCK_KEYS).catch(() => {});
+      client.release();
+    }
+    // Bei fehlgeschlagenem Rollback bleibt das Staging-Verzeichnis (Journal
+    // + Snapshot) erhalten - es ist der einzige Weg zur erneuten Wiederherstellung.
+    if (stagedDir && !crash && !rollbackFailed) fs.rmSync(stagedDir, { recursive: true, force: true });
   }
 }
 
-module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, storageTarget, BACKUP_DIR, RETENTION_DAYS, recoverInterruptedRestore };
+module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, storageTarget, BACKUP_DIR, RETENTION_DAYS, recoverInterruptedRestore, RESTORE_LOCK_KEYS };

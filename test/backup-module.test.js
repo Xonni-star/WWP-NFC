@@ -961,3 +961,124 @@ test('Fehler B: Datenbank nicht erreichbar bricht Recovery ab und laesst Journal
     await fx.cleanup();
   }
 });
+
+test('Fehler A (Restore-Pfad): Rollback-Fehler laesst Journal/Snapshot erhalten', async () => {
+  const base = fs.mkdtempSync('/tmp/wwp-fixA-');
+  const dmsDir = path.join(base, 'dms');
+  fs.mkdirSync(dmsDir, { recursive: true });
+  const backupDir = path.join(base, 'backups');
+  fs.mkdirSync(backupDir, { recursive: true });
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  const previousBackup = process.env.BACKUP_DIR;
+  process.env.DMS_STORAGE_DIR = dmsDir;
+  process.env.BACKUP_DIR = backupDir;
+  const item = null;
+  const marker = 'fixA-marker-' + Date.now();
+  const trigger = 'wwptest_fail_marker';
+  const table = 'wwp_restore_state';
+  const tableExisted = (await pool.query(
+    "SELECT 1 FROM pg_tables WHERE schemaname='public' AND tablename=$1", [table]
+  )).rows.length > 0;
+  let doc = null;
+  try {
+    doc = await insertDmsDocumentWithFile(dmsDir, Buffer.from('%PDF-1.4\noriginal\n%%EOF\n'));
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+
+    // Alter Stand: Marker + geänderte Datei.
+    await pool.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)',
+      [marker, 'FIX-A', JSON.stringify({ id: marker, first: 'Fix', last: 'A' })]);
+    const modified = Buffer.from('%PDF-1.4\nMODIFIED\n%%EOF\n');
+    const targetPath = path.join(dmsDir, doc.name.slice(0, 2), doc.name);
+    fs.writeFileSync(targetPath, modified, { mode: 0o600 });
+
+    // Der Commit-Schritt (Marker-Upsert) soll NACH dem Datei-Swap fehlschlagen,
+    // damit der Catch-Pfad in restoreBackup den Datei-Rollback ausloest. Der
+    // Trigger schlaeft kurz, damit der Test zwischen Swap und Commit die
+    // Ziel-Datei schreibgeschuetzt machen kann.
+    if (!tableExisted) {
+      await pool.query(`CREATE TABLE ${table} (
+        id integer PRIMARY KEY DEFAULT 1,
+        token text NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`);
+    }
+    await pool.query(`CREATE OR REPLACE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM pg_sleep(3);
+        RAISE EXCEPTION 'test marker failure';
+      END $$`);
+    await pool.query(`DROP TRIGGER IF EXISTS ${trigger} ON ${table}`);
+    await pool.query(`CREATE TRIGGER ${trigger} BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION ${trigger}()`);
+
+    const restorePromise = backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+    // Auf den Swap warten: die Datei muss bereits die Backup-Fassung haben,
+    // sonst waere der Rollback noch nicht erforderlich.
+    const swapDeadline = Date.now() + 10000;
+    while (Date.now() < swapDeadline) {
+      let swapped = false;
+      try { swapped = fs.readFileSync(targetPath).equals(doc.content); } catch { swapped = false; }
+      if (swapped) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(fs.readFileSync(targetPath).equals(doc.content), 'Swap war nicht erfolgt');
+    // Jetzt das Rueckspielen erzwingen scheitern (Ziel schreibgeschuetzt).
+    fs.chmodSync(targetPath, 0o444);
+
+    const failed = await restorePromise;
+    assert.equal(failed.ok, false, 'Rollback-Fehler muss als Fehler gemeldet werden');
+    assert.match(failed.error, /Rollback der Dokumentdateien nicht vollständig/);
+    assert.ok(failed.journalDir, 'Pfad des Journals muss im Ergebnis stehen');
+    assert.ok(fs.existsSync(path.join(failed.journalDir, 'journal.json')), 'Journal muss erhalten bleiben');
+    assert.ok(fs.existsSync(path.join(failed.journalDir, 'snapshot')), 'Snapshot muss erhalten bleiben');
+    // DB ist alt (Transaktion rollbackt), Datei ist bereits neu (Swap).
+    assert.ok(await employeeExists(marker), 'DB muss nach dem fehlgeschlagenen Restore alt sein');
+    assert.ok(fs.readFileSync(targetPath).equals(doc.content), 'Datei muss nach dem Swap die Backup-Fassung haben');
+
+    // Nach Entfernen des Triggers und Wiederherstellen der Schreibrechte:
+    // die Recovery muss aus dem erhaltenen Journal den alten Stand repair-en.
+    await pool.query(`DROP TRIGGER ${trigger} ON ${table}`);
+    fs.chmodSync(targetPath, 0o600);
+    const fixed = await backup.recoverInterruptedRestore(pool);
+    assert.equal(fixed.errors.length, 0, JSON.stringify(fixed.errors));
+    assert.ok(fixed.recovered >= 1, 'Rollback muss nach Wiederherstellung erfolgreich sein');
+    assert.ok(fs.readFileSync(targetPath).equals(modified), 'Datei muss nach dem Rollback alt sein');
+    assert.equal(restoreJournalDirs(base).length, 0, 'Journal/Snapshot muessen aufgeraeumt sein');
+  } finally {
+    await pool.query(`DROP TRIGGER IF EXISTS ${trigger} ON ${table}`).catch(() => {});
+    await pool.query(`DROP FUNCTION IF EXISTS ${trigger}()`).catch(() => {});
+    if (doc) await deleteDmsDocument(doc.docId).catch(() => {});
+    await pool.query('DELETE FROM employees WHERE id=$1', [marker]).catch(() => {});
+    if (!tableExisted) await pool.query(`DROP TABLE IF EXISTS ${table}`).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+    if (previousBackup === undefined) delete process.env.BACKUP_DIR; else process.env.BACKUP_DIR = previousBackup;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Fehler B: Parallele Restores werden durch die Advisory Lock ausgeschlossen', async () => {
+  const created = await backup.createBackup(pool);
+  const { dump } = backup.readBackup(created.name);
+  const before = await rowCounts();
+  const holder = await pool.connect();
+  try {
+    const lock = await holder.query(
+      'SELECT pg_try_advisory_lock($1::int, $2::int) AS locked',
+      backup.RESTORE_LOCK_KEYS
+    );
+    assert.equal(lock.rows[0].locked, true, 'Test konnte die Restore-Sperre nicht erwerben');
+
+    const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+    assert.equal(result.ok, false, 'Parallel Restore darf nicht erfolgen');
+    assert.match(result.error, /bereits/i, 'Konflikt muss erkennbar sein');
+    assert.deepEqual(await rowCounts(), before, 'Parallel Restore darf nichts aendern');
+
+    // Nach Freigabe laeuft ein Restore normal (Sperre ist nicht dauerhaft).
+    await holder.query('SELECT pg_advisory_unlock($1::int, $2::int)', backup.RESTORE_LOCK_KEYS);
+  } finally {
+    await holder.query('SELECT pg_advisory_unlock($1::int, $2::int)', backup.RESTORE_LOCK_KEYS).catch(() => {});
+    holder.release();
+  }
+  const retry = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+  assert.equal(retry.ok, true, retry.error);
+});

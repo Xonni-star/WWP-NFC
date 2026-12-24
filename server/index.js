@@ -438,7 +438,7 @@ app.post('/api/admin/backup/:name/restore', requireSession(true), requireCsrf, r
     // Auch ein Teilergebnis (Datenbank ok, Dateien fehlen) ist KEIN Erfolg -
     // die Oberflaeche darf keinen gruenen Haken zeigen.
     if (!result.ok) return res.status(422).json({ error: result.error, safetyBackup: result.safetyBackup,
-      partial: Boolean(result.partial), dmsFiles: result.dmsFiles || null });
+      partial: Boolean(result.partial), dmsFiles: result.dmsFiles || null, journalDir: result.journalDir || null });
     await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
       [`restore-${Date.now()}`, JSON.stringify({ kind: 'backup_restored', user: req.session.email, name: req.params.name, rows: result.restored })]);
     res.json({ ok: true, restored: result.restored, safetyBackup: result.safetyBackup });
@@ -604,6 +604,7 @@ app.get('/api/archives', requireSession(true), async (req, res, next) => {
 });
 
 const { createDmsRouter } = require('./dms/dms-router');
+const { hardenAuditTable } = require('./dms/dms-audit');
 app.use('/api/dms', createDmsRouter({
   pool,
   requireSession,
@@ -704,6 +705,16 @@ async function waitForDb() {
   if (configError) throw new Error(configError);
   await waitForDb();
   await migrate();
+  // DMS-Audit-Rechte erst NACH den Migrationen sperren: dms_audit existiert
+  // dann (Migration 013). Vorher wäre der REVOKE ein Fehler und wäre
+  // wirkungslos - genau das war der frische-Datenbank-Bug.
+  try {
+    await hardenAuditTable(pool);
+  } catch (error) {
+    // Sichtbarer Fehler, aber kein stiller Zustand: der Server startet trotzdem,
+    // der Log macht die fehlgeschlagene Sperre klar.
+    console.error('[DMS] Audit-Rechte konnten nicht gesperrt werden:', error.message);
+  }
   await seed();
   await seedTestData();
   // Absturz-Recovery nach Migrationen/Seeds, VOR dem HTTP-Listener: Ein harter

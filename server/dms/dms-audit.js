@@ -17,17 +17,42 @@ async function writeAudit(pool, { user, action, documentId = null, result = 'ok'
   }
 }
 
-// Rechte einschraenken: Normale Konten duerfen das Protokoll nicht aendern.
-// Nur der Eigentuemer der Datenbank kann das - deshalb wird zusaetzlich
-// dokumentiert, dass Loeschen nur ueber eine neue Migration erfolgen darf.
+// Berechtigungen getrennt für Tabelle und Sequenz und mit gültiger
+// PostgreSQL-Syntax. Tabelle: UPDATE/DELETE/TRUNCATE entziehen (INSERT bleibt,
+// das Protokoll wird angehängt). Sequenz: nur UPDATE (setval) entziehen -
+// USAGE (nextval) muss für die Einfüge-Rechte der App bleiben. DELETE und
+// TRUNCATE existieren für Sequenzen nicht und werden nicht verwendet.
+function quoteIdentifier(name) {
+  return String(name).split('.').map((part) => `"${part.replace(/"/g, '""')}"`).join('.');
+}
+
 async function hardenAuditTable(pool) {
-  try {
-    await pool.query('REVOKE UPDATE, DELETE, TRUNCATE ON dms_audit FROM PUBLIC');
-    await pool.query('REVOKE UPDATE, DELETE, TRUNCATE ON SEQUENCE dms_audit_id_seq FROM PUBLIC');
-  } catch (error) {
-    // In Umgebungen ohne Rechtevergabe (z. B. Testbenutzer) nicht moeglich - Hinweis statt Absturz.
-    console.warn('DMS-Audit: Rechte konnten nicht eingeschraenkt werden:', error.message.slice(0, 100));
+  const { rows } = await pool.query(
+    `SELECT to_regclass('public.dms_audit') AS table,
+            pg_get_serial_sequence('public.dms_audit', 'id') AS sequence`
+  );
+  if (!rows[0]?.table) {
+    // Tabelle existiert noch nicht (z. B. vor den Migrationen) - nichts zu tun.
+    return { ok: true, skipped: true };
   }
+  const errors = [];
+  try {
+    await pool.query('REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.dms_audit FROM PUBLIC');
+  } catch (error) {
+    errors.push(`Tabelle: ${error.message}`);
+  }
+  const sequence = rows[0].sequence;
+  if (sequence) {
+    try {
+      await pool.query(`REVOKE UPDATE ON SEQUENCE ${quoteIdentifier(sequence)} FROM PUBLIC`);
+    } catch (error) {
+      errors.push(`Sequenz: ${error.message}`);
+    }
+  }
+  if (errors.length > 0) {
+    throw new Error(`DMS-Audit-Rechte nicht vollstaendig gesperrt (${errors.join('; ')})`);
+  }
+  return { ok: true, skipped: false };
 }
 
 async function listAudit(pool, { documentId = null, limit = 100 } = {}) {

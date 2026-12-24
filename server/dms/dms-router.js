@@ -10,7 +10,7 @@ const express = require('express');
 const crypto = require('crypto');
 const storage = require('./dms-storage');
 const permissions = require('./dms-permissions');
-const { writeAudit, hardenAuditTable, listAudit } = require('./dms-audit');
+const { writeAudit, listAudit } = require('./dms-audit');
 
 function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin }) {
   const router = express.Router();
@@ -699,8 +699,9 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     } catch (err) { next(err); }
   });
 
-  // Beim ersten Start: Audit-Tabelle absichern (append-only).
-  hardenAuditTable(pool).catch(() => {});
+  // Audit-Tabelle absichern (append-only) - erfolgt in server/index.js NACH den
+  // Migrationen, nicht hier: dieser Router wird vor den Migrationen erzeugt,
+  // dms_audit existiert dann noch nicht.
 
   return router;
 }
