@@ -653,3 +653,33 @@ test('Absturz nach dem COMMIT: Recovery behält neuen DB- und Dateistand', async
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Restore mit nicht vorhandenem Ablage-Parent legt Verzeichnisse an', async () => {
+  const base = fs.mkdtempSync('/tmp/wwp-dms-parent-');
+  const srcStorage = path.join(base, 'src');
+  fs.mkdirSync(srcStorage, { recursive: true });
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  process.env.DMS_STORAGE_DIR = srcStorage; // Backup liest die Quell-Ablage
+  let item = null;
+  try {
+    item = await insertDmsDocumentWithFile(srcStorage, Buffer.from('%PDF-1.4\nparent-stand\n%%EOF\n'));
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+
+    // Ziel-Ablage existiert gar nicht (weder Wurzel noch Parent), wie auf einer
+    // frischen Installation/CI vor dem ersten Restore.
+    const dstStorage = path.join(base, 'new', 'deep', 'dms');
+    assert.equal(fs.existsSync(path.dirname(dstStorage)), false, 'Testvoraussetzung: Parent existiert nicht');
+    process.env.DMS_STORAGE_DIR = dstStorage;
+
+    const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+    assert.equal(result.ok, true, result.error);
+    assert.ok(fs.existsSync(path.join(dstStorage, item.name.slice(0, 2), item.name)), 'Datei nicht im neuen Ziel');
+    assert.equal((await pool.query('SELECT id FROM dms_documents WHERE id=$1', [item.docId])).rowCount, 1,
+      'DMS-Dokument nicht wiederhergestellt');
+  } finally {
+    if (item) await deleteDmsDocument(item.docId).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

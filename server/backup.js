@@ -514,7 +514,9 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
   // Dateien vollstaendig in einen Temp-Bereich (gleiches Dateisystem wie die
   // Ablage, aber ausserhalb davon) kopieren und dort pruefen. Erst wenn ALLE
   // Dateien geprueft sind, wird die Datenbanktransaktion geoeffnet.
-  const stagedDir = fs.mkdtempSync(path.join(path.dirname(dmsStorageDir()), '.wwp-restore-'));
+  const storageParent = path.dirname(dmsStorageDir());
+  fs.mkdirSync(storageParent, { recursive: true }); // CI/frische Installation: Parent kann fehlen
+  const stagedDir = fs.mkdtempSync(path.join(storageParent, '.wwp-restore-'));
   const snapshotDir = path.join(stagedDir, 'snapshot');
   fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
   const entries = preflight.entries.map((entry, index) => ({ ...entry, index }));
