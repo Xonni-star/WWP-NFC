@@ -34,7 +34,7 @@ async function run() {
     // Der Administrator hat laut Konzept keine Freigabe-Berechtigung, solange sie
     // nicht ausdruecklich erteilt ist. Fuer diesen Test wird sie erteilt und am
     // Ende wieder entfernt (Testdatenbank).
-    const admin = await dbOne("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    const admin = await dbOne("SELECT id FROM users WHERE email='admin@wwp-test.local'") || await dbOne("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
     await dbOne(`INSERT INTO dms_permissions (id, user_id, can_view, can_edit, can_approve, granted_by)
                  VALUES ($1,$2,true,true,true,$2) ON CONFLICT (id) DO NOTHING RETURNING id`, [`perm-test-${Date.now()}`, admin.id])
       .then(async (row) => { permissionId = row ? row.id : (await dbOne('SELECT id FROM dms_permissions WHERE user_id=$1 ORDER BY granted_at DESC LIMIT 1', [admin.id]))?.id; });

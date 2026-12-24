@@ -76,7 +76,7 @@ async function run() {
     employeeUser = { id: userId, email, employee_id: empId };
     employee = { id: empId };
     employeeId = employee.id;
-    const adminUser = await withDb(async (c) => (await c.query("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")).rows[0]);
+    const adminUser = (await withDb(async (c) => (await c.query("SELECT id FROM users WHERE email='admin@wwp-test.local' ORDER BY id LIMIT 1")).rows[0])) || (await withDb(async (c) => (await c.query("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")).rows[0]));
     permissionId = await withDb(async (c) => (await c.query(
       `INSERT INTO dms_permissions (id, user_id, employee_id, can_view, can_edit, can_approve, granted_by)
        VALUES ($1,$2,$3,true,true,true,$2) RETURNING id`, [`perm-emp-test-${Date.now()}`, adminUser.id, employeeId])).rows[0].id);

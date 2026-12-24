@@ -69,7 +69,7 @@ async function run() {
     let permId = null;
     // Bearbeiten verlangt can_edit (docs/DMS-PERMISSIONS.md): Fuer den Test wird
     // dem Administrator eine Freigabe erteilt und am Ende wieder entfernt.
-    const admin = await dbOne("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    const admin = await dbOne("SELECT id FROM users WHERE email='admin@wwp-test.local'") || await dbOne("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1");
     const perm = await dbOne(`INSERT INTO dms_permissions (id, user_id, can_view, can_edit, can_approve, granted_by)
       VALUES ($1,$2,true,true,true,$2) RETURNING id`, [`perm-api-${Date.now()}`, admin.id]);
     permId = perm?.id;

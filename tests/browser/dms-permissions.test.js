@@ -59,7 +59,7 @@ async function run() {
       assert.equal(denied.status, 403, JSON.stringify(denied.body));
 
       // 2. Freigabe erteilen (wie im Konzept: management vergibt sie).
-      const admin = await withDb(async (c) => (await c.query("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")).rows[0]);
+      const admin = (await withDb(async (c) => (await c.query("SELECT id FROM users WHERE email='admin@wwp-test.local' ORDER BY id LIMIT 1")).rows[0])) || (await withDb(async (c) => (await c.query("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1")).rows[0]));
       const permission = await withDb(async (c) => (await c.query(
         `INSERT INTO dms_permissions (id, user_id, employee_id, can_view, can_edit, granted_by)
          VALUES ($1,$2,$3,true,true,$2) RETURNING id`, [`perm-test-${Date.now()}`, admin.id, employee.id])).rows[0]);
