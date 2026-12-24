@@ -1,6 +1,6 @@
 # DMS – Abschlussbericht (Fehleranalyse, Behebung, Nachweis)
 
-Stand: 24.12.2026 · Code-Stand `386ef77` (leerer Speicher, Absturz-Recovery, Sequenzen, Staging-Parent) · dieser Bericht: Doku-Commit auf `main`
+Stand: 24.12.2026 · Code-Stand `b57015c` (leerer Speicher, Absturz-Recovery, Sequenzen, Staging-Parent) · dieser Bericht: Doku-Commit auf `main`
 Objekt: WWP-NFC / DMS-Modul von Wachtwerk Pro (Alfa Security Soft)
 
 ## 0. Zusammenfassung
@@ -34,7 +34,7 @@ Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfre
   - `restoreBackup`: Dateien werden zuerst in einen Temp-Bereich kopiert und geprüft; danach Snapshot der überschriebenen Zieldateien, Dateiwechsel, DB-Transaktion, Nachprüfung. Bei Fehlern werden die alten Dateien aus dem Snapshot zurückgeholt (nicht vorhandene Zieldateien werden gelöscht), Temp aufgeräumt, DB rollback. Ergebnis `ok:false`, `partial` nur nach tatsächlichem Commit; die API meldet das als 422.
   - Zielpfad wird über `storageTarget` gegen die DMS-Ablage geprüft (Pfad-Traversal abgeweist).
 - `server/index.js`: Restore-Ergebnis mit `ok:false`/`partial` → HTTP 422, teilweise Wiederherstellung wird nicht als Erfolg gemeldet.
-- `test/backup-module.test.js`: 5 neue Tests (abweichende Anzahl, fehlende referenzierte Datei, ungültiges Base64, falsche Prüfsumme, Rollback/kein Teil-Erfolg) → **16/16**; die 2 A/B-Tests von 24.12.2026 folgten → **18/18**; die 7 Tests aus 3c (leerer Speicher, Parent, Sequenzen, 2 Absturz-Tests, 2 Serverstart-Tests) → **25/25**.
+- `test/backup-module.test.js`: 5 neue Tests (abweichende Anzahl, fehlende referenzierte Datei, ungültiges Base64, falsche Prüfsumme, Rollback/kein Teil-Erfolg) → **16/16**; die 2 A/B-Tests von 24.12.2026 folgten → **18/18**; die 10 Tests aus 3c (leerer Speicher, Parent, Sequenzen, 2 Absturz-Tests, 2 Serverstart-Tests) → **28/28**.
 - `test/dms-security-findings.test.js`: Verhaltensprüfungen statt String-Matcher (Pfad-Auslauf, Vorprüfung ohne DB) → **7/7**.
 
 ### Verhalten vorher/nachher
@@ -50,7 +50,7 @@ Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfre
 
 ### Nachweis
 
-- Backup-Modultest **25/25** (inkl. 5 Fehler-1-Fälle, 2 A/B-Fälle aus 3b und 7 aus 3c).
+- Backup-Modultest **28/28** (inkl. 5 Fehler-1-Fälle, 2 A/B-Fälle aus 3b und 10 aus 3c).
 - Sicherheits-Findings **7/7**.
 - API-Test `dms-backup-restore` **7/7**: manipulierte Prüfsumme, fehlende referenzierte Datei, ungültiges Base64 → Upload abgelehnt (400, nichts gespeichert); gültiges Restore → Dateiinhalt/SHA-256 identisch; nur Admin/Geschäftsführung.
 - Manuell im Full-Suite-Lauf: BU-001…005 (Oberfläche) und BR-001…007 (API) grün.
@@ -77,7 +77,7 @@ Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfre
 ### Nachweis
 
 - Vollständiger Browser-Lauf: **211/211 bestanden, 0 fehlgeschlagen** (inkl. DMS 45/45).
-- Backend-Suite (CI-Job): **291/291**; Backup-/Restore-Job: **25/25**; lokale Serialsuite: **315/315** (inkl. Backup-Modul 25/25, Sicherheits-Findings 7/7).
+- Backend-Suite (CI-Job): **291/291**; Backup-/Restore-Job: **28/28**; lokale Serialsuite: **318/318** (inkl. Backup-Modul 28/28, Sicherheits-Findings 7/7).
 - Sicherheits-Check: **24/24** (einschließlich Login-Rate-Limit 429 nach 10 Fehlversuchen).
 
 ## 3. Fehler 3 – Dokumentation
@@ -97,23 +97,23 @@ Diese Punkte wurden nach der ersten Abnahme nachgeschärft; Code-Stand `d71d4a9`
 - Befund: Der Restore committete die Datenbank, danach folgte eine Datei-Kontrolle; bei Fehler dieses Pfads wurden nur die Dateien zurückgespielt → neue DB mit alten Dateien (nicht atomar, nur „partial“ deklariert).
 - Korrektur: Datei-Swap/-Verify jetzt VOR dem Commit; der Commit ist der letzte schreibende Schritt. Fehler vor dem Commit rollt Transaktion und Dateien auf den alten Stand zurück (`partial:false`). Nach dem Commit gibt es keine Datei-Operation mehr; ein dortiger Fehler (nur Abschlussmeldung) rollt keine Dateien zurück, damit kein neuer DB-Stand mit alten Dateien entsteht.
 - Test: „Restore bei Datei-Fehler vor dem Commit … DB und Dateien unverändert (kein Teilerfolg)“ — Schreibfehler im Zielverzeichnis vor dem Commit; DB-Marker und modifizierte Datei bleiben, `partial:false`.
-- Nachweis: Backup-Modul **25/25** (davon 2 A/B-Tests aus 3b und 7 weitere aus 3c); lokale Serialsuite **315/315**.
+- Nachweis: Backup-Modul **28/28** (davon 2 A/B-Tests aus 3b und 10 weitere aus 3c); lokale Serialsuite **318/318**.
 
 ### B – Fehlerhafte Bereinigung der DMS-Testdaten (`test/backup-module.test.js`)
 - Befund: `cleanupDanglingDmsDocuments` verglich Dokument-IDs mit der Menge der `storage_name`/Dateinamen — unterschiedliche Identifikatoren; dadurch wurden Dokumente mit vorhandenen Dateien gelöscht.
 - Korrektur: Nun `document_id → Set(storage_names)`; gelöscht werden nur Dokumente, bei denen mindestens eine referenzierte Datei fehlt. Gültige Dokumente mit vorhandenen Dateien bleiben unverändert.
 - Test: „Bereinigung entfernt nur Dokumente mit fehlender Datei, nicht gültige Dokumente“ — gültiges Dokument bleibt, Dokument mit fehlender Datei wird entfernt, die Version des gültigen Dokuments bleibt.
-- Hinweis zur Lokalität: Die parallele `npm test` (mehrere Testdateien, gemeinsame Testdatenbank/Ablage) kann 8 Backup-Tests durch Shared-State/Parallelität verlieren; Modul allein **25/25**, serielle Gesamtsuite **315/315**, CI-Jobs isoliert (Backend 291/291, Backup 25/25).
+- Hinweis zur Lokalität: Die parallele `npm test` (mehrere Testdateien, gemeinsame Testdatenbank/Ablage) kann 8 Backup-Tests durch Shared-State/Parallelität verlieren; Modul allein **28/28**, serielle Gesamtsuite **318/318**, CI-Jobs isoliert (Backend 291/291, Backup 28/28).
 
 ### C – Abschlussbericht vs. CI
-- Bericht korrigiert: Backend **291/291** (CI-Job, Lauf 51564489605 für d71d4a9; vorher fälschlich 306/306), Backup-/Restore-Job **25/25** (nach den neuen Tests; vorher 18/18), Browser **211/211**, lokale Serialsuite **315/315** (vorher 308/308).
+- Bericht korrigiert: Backend **291/291** (CI-Job, Lauf 51564489605 für d71d4a9; vorher fälschlich 306/306), Backup-/Restore-Job **28/28** (nach den neuen Tests; vorher 18/18), Browser **211/211**, lokale Serialsuite **318/318** (vorher 308/308).
 - Commit-Stand: nicht mehr `d40b175`/`fix/...`, sondern Code `d71d4a9` und dieser Doku-Commit auf `main`.
 - CI: nicht mehr „nicht ausgeführt/NICHT GETESTET“, sondern grün: 51557416437 (05c0c6f) und 51564489605 (d71d4a9), alle sechs Jobs success; der Doku-Commit läuft erneut.
 - Die Dokumentationsprüfung prüft primarily Dateien/Links, nicht die inhaltliche Richtigkeit; Zahlen/Commit/CI-Angaben wurden hier gegen die CI-Logs geprüft und korrigiert.
 
 ## 3c. Zweite Runde: leerer Speicher, Absturz-Recovery, Sequenzen (24.12.2026)
 
-Code-Stand `386ef77` (nach 3b; c16945b plus Staging-Parent-Fix 79b4d32 plus Serverstart-Fix 386ef77). Die 18/18 (Modul) und 308/308 (Serialsuite) aus 3b gelten für den dortigen Stand; aktuell sind es **25/25** (Modul) und **315/315** (lokale Serialsuite), die neuen Tests sind unten. CI-Lauf 51586354491 (386ef77) ist grün (alle Jobs).
+Code-Stand `b57015c` (nach 3b; c16945b plus Staging-Parent-Fix 79b4d32 plus Serverstart-Fix 386ef77 plus Recovery-Fehlerbehandlung b57015c). Die 18/18 (Modul) und 308/308 (Serialsuite) aus 3b gelten für den dortigen Stand; aktuell sind es **28/28** (Modul) und **318/318** (lokale Serialsuite), die neuen Tests sind unten. CI-Lauf 51586354491 (386ef77) ist grün (alle Jobs). CI-Lauf 51672765161 (b57015c) ist grün (alle Jobs).
 
 ### A – Restore auf komplett neuem System (leerer DMS-Speicher)
 - Befund: `swapFiles` verschobene die Dateien per `renameSync` in den Zielpfad, ohne die Ziel-Unterordner (z. B. `ab/`) anzulegen. Auf einer neuen Installation mit leerer Ablage scheiterte der Restore mit ENOENT, obwohl Datei/Backup korrekt wären.
@@ -126,6 +126,8 @@ Code-Stand `386ef77` (nach 3b; c16945b plus Staging-Parent-Fix 79b4d32 plus Serv
 - Strategie: Vor dem Swap wird ein Journal (Snapshot + Token) im Temp-Verzeichnis geschrieben (atomar), vor dem COMMIT ein Marker mit demselben Token in der DB (`wwp_restore_state`, im selben Commit wie die Daten). `recoverInterruptedRestore()` läuft vor jedem Restore (und ist exportiert): ohne/alter Marker → Commit nicht erfolgt → Dateien aus dem Snapshot zurückspielen, Reste entfernen; passender Marker → Commit erfolgt → neuen DB-/Dateistand behalten, Reste entfernen. Korrupte Journal/Rollback-Fehler führen zu „Recovery unvollständig, nichts geändert“ (kein stiller Fortschritt). Der normale Erfolgspfad räumt Journal/Staging auf.
 - Tests: „Absturz nach dem Datei-Swap vor dem Commit: Recovery stellt Dateien/DB auf den alten Stand zurück“ (DB alt, Datei neu, Recovery rollt die Datei auf den alten Stand zurück) und „Absturz nach dem COMMIT: Recovery behält neuen DB- und Dateistand“ (DB/Dateien neu, Recovery behält sie). Die Absturztrigger (`__testCrashAfter`) sind testintern.
 - Serverstart/Neustart: `recoverInterruptedRestore()` läuft in `server/index.js` nach Migrationen/Seeds und vor `app.listen()`; bei Fehlern startet der Server nicht mehr (fail closed, Exit 1), damit normale Benutzer erst nach einer erfolgreichen Recovery freigegeben werden. Tests: “Serverstart nach Absturz: Recovery läuft automatisch vor dem Listener (Neustart)” (echter Prozess-Neustart: erster Start lauscht, danach wird der Absturz nach dem Swap simuliert, der zweite Start führt die Recovery vor dem Listener aus; Datei/DB liegen danach auf dem alten Stand) und “Serverstart bei nicht reparierbarem Recovery: startet nicht (fail closed)” (kaputtes Journal → der Server beendet sich mit Exit 1 und lauscht nicht).
+
+- Fehler A/B-Korrektur: `rollbackTargets()` wirft jetzt bei einem fehlgeschlagenen oder nicht verifizierten Rückspielen (inkl. SHA-256) und lässt Journal/Snapshot erhalten (kein stiller Erfolg, keine Vernichtung der letzten Recovery-Moglichkeit). `readRestoreMarker()` unterscheidet jetzt ''Marker existiert nicht'' (0 Zeilen) von Verbindungs-, Schema-/Query- und unbekannten Fehlern; letztere brechen die Recovery ab (aborted) und lassen das Journal erhalten, statt einen eventuell committeten neuen DB-Stand zurueckzuspielen. Tests: “Fehler A: Rollback-Fehler laesst Journal/Snapshot erhalten”, “Fehler B: Schema-/Queryfehler beim Marker ...”, “Fehler B: Datenbank nicht erreichbar ...”.
 
 ### C – PostgreSQL-Sequenzfehler in den Logs
 - Befund: Die Sequenzbehandlung setzte für jede Tabelle `setval(..., MAX(id))` und ging von `id` aus; Tabellen ohne `id` („column id does not exist“) oder mit Text-id („COALESCE types text and integer cannot be matched“) erzeugten diese Fehler (nur per Savepoint versteckt, das COMMIT war dann gefährdet).
@@ -153,7 +155,7 @@ Diese Punkte sind bekannte Lücken/Arbeitsstand, nicht als in c16945b erledigt d
 | Prüfung | Ergebnis |
 |---|---|
 | Backend-Suite (CI-Job) | **291/291**, 0 fehlerhaft, 0 übersprungen |
-| Backup-Modul (Backup-Job) | **25/25** |
+| Backup-Modul (Backup-Job) | **28/28** |
 | Sicherheits-Findings | **7/7** |
 | Browser-Suite vollständig (`run-all.js`) | **211/211**, 0 fehlgeschlagen |
 | DMS-Browser (7 Gruppen) | **40/40** |
@@ -169,17 +171,17 @@ Diese Punkte sind bekannte Lücken/Arbeitsstand, nicht als in c16945b erledigt d
 | Docker-Runtime (Container starten) | nicht ausgeführt (kein Docker-CLI/Daemon in dieser Umgebung) – Konfiguration statisch geprüft |
 | GitHub-Actions-Run | **grün**: 51557416437 (05c0c6f) und 51564489605 (d71d4a9), alle sechs Jobs success; der Doku-Commit läuft erneut |
 
-Bekannte Lücken in der Prüfung (bewusst offen): externer Pentest, Docker-Runtime, umfassendere Android-Unit-Coverage (derzeit 1 Unit-Test). Die parallele lokale `npm test` kann Shared-State/Parallelität nutzen (8 Backup-Fehler); Modul allein 25/25, Serialsuite 315/315, CI-Jobs isoliert.
+Bekannte Lücken in der Prüfung (bewusst offen): externer Pentest, Docker-Runtime, umfassendere Android-Unit-Coverage (derzeit 1 Unit-Test). Die parallele lokale `npm test` kann Shared-State/Parallelität nutzen (8 Backup-Fehler); Modul allein 28/28, Serialsuite 318/318, CI-Jobs isoliert.
 
 ## 6. Statusübersicht
 
 | Punkt | Status |
 |---|---|
-| Backup/Restore Integrität (Count, Base64, SHA, referenzierte Dateien) | **BEHOBEN** (25/25 inkl. A/B, Serverstart-Tests und die Tests aus 3c, 7/7, BR-001…007; atomar: Commit letzter Schritt, Pre-Commit-Rollback, Absturz-Recovery) |
+| Backup/Restore Integrität (Count, Base64, SHA, referenzierte Dateien) | **BEHOBEN** (28/28 inkl. A/B, Serverstart-Tests, Fehler A/B-Tests und die Tests aus 3c, 7/7, BR-001…007; atomar: Commit letzter Schritt, Pre-Commit-Rollback, Absturz-Recovery) |
 | Fehlende/beschädigte/manipulierte Dateien zuverlässig erkannt | **BEHOBEN** (Upload 400, Restore 422, DB unverändert) |
 | Atomare Wiederherstellung / Rückfall bei Fehler | **BEHOBEN** (Temp, Snapshot, Rollback; kein Teil-Erfolg) |
 | DMS-Tests in CI verbindlich, Fehler → Job-Fehler | **BEHOBEN** (45/45; Remote-Runs 51557416437/51564489605 grün) |
-| Keine stillen Skips / Testanzahl = Protokoll | **BEHOBEN** (211/211, 0 skips; 291/291 CI-Backend, 25/25 Backup-Job, 315/315 lokale Serialsuite) |
+| Keine stillen Skips / Testanzahl = Protokoll | **BEHOBEN** (211/211, 0 skips; 291/291 CI-Backend, 28/28 Backup-Job, 318/318 lokale Serialsuite) |
 | Integrationstests echte API-Endpunkte | **BEHOBEN** (`dms-backup-restore`, Matrix, bestehende API-Tests) |
 | Doku auf tatsächlichen Stand | **BEHOBEN** |
 | Keine bestehenden Funktionen verloren | **BEHOBEN** (volle Browser-/Backend-Suite grün) |
