@@ -1,6 +1,6 @@
 # DMS – Abschlussbericht (Fehleranalyse, Behebung, Nachweis)
 
-Stand: 23.12.2026 · Branch `fix/dms-backup-restore-ci-docs` · Code-Stand `d40b1758ce3729b7991ffba439d48247a5332f4f` (Abnahme auf `main` über Merge)
+Stand: 24.12.2026 · Code-Stand `d71d4a9` (A/B-Fixes) · dieser Bericht: Doku-Commit auf `main`
 Objekt: WWP-NFC / DMS-Modul von Wachtwerk Pro (Alfa Security Soft)
 
 ## 0. Zusammenfassung
@@ -13,7 +13,7 @@ Die drei offenen Fehlerbereiche wurden bearbeitet und mit automatisierte Tests n
 
 Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfreigabe) mit einem neuen Matrix-Test abgedeckt, die Testisolation gefixt (Seed-Paar, Fixtures, exakte Dateinamen) und die Sicherheitsprüfung auf 24/24 gebracht.
 
-**Keine der ursprünglich genannten Anforderungen ist offen.** Bekannte Einschränkungen und nicht im Umfang der Prüfung befindliche Punkte (externer Pentest, Docker-Runtime, remote CI-Lauf) sind unten offen dokumentiert.
+**Keine der ursprünglich genannten Anforderungen ist offen.** Bekannte Einschränkungen/nicht im Umfang: externer Pentest, Docker-Runtime, umfassendere Android-Unit-Coverage. Der GitHub-Actions-Run ist grün (51557416437 für 05c0c6f, 51564489605 für d71d4a9).
 
 ## 1. Fehler 1 – Backup und DMS-Wiederherstellung
 
@@ -34,7 +34,7 @@ Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfre
   - `restoreBackup`: Dateien werden zuerst in einen Temp-Bereich kopiert und geprüft; danach Snapshot der überschriebenen Zieldateien, Dateiwechsel, DB-Transaktion, Nachprüfung. Bei Fehlern werden die alten Dateien aus dem Snapshot zurückgeholt (nicht vorhandene Zieldateien werden gelöscht), Temp aufgeräumt, DB rollback. Ergebnis `ok:false`, `partial` nur nach tatsächlichem Commit; die API meldet das als 422.
   - Zielpfad wird über `storageTarget` gegen die DMS-Ablage geprüft (Pfad-Traversal abgeweist).
 - `server/index.js`: Restore-Ergebnis mit `ok:false`/`partial` → HTTP 422, teilweise Wiederherstellung wird nicht als Erfolg gemeldet.
-- `test/backup-module.test.js`: 5 neue Tests (abweichende Anzahl, fehlende referenzierte Datei, ungültiges Base64, falsche Prüfsumme, Rollback/kein Teil-Erfolg) → **16/16**.
+- `test/backup-module.test.js`: 5 neue Tests (abweichende Anzahl, fehlende referenzierte Datei, ungültiges Base64, falsche Prüfsumme, Rollback/kein Teil-Erfolg) → **16/16**; die 2 A/B-Tests von 24.12.2026 folgten → **18/18**.
 - `test/dms-security-findings.test.js`: Verhaltensprüfungen statt String-Matcher (Pfad-Auslauf, Vorprüfung ohne DB) → **7/7**.
 
 ### Verhalten vorher/nachher
@@ -50,7 +50,7 @@ Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfre
 
 ### Nachweis
 
-- Backup-Modultest **16/16** (inkl. 5 neuer Fälle).
+- Backup-Modultest **18/18** (inkl. 5 Fehler-1-Fälle und 2 A/B-Fälle).
 - Sicherheits-Findings **7/7**.
 - API-Test `dms-backup-restore` **7/7**: manipulierte Prüfsumme, fehlende referenzierte Datei, ungültiges Base64 → Upload abgelehnt (400, nichts gespeichert); gültiges Restore → Dateiinhalt/SHA-256 identisch; nur Admin/Geschäftsführung.
 - Manuell im Full-Suite-Lauf: BU-001…005 (Oberfläche) und BR-001…007 (API) grün.
@@ -77,7 +77,7 @@ Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfre
 ### Nachweis
 
 - Vollständiger Browser-Lauf: **211/211 bestanden, 0 fehlgeschlagen** (inkl. DMS 45/45).
-- Backend-Suite: **306/306** (inkl. Backup-Modul 16/16, Sicherheits-Findings 7/7).
+- Backend-Suite (CI-Job): **291/291**; Backup-/Restore-Job: **18/18**; lokale Serialsuite: **308/308** (inkl. Backup-Modul 18/18, Sicherheits-Findings 7/7).
 - Sicherheits-Check: **24/24** (einschließlich Login-Rate-Limit 429 nach 10 Fehlversuchen).
 
 ## 3. Fehler 3 – Dokumentation
@@ -88,6 +88,28 @@ Zusätzlich wurden die Rollenkombinationen (Lesen/Bearbeiten/Freigeben, Eigenfre
 - `docs/DMS-ARCHITECTURE.md`, `docs/DMS-BACKUP-RESTORE.md`: Backup-/Restore-Ablauf und Vorprüfung konsistent beschrieben.
 
 Veraltete Aussagen (fehlende Ordner/Screenshots, alte Testzahlen, fremde Branch-Angaben) wurden entfernt; es wurden keine Funktionen, Ergebnisse oder Screenshots erfunden.
+
+## 3b. Folgekorrekturen A/B/C (24.12.2026)
+
+Diese Punkte wurden nach der ersten Abnahme nachgeschärft; Code-Stand `d71d4a9` (A/B-Fixes), dieser Bericht ist der Doku-Commit darauf.
+
+### A – Rollback nach einem Datenbank-Commit (`server/backup.js`)
+- Befund: Der Restore committete die Datenbank, danach folgte eine Datei-Kontrolle; bei Fehler dieses Pfads wurden nur die Dateien zurückgespielt → neue DB mit alten Dateien (nicht atomar, nur „partial“ deklariert).
+- Korrektur: Datei-Swap/-Verify jetzt VOR dem Commit; der Commit ist der letzte schreibende Schritt. Fehler vor dem Commit rollt Transaktion und Dateien auf den alten Stand zurück (`partial:false`). Nach dem Commit gibt es keine Datei-Operation mehr; ein dortiger Fehler (nur Abschlussmeldung) rollt keine Dateien zurück, damit kein neuer DB-Stand mit alten Dateien entsteht.
+- Test: „Restore bei Datei-Fehler vor dem Commit … DB und Dateien unverändert (kein Teilerfolg)“ — Schreibfehler im Zielverzeichnis vor dem Commit; DB-Marker und modifizierte Datei bleiben, `partial:false`.
+- Nachweis: Backup-Modul **18/18** (davon 2 neue A/B-Tests); lokale Serialsuite **308/308**.
+
+### B – Fehlerhafte Bereinigung der DMS-Testdaten (`test/backup-module.test.js`)
+- Befund: `cleanupDanglingDmsDocuments` verglich Dokument-IDs mit der Menge der `storage_name`/Dateinamen — unterschiedliche Identifikatoren; dadurch wurden Dokumente mit vorhandenen Dateien gelöscht.
+- Korrektur: Nun `document_id → Set(storage_names)`; gelöscht werden nur Dokumente, bei denen mindestens eine referenzierte Datei fehlt. Gültige Dokumente mit vorhandenen Dateien bleiben unverändert.
+- Test: „Bereinigung entfernt nur Dokumente mit fehlender Datei, nicht gültige Dokumente“ — gültiges Dokument bleibt, Dokument mit fehlender Datei wird entfernt, die Version des gültigen Dokuments bleibt.
+- Hinweis zur Lokalität: Die parallele `npm test` (mehrere Testdateien, gemeinsame Testdatenbank/Ablage) kann 8 Backup-Tests durch Shared-State/Parallelität verlieren; Modul allein **18/18**, serielle Gesamtsuite **308/308**, CI-Jobs isoliert (Backend 291/291, Backup 18/18).
+
+### C – Abschlussbericht vs. CI
+- Bericht korrigiert: Backend **291/291** (CI-Job, Lauf 51564489605 für d71d4a9; vorher fälschlich 306/306), Backup-/Restore-Job **18/18** (vorher 16/16), Browser **211/211**, lokale Serialsuite **308/308**.
+- Commit-Stand: nicht mehr `d40b175`/`fix/...`, sondern Code `d71d4a9` und dieser Doku-Commit auf `main`.
+- CI: nicht mehr „nicht ausgeführt/NICHT GETESTET“, sondern grün: 51557416437 (05c0c6f) und 51564489605 (d71d4a9), alle sechs Jobs success; der Doku-Commit läuft erneut.
+- Die Dokumentationsprüfung prüft primarily Dateien/Links, nicht die inhaltliche Richtigkeit; Zahlen/Commit/CI-Angaben wurden hier gegen die CI-Logs geprüft und korrigiert.
 
 ## 4. Sicherheitsprüfung nach den Korrekturen
 
@@ -102,8 +124,8 @@ Veraltete Aussagen (fehlende Ordner/Screenshots, alte Testzahlen, fremde Branch-
 
 | Prüfung | Ergebnis |
 |---|---|
-| Backend-Suite `npm test` | **306/306**, 0 fehlerhaft, 0 übersprungen |
-| Backup-Modul | **16/16** |
+| Backend-Suite (CI-Job) | **291/291**, 0 fehlerhaft, 0 übersprungen |
+| Backup-Modul (Backup-Job) | **18/18** |
 | Sicherheits-Findings | **7/7** |
 | Browser-Suite vollständig (`run-all.js`) | **211/211**, 0 fehlgeschlagen |
 | DMS-Browser (7 Gruppen) | **40/40** |
@@ -117,26 +139,26 @@ Veraltete Aussagen (fehlende Ordner/Screenshots, alte Testzahlen, fremde Branch-
 | YAML `.github/workflows/ci.yml` | gültig (js-yaml geparst) |
 | `docker-compose.yml` | gültig; App `DMS_STORAGE_DIR=/data/dms` mit persistenter Named Volume `wwp_data:/data` |
 | Docker-Runtime (Container starten) | nicht ausgeführt (kein Docker-CLI/Daemon in dieser Umgebung) – Konfiguration statisch geprüft |
-| GitHub-Actions-Run | nicht in dieser Umgebung ausgeführt (kein `gh`/Token); Workflow-Konfiguration validiert und reproduziert die lokalen Befehle |
+| GitHub-Actions-Run | **grün**: 51557416437 (05c0c6f) und 51564489605 (d71d4a9), alle sechs Jobs success; der Doku-Commit läuft erneut |
 
-Bekannte Lücken in der Prüfung (bewusst offen): externer Pentest, Docker-Runtime, remote CI-Lauf, umfassendere Android-Unit-Coverage (derzeit 1 Unit-Test).
+Bekannte Lücken in der Prüfung (bewusst offen): externer Pentest, Docker-Runtime, umfassendere Android-Unit-Coverage (derzeit 1 Unit-Test). Die parallele lokale `npm test` kann Shared-State/Parallelität nutzen (8 Backup-Fehler); Modul allein 18/18, Serialsuite 308/308, CI-Jobs isoliert.
 
 ## 6. Statusübersicht
 
 | Punkt | Status |
 |---|---|
-| Backup/Restore Integrität (Count, Base64, SHA, referenzierte Dateien) | **BEHOBEN** (16/16, 7/7, BR-001…007) |
+| Backup/Restore Integrität (Count, Base64, SHA, referenzierte Dateien) | **BEHOBEN** (18/18 inkl. A/B, 7/7, BR-001…007; atomar: Commit letzter Schritt, Pre-Commit-Rollback) |
 | Fehlende/beschädigte/manipulierte Dateien zuverlässig erkannt | **BEHOBEN** (Upload 400, Restore 422, DB unverändert) |
 | Atomare Wiederherstellung / Rückfall bei Fehler | **BEHOBEN** (Temp, Snapshot, Rollback; kein Teil-Erfolg) |
-| DMS-Tests in CI verbindlich, Fehler → Job-Fehler | **BEHOBEN** (45/45; Job-Konfiguration validiert, remote Run nicht hier ausgeführt) |
-| Keine stillen Skips / Testanzahl = Protokoll | **BEHOBEN** (211/211, 0 skips; 306/306, 0 skips) |
+| DMS-Tests in CI verbindlich, Fehler → Job-Fehler | **BEHOBEN** (45/45; Remote-Runs 51557416437/51564489605 grün) |
+| Keine stillen Skips / Testanzahl = Protokoll | **BEHOBEN** (211/211, 0 skips; 291/291 CI-Backend, 18/18 Backup-Job, 308/308 lokale Serialsuite) |
 | Integrationstests echte API-Endpunkte | **BEHOBEN** (`dms-backup-restore`, Matrix, bestehende API-Tests) |
 | Doku auf tatsächlichen Stand | **BEHOBEN** |
 | Keine bestehenden Funktionen verloren | **BEHOBEN** (volle Browser-/Backend-Suite grün) |
 | Keine neuen kritischen Sicherheitslücken | **BEHOBEN** (Matrix, Findings, Security-Check 24/24); externer Pentest nicht durchgeführt |
 | Ordner-Verwaltung | **TEILWEISE BEHOBEN**: API vollständig (Zuweisung/Entzug, 409/404) und UI zum Anlegen/Umbenennen/Löschen; Dokument→Ordner-Zuweisung in der Oberfläche noch nicht vorhanden |
 | Docker-Runtime / dauerhafter Speicher zur Laufzeit | **NICHT GETESTET** (Konfiguration statisch geprüft: Volume `/data/dms` persistiert) |
-| GitHub-Actions-Remote-Lauf | **NICHT GETESTET** (Konfiguration validiert; lokale Äquivalente grün) |
+| GitHub-Actions-Remote-Lauf | **GRÜN / GETESTET** (51557416437, 51564489605; Doku-Commit läuft erneut) |
 | Externer Pentest / Produktionsaudits | **NICHT GETESTET** (außerhalb des Umfangs) |
 
 ## 7. Verbleibende Risiken / Empfehlungen
@@ -144,7 +166,7 @@ Bekannte Lücken in der Prüfung (bewusst offen): externer Pentest, Docker-Runti
 - Vor produktivem Einsatz mit echten Personalakten: externer Sicherheitstest, Backup/Restore-Übung auf einer Kopie, Verschlüsselung/Entschlüsselung des Datenträgers klären, Sitzungs-/Session-Strategie nach Restore dokumentieren.
 - Ordner-Zuweisung in der Oberfläche ergänzen (API steht).
 - Volltextsuche, Office-Vorschau, Erinnerungs-Mails als bekannte Ausbaupunkte.
-- CI erst nach dem ersten Remote-Run bestätigen; die Workflow-Jobs spiegeln die lokalen Befehle (Browser-Suite inkl. DMS, `backup-module.test.js` mit eigener Postgres-Instanz).
+- CI ist bestätigt: 51557416437 und 51564489605 grün; die Workflow-Jobs spiegeln die lokalen Befehle (Browser-Suite inkl. DMS, `backup-module.test.js` mit eigener Postgres-Instanz).
 
 ## 8. Produktionsreife
 
