@@ -10,7 +10,7 @@ const path = require('path');
 const { readState, filterStateForUser, applyStatePatch, stripSecrets, scopeFor } = require('./state');
 const { sendMatrices, sendTestMail, smtpConfig } = require('./mail');
 const { getServerSettings, saveServerSettings } = require('./settings');
-const { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, RETENTION_DAYS } = require('./backup');
+const { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, RETENTION_DAYS, recoverInterruptedRestore } = require('./backup');
 const { productionConfigError } = require('./time-tracking/production-config');
 const QRCode = require('qrcode');
 const { generateTotpSecret, verifyTotp } = require('./totp');
@@ -706,5 +706,16 @@ async function waitForDb() {
   await migrate();
   await seed();
   await seedTestData();
+  // Absturz-Recovery nach Migrationen/Seeds, VOR dem HTTP-Listener: Ein harter
+  // Absturz zwischen Datei-Swap und DB-Commit würde beim Neustart sonst nicht
+  // behoben. Der Server darf normale Benutzer erst nach einer erfolgreichen
+  // Recovery freigeben (fail closed: Fehler -> kein Listen, Prozess exit 1).
+  const recovery = await recoverInterruptedRestore(pool);
+  if (recovery.errors.length > 0) {
+    throw new Error(`Absturz-Recovery unvollständig, Server startet nicht: ${recovery.errors.join('; ')}`);
+  }
+  if (recovery.recovered > 0 || recovery.kept > 0) {
+    console.log(`[backup] Absturz-Recovery: ${recovery.recovered} zurückgerollt, ${recovery.kept} beibehalten`);
+  }
   app.listen(PORT, HOST, () => console.log(`Wachtwerk Pro läuft auf http://${HOST}:${PORT}`));
 })().catch((err) => { console.error(err); process.exit(1); });

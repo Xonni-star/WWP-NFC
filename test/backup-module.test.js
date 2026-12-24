@@ -683,3 +683,154 @@ test('Restore mit nicht vorhandenem Ablage-Parent legt Verzeichnisse an', async 
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+// --- Serverstart-Neustart: Recovery vor dem Listener -------------------------
+const { spawn } = require('node:child_process');
+const net = require('node:net');
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function startServer(childEnv) {
+  const child = spawn(process.execPath, ['server/index.js'], {
+    env: childEnv, cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let log = '';
+  child.stdout.on('data', (d) => { log += d; });
+  child.stderr.on('data', (d) => { log += d; });
+  return { child, log: () => log };
+}
+
+function waitForListening(handle, port, timeoutMs = 25000) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + timeoutMs;
+    const tick = () => {
+      const sock = net.connect(port, '127.0.0.1');
+      sock.once('connect', () => { sock.destroy(); resolve(); });
+      sock.once('error', () => {
+        sock.destroy();
+        if (handle.child.exitCode !== null || handle.child.signalCode !== null) {
+          return reject(new Error(`Server beendet vor dem Lauschen (code=${handle.child.exitCode}, sig=${handle.child.signalCode})\n${handle.log()}`));
+        }
+        if (Date.now() > deadline) return reject(new Error(`Timeout auf Port ${port}\n${handle.log()}`));
+        setTimeout(tick, 100);
+      });
+    };
+    tick();
+  });
+}
+
+function waitForExit(child, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve({ code: child.exitCode, signal: child.signalCode });
+    const t = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('Timeout auf Server-Exit')); }, timeoutMs);
+    child.once('exit', (code, signal) => { clearTimeout(t); resolve({ code, signal }); });
+  });
+}
+
+function stopServer(child) {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    const t = setTimeout(() => child.kill('SIGKILL'), 5000);
+    child.once('exit', () => { clearTimeout(t); resolve(); });
+    child.kill('SIGTERM');
+  });
+}
+
+function serverEnv(port, dmsDir, backupDir) {
+  return {
+    ...process.env, ...env,
+    PORT: String(port), HOST: '127.0.0.1',
+    DMS_STORAGE_DIR: dmsDir, BACKUP_DIR: backupDir,
+    SEED_TEST_DATA: 'false', NODE_ENV: 'test'
+  };
+}
+
+test('Serverstart nach Absturz: Recovery läuft automatisch vor dem Listener (Neustart)', async () => {
+  const base = fs.mkdtempSync('/tmp/wwp-server-restart-');
+  const dmsDir = path.join(base, 'dms');
+  const backupDir = path.join(base, 'backups');
+  fs.mkdirSync(dmsDir, { recursive: true });
+  fs.mkdirSync(backupDir, { recursive: true });
+  const port = await freePort();
+  const childEnv = serverEnv(port, dmsDir, backupDir);
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  const previousBackup = process.env.BACKUP_DIR;
+  let first = null;
+  let second = null;
+  let item = null;
+  const marker = 'server-restart-' + Date.now();
+  try {
+    // Erster Start: migriert/seedet und lauscht (noch kein Absturz).
+    process.env.DMS_STORAGE_DIR = dmsDir;
+    process.env.BACKUP_DIR = backupDir;
+    first = startServer(childEnv);
+    await waitForListening(first, port);
+
+    // Absturz nach dem Datei-Swap vor dem Commit simulieren (DB alt, Datei neu, Journal an).
+    item = await insertDmsDocumentWithFile(dmsDir, Buffer.from('%PDF-1.4\noriginal\n%%EOF\n'));
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+    await pool.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)',
+      [marker, 'SERVER-RESTART', JSON.stringify({ id: marker, first: 'Server', last: 'Restart' })]);
+    const modified = Buffer.from('%PDF-1.4\nMODIFIED\n%%EOF\n');
+    const targetPath = path.join(dmsDir, item.name.slice(0, 2), item.name);
+    fs.writeFileSync(targetPath, modified, { mode: 0o600 });
+    const crashed = await backup.restoreBackup(pool, dump, { createSafetyBackup: false, __testCrashAfter: 'swap' });
+    assert.equal(crashed.ok, false, 'simulierter Absturz darf nicht als Erfolg gelten');
+    assert.equal(crashed.crash, true, 'Crash-Marker fehlt');
+    assert.ok(await employeeExists(marker), 'DB darf nach dem Absturz vor dem Commit alt sein');
+
+    // Neustart: die Recovery MUSS vor dem Listener laufen.
+    await stopServer(first.child);
+    first = null;
+    second = startServer(childEnv);
+    await waitForListening(second, port);
+    assert.ok(second.log().includes('Absturz-Recovery'), `Recovery-Log fehlt:\n${second.log()}`);
+    assert.ok(second.log().includes('zurückgerollt'), `Recovery hat nichts zurückgerollt:\n${second.log()}`);
+    // Nach dem Neustart: Datei auf den alten Stand (Snapshot B), DB alt (Marker), Server lauscht.
+    assert.ok(fs.readFileSync(targetPath).equals(modified), 'Datei muss nach dem Recovery alt stehen');
+    assert.ok(await employeeExists(marker), 'DB muss nach dem Recovery alt sein');
+  } finally {
+    if (second) await stopServer(second.child);
+    if (first) await stopServer(first.child);
+    if (item) await deleteDmsDocument(item.docId).catch(() => {});
+    await pool.query('DELETE FROM employees WHERE id=$1', [marker]).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+    if (previousBackup === undefined) delete process.env.BACKUP_DIR; else process.env.BACKUP_DIR = previousBackup;
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Serverstart bei nicht reparierbarem Recovery: startet nicht (fail closed)', async () => {
+  const base = fs.mkdtempSync('/tmp/wwp-server-fail-');
+  const dmsDir = path.join(base, 'dms');
+  const backupDir = path.join(base, 'backups');
+  fs.mkdirSync(dmsDir, { recursive: true });
+  fs.mkdirSync(backupDir, { recursive: true });
+  // Kaputtes Journal in der Ablage-Wurzel: Recovery kann den Stand nicht reparieren.
+  fs.mkdirSync(path.join(base, '.wwp-restore-corrupt'), { recursive: true });
+  fs.writeFileSync(path.join(base, '.wwp-restore-corrupt', 'journal.json'), '{ not json');
+  const port = await freePort();
+  const childEnv = serverEnv(port, dmsDir, backupDir);
+  let child = null;
+  try {
+    child = startServer(childEnv);
+    const result = await waitForExit(child.child, 20000);
+    assert.notEqual(result.code, 0, `Server soll bei fehlgeschlagener Recovery nicht laufen (code=${result.code})\n${child.log()}`);
+    assert.ok(child.log().includes('Absturz-Recovery'), `Fail-closed-Meldung fehlt:\n${child.log()}`);
+    assert.ok(child.log().includes('startet nicht'), `Fail-closed-Meldung fehlt:\n${child.log()}`);
+  } finally {
+    if (child) await stopServer(child.child);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
