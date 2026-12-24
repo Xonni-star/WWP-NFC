@@ -134,6 +134,11 @@ Code-Stand `b57015c` (nach 3b; c16945b plus Staging-Parent-Fix 79b4d32 plus Serv
 - Korrektur: Vor dem Setzen werden die Serial-/Identity-Spalten über `information_schema.columns` (numerisch integer/bigint und `is_identity='YES'` oder Default `nextval`) ermittelt; nur diese mit `pg_get_serial_sequence` werden per `setval` fortgesetzt. Tabellen ohne passende Sequenz/Text-ID werden übersprungen, statt die Transaktion zu belasten; Savepoints bleiben als Sicherheitsnetz.
 - Test: „Sequenzbehandlung: Text-PK ohne Sequenz und Serial-Tabelle werden getrennt behandelt“ – Text-PK- und Serial-Tabelle im Backup/Restore, danach läuft der nächste Serial-Insert ohne Kollisionsfehler; die Restore-Fehler „COALESCE ...“/„column id ...“ treten nicht mehr auf (CI-Logs).
 
+### d – UI-Legende Dienstplanung: Duplikate nach Diensttausch (24.12.2026)
+- Befund: Im Januar-Plan (1.–2.1.2027) erzeugte der Diensttausch Schichten mit inkonsistenten Labels (`"GT Tagdienst"` vs. `"Tagdienst"`, `"GN Nachtdienst"` vs. `"GN Nachtdienst"`). Die Legende deduplizierte nach `code|label|start|end` und zeigte deshalb doppelt (`GT GT Tagdienst`, `GN GN Nachtdienst`), während die Coverage-Zeilen korrekt nach `code|start|end` deduplizieren.
+- Korrektur (`public/main-app.js`): Die Legenden-Logik ist in die pure Funktion `buildLegendModels(models)` ausgelagert und dedupliziert jetzt nach `code|start|end`; das Label wird normalisiert (führender Code-Präfix wie `GT ` entfernt). So bleibt je Schichtmodell eine Zeile (`GT Tagdienst`, `GN Nachtdienst`, …), spezifische Modelle (`GT1`/`GT2`/`GN1`/`GN2` im Dezember) bleiben erhalten.
+- Test: `test/legend-dedupe.test.js` (3 Tests: Dedupe/Normalisierung, Erhalt der `GT1`/`GT2`/`GN1`/`GN2`, Code-Prefix) – grün. Prod-Verifikation: Januar 2027 zeigt `GT Tagdienst` / `GN Nachtdienst` je einmal ohne `GT GT`/`GN GN`; Dezember 2026 zeigt `GT1`/`GT2`/`GN1`/`GN2` sauber.
+
 ### Weiterhin offen (nicht in c16945b umgesetzt)
 - Docker-Runtime mit echtem Container-Neustart und anschließendem DMS-Restore (nur Konfiguration/Äquivalent getestet).
 - Externer Sicherheitstest (steht aus).
