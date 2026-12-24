@@ -834,3 +834,130 @@ test('Serverstart bei nicht reparierbarem Recovery: startet nicht (fail closed)'
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+// --- Fehler A/B: Rollback-Fehler und Marker-DB-Fehler -------------------------
+const { Pool } = require('../node_modules/pg');
+
+function restoreJournalDirs(base) {
+  return fs.readdirSync(base).filter((n) => n.startsWith('.wwp-restore-'));
+}
+
+function hasRestoreJournal(base) {
+  return restoreJournalDirs(base).some((n) => fs.existsSync(path.join(base, n, 'journal.json')));
+}
+
+// Aufbau eines unterbrochenen Restore (Absturz nach dem Swap, vor dem Commit):
+// DB alt (Marker), Datei neu (Backup-Fassung), Journal/Snapshot an.
+async function interruptedRestoreFixture() {
+  const base = fs.mkdtempSync('/tmp/wwp-fix-');
+  const dmsDir = path.join(base, 'dms');
+  fs.mkdirSync(dmsDir, { recursive: true });
+  const backupDir = fs.mkdtempSync('/tmp/wwp-fix-backup-');
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  const previousBackup = process.env.BACKUP_DIR;
+  process.env.DMS_STORAGE_DIR = dmsDir;
+  process.env.BACKUP_DIR = backupDir;
+  const item = await insertDmsDocumentWithFile(dmsDir, Buffer.from('%PDF-1.4\noriginal\n%%EOF\n'));
+  const created = await backup.createBackup(pool);
+  const { dump } = backup.readBackup(created.name);
+  const marker = 'fix-marker-' + Date.now();
+  await pool.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)',
+    [marker, 'FIX-MARKER', JSON.stringify({ id: marker, first: 'Fix', last: 'Marker' })]);
+  const modified = Buffer.from('%PDF-1.4\nMODIFIED\n%%EOF\n');
+  const targetPath = path.join(dmsDir, item.name.slice(0, 2), item.name);
+  fs.writeFileSync(targetPath, modified, { mode: 0o600 });
+  const crashed = await backup.restoreBackup(pool, dump, { createSafetyBackup: false, __testCrashAfter: 'swap' });
+  assert.equal(crashed.ok, false, 'simulierter Absturz darf nicht als Erfolg gelten');
+  assert.equal(crashed.crash, true, 'Crash-Marker fehlt');
+  assert.ok(await employeeExists(marker), 'DB muss nach dem Absturz vor dem Commit alt sein');
+  assert.ok(fs.readFileSync(targetPath).equals(item.content), 'Datei muss neu (Backup-Fassung) sein');
+  return {
+    base, dmsDir, backupDir, targetPath, modified, item, marker,
+    cleanup: async () => {
+      await deleteDmsDocument(item.docId).catch(() => {});
+      await pool.query('DELETE FROM employees WHERE id=$1', [marker]).catch(() => {});
+      if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+      if (previousBackup === undefined) delete process.env.BACKUP_DIR; else process.env.BACKUP_DIR = previousBackup;
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  };
+}
+
+test('Fehler A: Rollback-Fehler laesst Journal/Snapshot erhalten (kein stiller Erfolg)', async () => {
+  const fx = await interruptedRestoreFixture();
+  try {
+    // Rückspielen erzwingt scheitern: Ziel-Datei schreibgeschuetzt.
+    fs.chmodSync(fx.targetPath, 0o444);
+    const failed = await backup.recoverInterruptedRestore(pool);
+    assert.ok(failed.errors.length > 0, 'Rollback-Fehler muss gemeldet werden');
+    assert.equal(failed.aborted, false, 'Rollback-Fehler ist kein Marker-Fatal');
+    assert.ok(hasRestoreJournal(fx.base), 'Journal/Snapshot muessen nach Rollback-Fehler erhalten bleiben');
+    assert.ok(fs.readFileSync(fx.targetPath).equals(fx.item.content), 'Datei darf bei fehlgeschlagenem Rollback nicht alt sein');
+
+    // Nach Wiederherstellung der Rechte: Recovery erfolgreich und raeumt auf.
+    fs.chmodSync(fx.targetPath, 0o600);
+    const fixed = await backup.recoverInterruptedRestore(pool);
+    assert.equal(fixed.errors.length, 0, JSON.stringify(fixed.errors));
+    assert.ok(fixed.recovered >= 1, 'Rollback muss erfolgreich sein');
+    assert.ok(fs.readFileSync(fx.targetPath).equals(fx.modified), 'Datei muss nach erfolgreichem Rollback alt sein');
+    assert.equal(restoreJournalDirs(fx.base).length, 0, 'Journal/Snapshot muessen aufgeraeumt sein');
+  } finally {
+    await fx.cleanup();
+  }
+});
+
+test('Fehler B: Schema-/Queryfehler beim Marker wird nicht als fehlender Marker behandelt', async () => {
+  const fx = await interruptedRestoreFixture();
+  const table = 'wwp_restore_state';
+  const renamed = `${table}_bak_${Date.now()}`;
+  try {
+    await pool.query(`ALTER TABLE ${table} RENAME TO ${renamed}`);
+    const failed = await backup.recoverInterruptedRestore(pool);
+    assert.ok(failed.errors.length > 0, 'Schemafehler muss gemeldet werden');
+    assert.equal(failed.aborted, true, 'Recovery muss bei Schemafehler abbrechen');
+    assert.ok(hasRestoreJournal(fx.base), 'Journal muss nach Schemafehler erhalten bleiben');
+    assert.ok(fs.readFileSync(fx.targetPath).equals(fx.item.content), 'Datei darf nicht zurueckgerollt werden');
+
+    // Tabelle zurueckstellen: Journal ist weiterhin nutzbar.
+    await pool.query(`ALTER TABLE ${renamed} RENAME TO ${table}`);
+    const fixed = await backup.recoverInterruptedRestore(pool);
+    assert.equal(fixed.errors.length, 0, JSON.stringify(fixed.errors));
+    assert.ok(fixed.recovered >= 1, 'Rollback nach Wiederherstellung muss erfolgreich sein');
+    assert.ok(fs.readFileSync(fx.targetPath).equals(fx.modified), 'Datei muss nach Rollback alt sein');
+    assert.equal(restoreJournalDirs(fx.base).length, 0, 'Journal muessen aufgeraeumt sein');
+  } finally {
+    const { rows } = await pool.query(
+      `SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'wwp_restore_state%'`
+    ).catch(() => ({ rows: [] }));
+    for (const row of rows) {
+      if (row.tablename !== table) await pool.query(`ALTER TABLE "${row.tablename}" RENAME TO ${table}`).catch(() => {});
+    }
+    await fx.cleanup();
+  }
+});
+
+test('Fehler B: Datenbank nicht erreichbar bricht Recovery ab und laesst Journal erhalten', async () => {
+  const fx = await interruptedRestoreFixture();
+  let badPool = null;
+  try {
+    const port = await freePort(); // frei, danach geschlossen -> Verbindung wird abgelehnt
+    const url = new URL(env.DATABASE_URL);
+    url.port = String(port);
+    badPool = new Pool({ connectionString: url.toString() });
+    const failed = await backup.recoverInterruptedRestore(badPool);
+    assert.ok(failed.errors.length > 0, 'Verbindungsfehler muss gemeldet werden');
+    assert.equal(failed.aborted, true, 'Recovery muss bei Verbindungsfehler abbrechen');
+    assert.ok(hasRestoreJournal(fx.base), 'Journal muss bei Verbindungsfehler erhalten bleiben');
+    assert.ok(fs.readFileSync(fx.targetPath).equals(fx.item.content), 'Datei darf bei Verbindungsfehler nicht zurueckgerollt werden');
+
+    // Mit gueltiger DB: Journal ist weiterhin nutzbar.
+    const fixed = await backup.recoverInterruptedRestore(pool);
+    assert.equal(fixed.errors.length, 0, JSON.stringify(fixed.errors));
+    assert.ok(fixed.recovered >= 1, 'Rollback nach Wiederherstellung muss erfolgreich sein');
+    assert.ok(fs.readFileSync(fx.targetPath).equals(fx.modified), 'Datei muss nach Rollback alt sein');
+    assert.equal(restoreJournalDirs(fx.base).length, 0, 'Journal muessen aufgeraeumt sein');
+  } finally {
+    if (badPool) await badPool.end().catch(() => {});
+    await fx.cleanup();
+  }
+});

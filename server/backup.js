@@ -333,17 +333,32 @@ function snapshotTargets(targets, snapshotDir) {
 }
 
 function rollbackTargets(snapshot, stagedDir, entries) {
+  const failures = [];
   for (const item of [...snapshot].reverse()) {
     try {
       if (item.existed) {
-        if (item.backup && fs.existsSync(item.backup)) fs.copyFileSync(item.backup, item.target);
+        if (!item.backup || !fs.existsSync(item.backup)) {
+          throw new Error(`Snapshot der alten Datei fehlt (${item.target.slice(0, 40)})`);
+        }
+        fs.copyFileSync(item.backup, item.target);
+        // Nach dem Rückspielen verifizieren: nur bei exakt der alten Fassung
+        // darf das Journal/Snapshot gelöscht werden.
+        if (sha256(fs.readFileSync(item.target)) !== sha256(fs.readFileSync(item.backup))) {
+          throw new Error(`Rückkopie verifiziert nicht (${item.target.slice(0, 40)})`);
+        }
       } else if (fs.existsSync(item.target)) {
         fs.unlinkSync(item.target); // war vorher nicht da -> nicht liegen lassen
       }
-    } catch (_) { // Der Sicherheitsbackup des alten Stands bleibt als Notfall.
+    } catch (error) {
+      failures.push(`${item.target}: ${error.message}`);
     }
   }
-  // Reste der Verschiebung aufräumen (falls ein Rename partiell erfolgte).
+  if (failures.length > 0) {
+    // Kein stiller Erfolg: Journal/Snapshot bleiben für einen erneuten Versuch
+    // bzw. die manuelle Wiederherstellung erhalten.
+    throw new Error(`Rollback nicht vollständig (${failures.length} Datei(en)): ${failures.join('; ')}`);
+  }
+  // Reste der Verschiebung erst nach vollständigem erfolgreichem Rollback aufräumen.
   for (const entry of entries) {
     const staged = path.join(stagedDir, String(entry.index));
     if (fs.existsSync(staged)) fs.unlinkSync(staged);
@@ -440,21 +455,45 @@ async function upsertRestoreMarker(client, token) {
   );
 }
 
-async function readRestoreMarker(pool) {
-  try {
-    return (await pool.query(`SELECT token FROM ${RESTORE_STATE_TABLE} WHERE id=1`)).rows[0]?.token || null;
-  } catch (_) {
-    return null; // Tabelle existiert noch nicht -> kein Commit-Marker
+function markerReadError(error) {
+  const message = error?.message || String(error);
+  const code = error?.code;
+  const connectionCodes = new Set([
+    'ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'EAI_AGAIN',
+    'EADDRNOTAVAIL', 'EHOSTUNREACH', 'ENETUNREACH', 'EREMOTEHOST', 'ENETDOWN'
+  ]);
+  if (connectionCodes.has(code) || /connect (ECONNREFUSED|ETIMEDOUT|ENOTFOUND|ECONNRESET)|Unable to connect|Connection (refused|terminated)|not reachable|server closed the connection/i.test(message)) {
+    return new Error(`Datenbank für den Recovery-Marker nicht erreichbar (${message}); Journal bleibt erhalten`);
   }
+  if ((typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) || error?.severity || error?.routine) {
+    return new Error(`Recovery-Marker-Abfrage fehlerhaft (Schema/Query${code ? `, SQLSTATE ${code}` : ''}: ${message}); Journal bleibt erhalten`);
+  }
+  return new Error(`Recovery-Marker-Abfrage fehlgeschlagen (${message}); Journal bleibt erhalten`);
+}
+
+async function readRestoreMarker(pool) {
+  let result;
+  try {
+    result = await pool.query(`SELECT token FROM ${RESTORE_STATE_TABLE} WHERE id=1`);
+  } catch (error) {
+    // Nur „0 Zeilen“ (Marker existiert wirklich nicht) ist kein Fehler.
+    // Verbindungs-, Schema- oder Queryfehler dürfen NICHT als fehlender
+    // Marker gelten - sonst würde ein evtl. bereits committeter neuer DB-Stand
+    // fälschlich zurückgerollt. Diese Fehler brechen die Recovery ab und
+    // lassen das Journal erhalten.
+    throw markerReadError(error);
+  }
+  return result.rows[0]?.token || null;
 }
 
 async function recoverInterruptedRestore(pool) {
   const parent = path.dirname(dmsStorageDir());
-  if (!fs.existsSync(parent)) return { recovered: 0, kept: 0, errors: [] };
+  if (!fs.existsSync(parent)) return { recovered: 0, kept: 0, errors: [], aborted: false };
   const dirs = fs.readdirSync(parent, { withFileTypes: true })
     .filter((d) => d.isDirectory() && d.name.startsWith('.wwp-restore-'));
   let recovered = 0;
   let kept = 0;
+  let aborted = false;
   const errors = [];
   for (const d of dirs) {
     const stagedDir = path.join(parent, d.name);
@@ -471,7 +510,17 @@ async function recoverInterruptedRestore(pool) {
       errors.push(`${d.name}: Journal nicht lesbar (${error.message})`);
       continue; // nicht löschen: Beweis/Notfall bleibt erhalten
     }
-    const marker = await readRestoreMarker(pool);
+    let marker;
+    try {
+      marker = await readRestoreMarker(pool);
+    } catch (error) {
+      // Fatal (DB nicht erreichbar / Abfrage oder Schema fehlerhaft): abbrechen
+      // und alle Journals behalten - kein stiller Rollback auf einen bereits
+      // committeten neuen DB-Stand.
+      errors.push(`${d.name}: ${error.message}`);
+      aborted = true;
+      break;
+    }
     if (marker && marker === journal.token) {
       // Commit erfolgte (DB neu, Dateien neu): neuen Stand behalten.
       fs.rmSync(stagedDir, { recursive: true, force: true });
@@ -483,11 +532,13 @@ async function recoverInterruptedRestore(pool) {
         fs.rmSync(stagedDir, { recursive: true, force: true });
         recovered += 1;
       } catch (error) {
+        // rollbackTargets wirft bei einem unvollständigen Rollback (inkl.
+        // Prüfsummen-Verifikation); Journal/Snapshot bleiben erhalten.
         errors.push(`${d.name}: Rollback fehlgeschlagen (${error.message})`);
       }
     }
   }
-  return { recovered, kept, errors };
+  return { recovered, kept, errors, aborted };
 }
 
 // Nimmt eine hochgeladene Backup-Datei an. Geprueft wird VOR dem Speichern:
