@@ -54,25 +54,33 @@ const pool = new (require('../node_modules/pg').Pool)({ connectionString: env.DA
 // nicht mehr in der Ablage liegen. Ein Backup muss eine konsistente DMS-Menge
 // sichern - solche verwaisten Verweise werden hier entfernt, bevor geprüft
 // wird. Sie sind Testdaten ohne nutzbare Datei.
+// Dokument-ID -> referenzierte Dateinamen. WICHTIG: Dokument-IDs und
+// storage_names sind verschiedene Identifikatoren und duerfen nicht
+// vermischt werden (sonst wurden gueltige Dokumente fälschlich geloescht).
+// Entfernt werden nur Dokumente, die mindestens eine referenzierte Datei
+// nicht mehr in der Testablage haben.
 async function cleanupDanglingDmsDocuments() {
   const storageDir = process.env.DMS_STORAGE_DIR;
   if (!storageDir) return;
-  const { rows } = await pool.query('SELECT storage_name FROM dms_document_versions');
-  const existing = new Set(rows.map((row) => row.storage_name).filter((name) => {
-    if (!name) return false;
-    return fs.existsSync(path.join(storageDir, name.slice(0, 2), name));
-  }));
-  const { rows: dangling } = await pool.query(
-    'SELECT DISTINCT document_id FROM dms_document_versions WHERE storage_name IS NOT NULL AND storage_name <> \'\''
+  const { rows } = await pool.query(
+    'SELECT document_id, storage_name FROM dms_document_versions WHERE storage_name IS NOT NULL AND storage_name <> \'\''
   );
-  const ids = dangling.map((row) => row.document_id).filter((id) => !existing.has(id));
-  if (!ids.length) return;
-  await pool.query('DELETE FROM dms_audit WHERE document_id = ANY($1::text[])', [ids]);
-  await pool.query('DELETE FROM dms_document_tags WHERE document_id = ANY($1::text[])', [ids]);
-  await pool.query('DELETE FROM dms_approvals WHERE document_id = ANY($1::text[])', [ids]);
-  await pool.query('DELETE FROM dms_document_versions WHERE document_id = ANY($1::text[])', [ids]);
-  await pool.query('DELETE FROM dms_documents WHERE id = ANY($1::text[])', [ids]);
-  console.log(`backup-module: ${ids.length} DMS-Dokument(e) ohne Datei in der Testablage entfernt`);
+  const filesByDocument = new Map();
+  for (const row of rows) {
+    if (!filesByDocument.has(row.document_id)) filesByDocument.set(row.document_id, new Set());
+    filesByDocument.get(row.document_id).add(row.storage_name);
+  }
+  const exists = (name) => fs.existsSync(path.join(storageDir, name.slice(0, 2), name));
+  const dangling = [...filesByDocument.entries()]
+    .filter(([, names]) => [...names].some((name) => !exists(name)))
+    .map(([documentId]) => documentId);
+  if (!dangling.length) return;
+  await pool.query('DELETE FROM dms_audit WHERE document_id = ANY($1::text[])', [dangling]);
+  await pool.query('DELETE FROM dms_document_tags WHERE document_id = ANY($1::text[])', [dangling]);
+  await pool.query('DELETE FROM dms_approvals WHERE document_id = ANY($1::text[])', [dangling]);
+  await pool.query('DELETE FROM dms_document_versions WHERE document_id = ANY($1::text[])', [dangling]);
+  await pool.query('DELETE FROM dms_documents WHERE id = ANY($1::text[])', [dangling]);
+  console.log(`backup-module: ${dangling.length} DMS-Dokument(e) mit fehlender Datei entfernt`);
 }
 
 test.before(async () => { await cleanupDanglingDmsDocuments(); });
@@ -318,6 +326,92 @@ test('Backup enthält die tatsächliche Anzahl der DMS-Dateien', async () => {
     for (const item of made) await deleteDmsDocument(item.docId);
   } finally {
     delete process.env.DMS_STORAGE_DIR;
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+});
+
+test('Bereinigung entfernt nur Dokumente mit fehlender Datei, nicht gueltige Dokumente', async () => {
+  const storageDir = fs.mkdtempSync('/tmp/wwp-dms-cleanup-');
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  process.env.DMS_STORAGE_DIR = storageDir;
+  let present = null;
+  let missing = null;
+  try {
+    present = await insertDmsDocumentWithFile(storageDir, Buffer.from('%PDF-1.4\\nbehalten\\n%%EOF\\n'));
+
+    // Dokument mit referenzierter Datei, die nicht existiert.
+    const user = (await pool.query('SELECT id FROM users ORDER BY id LIMIT 1')).rows[0];
+    missing = {
+      docId: 'doc-test-missing-' + require('crypto').randomUUID(),
+      name: require('crypto').randomUUID()
+    };
+    await pool.query(
+      `INSERT INTO dms_documents (id, titel, beschreibung, status, current_version, created_by)
+       VALUES ($1,'Missing-Test','','entwurf',1,$2)`,
+      [missing.docId, user?.id || null]
+    );
+    await pool.query(
+      `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256)
+       VALUES ($1,$2,1,'missing.pdf',$3,'application/pdf',1,$4)`,
+      ['ver-test-missing-' + require('crypto').randomUUID(), missing.docId, missing.name, sha256Hex(Buffer.from('x'))]
+    );
+
+    await cleanupDanglingDmsDocuments();
+
+    const presentAlive = (await pool.query('SELECT id FROM dms_documents WHERE id=$1', [present.docId])).rowCount === 1;
+    const missingGone = (await pool.query('SELECT id FROM dms_documents WHERE id=$1', [missing.docId])).rowCount === 0;
+    assert.equal(presentAlive, true, 'Dokument mit vorhandener Datei darf nicht geloescht werden');
+    assert.equal(missingGone, true, 'Dokument mit fehlender Datei wird entfernt');
+    const presentVersion = (await pool.query(
+      'SELECT COUNT(*)::int AS n FROM dms_document_versions WHERE document_id=$1', [present.docId]
+    )).rows[0].n;
+    assert.equal(presentVersion, 1, 'Version des gueltigen Dokuments darf nicht entfernt werden');
+  } finally {
+    if (present) await deleteDmsDocument(present.docId).catch(() => {});
+    if (missing) await deleteDmsDocument(missing.docId).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+});
+
+test('Restore bei Datei-Fehler vor dem Commit laesst DB und Dateien unveraendert (kein Teilerfolg)', async () => {
+  const storageDir = fs.mkdtempSync('/tmp/wwp-dms-atomic-');
+  const previousStorage = process.env.DMS_STORAGE_DIR;
+  process.env.DMS_STORAGE_DIR = storageDir;
+  let item = null;
+  const marker = 'atomic-marker-' + Date.now();
+  try {
+    item = await insertDmsDocumentWithFile(storageDir, Buffer.from('%PDF-1.4\\noriginal\\n%%EOF\\n'));
+    const created = await backup.createBackup(pool);
+    const { dump } = backup.readBackup(created.name);
+
+    // Nach dem Backup aendern: DB-Marker und Dateiinhalt.
+    await pool.query('INSERT INTO employees (id, number, data) VALUES ($1,$2,$3)',
+      [marker, 'ATOMIC', JSON.stringify({ id: marker, first: 'Atomic', last: 'Marker' })]);
+    const modified = Buffer.from('%PDF-1.4\\nMODIFIED\\n%%EOF\\n');
+    const targetDir = path.join(storageDir, item.name.slice(0, 2));
+    fs.writeFileSync(path.join(targetDir, item.name), modified, { mode: 0o600 });
+
+    // Zielverzeichnis schreibgeschuetzt: der Datei-Swap vor dem Commit scheitert.
+    fs.chmodSync(targetDir, 0o555);
+    try {
+      const countsBefore = await rowCounts();
+      const result = await backup.restoreBackup(pool, dump, { createSafetyBackup: false });
+      assert.equal(result.ok, false, 'Restore mit Schreibfehler darf nicht erfolgreich sein');
+      assert.equal(result.partial, false, 'kein Teilerfolg darf gemeldet werden');
+      assert.deepEqual(await rowCounts(), countsBefore, 'Datenbank darf nach einem Abbruch vor dem Commit unveraendert sein');
+      assert.ok(await employeeExists(marker), 'DB-Marker darf nach einem Abbruch vor dem Commit fehlen');
+      const restored = fs.readFileSync(path.join(targetDir, item.name));
+      assert.ok(restored.equals(modified), 'Datei darf nicht durch das Backup ersetzt werden');
+    } finally {
+      fs.chmodSync(targetDir, 0o755);
+    }
+    await deleteDmsDocument(item.docId);
+    await pool.query('DELETE FROM employees WHERE id=$1', [marker]).catch(() => {});
+  } finally {
+    if (item) await deleteDmsDocument(item.docId).catch(() => {});
+    await pool.query('DELETE FROM employees WHERE id=$1', [marker]).catch(() => {});
+    if (previousStorage === undefined) delete process.env.DMS_STORAGE_DIR; else process.env.DMS_STORAGE_DIR = previousStorage;
     fs.rmSync(storageDir, { recursive: true, force: true });
   }
 });

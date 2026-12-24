@@ -12,10 +12,12 @@
 //
 // DMS-Dateien: Die Dateien werden VOR dem Datenbank-Restore in einen
 // temporaren Bereich kopiert und dort vollstaendig geprueft (Base64,
-// SHA-256, Zielpfad). Erst danach werden sie in die Ablage verschoben, die
-// Datenbanktransaktion committet und das Ergebnis nachgeprueft. Bei einem
-// Fehler werden die urspruenglichen Dateien zurueckgeholt; es entsteht kein
-// Teil-Zustand, in dem die Datenbank neue, aber fehlende Dokumente zeigt.
+// SHA-256, Zielpfad). Danach werden sie in die Ablage verschoben und erneut
+// geprueft; ERST danach wird die Datenbanktransaktion committet - der Commit
+// ist der letzte schreibende Schritt. Schlaegt etwas vor dem Commit fehl,
+// werden Transaktion und urspruengliche Dateien zurueckgerollt (alter Stand).
+// Nach dem Commit gibt es keine Datei-Operation mehr, die einen Teil-Zustand
+// (neue DB, alte Dateien) erzeugen koennte.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -539,27 +541,32 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true } = {}) {
       swapFiles(stagedDir, entries);
       verifyTargets(entries);
 
+      // Commit als LETZTER schreibender Schritt: Die Dateien sind vorher
+      // gesichert und geprueft. Nach dem Commit gibt es keine Datei-Operation
+      // mehr, die einen Teil-Zustand (neue DB, alte Dateien) erzeugen koennte.
       await client.query('COMMIT');
       committed = true;
       console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', entries.length, 'Dokumentdateien');
-      // Nachteilig, aber praktisch unvermeidbar: Nach dem Commit noetig eine
-      // letzte Kontrolle. Sie schlaeg nur bei externer Maehnung an - dann wird
-      // es eindeutig als Teilergebnis gemeldet, nicht als Erfolg.
-      verifyTargets(entries);
       return { ok: true, restored, safetyBackup, dmsFiles: { restored: entries.length, failed: [] } };
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
-      rollbackTargets(snapshot, stagedDir, entries);
+      // Nur VOR dem Commit zurueckspielen: Nach einem erfolgreichen Commit
+      // waere ein Datei-Rollback den neuen DB-Stand mit alten Dateien
+      // kombinieren. Dann bleibt der neue Stand (DB+Dateien) und der Fehler
+      // wird als reine Abschlussmeldung gemeldet.
+      if (!committed) rollbackTargets(snapshot, stagedDir, entries);
       const message = String(error.message || error).slice(0, 300);
       const isFileProblem = /Dokumentdatei|Datei|Prüfsumme|Base64|Zielpfad/.test(message);
       return {
         ok: false,
-        partial: Boolean(committed),
+        partial: false,
         restored: 0,
         safetyBackup,
-        error: isFileProblem
-          ? `Wiederherstellung abgebrochen, die Dokumentdateien sind unvollständig: ${message}. Die Datenbank wurde nicht geändert; das Sicherheitsbackup des vorherigen Stands liegt vor.`
-          : `Einspielen abgebrochen (nichts geändert): ${message}`
+        error: committed
+          ? `Die Datenbank wurde committet und die Dateien sind bereits eingespielt; der Fehler trat erst nach dem Commit auf: ${message}`
+          : isFileProblem
+            ? `Wiederherstellung abgebrochen (vor dem Commit): die urspruenglichen Dokumentdateien wurden wiederhergestellt, die Datenbank wurde nicht geaendert: ${message}`
+            : `Einspielen abgebrochen (vor dem Commit, nichts geaendert): ${message}`
       };
     } finally {
       client.release();
