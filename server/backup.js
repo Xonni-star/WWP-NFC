@@ -188,6 +188,22 @@ function preflightRestore(dump) {
   if (missing.length) {
     return { ok: false, error: `Backup unvollständig: ${missing.length} in der Datenbank referenzierte Dokumentdatei(en) fehlen (z. B. ${missing.slice(0, 3).join(', ')}). Es wurde nichts geändert.` };
   }
+  // Jede Datei muss zur in der Datenbank gespeicherten Prüfsumme passen.
+  // Sonst würde ein Backup mit beschädigtem/manipuliertem Dateiinhalt
+  // wiederhergestellt, obwohl die Datenbank eine andere Prüfsumme führt.
+  const versionShaByStorage = new Map();
+  for (const row of versions) {
+    if (row.storage_name && typeof row.sha256 === 'string') {
+      versionShaByStorage.set(row.storage_name, row.sha256);
+    }
+  }
+  const mismatched = parsed.filter((entry) => {
+    const expected = versionShaByStorage.get(entry.name);
+    return expected && expected !== entry.sha256;
+  });
+  if (mismatched.length) {
+    return { ok: false, error: `Backup beschädigt: ${mismatched.length} Dokumentdatei(en) haben eine andere Prüfsumme als in der Datenbank (z. B. ${mismatched.slice(0, 3).map((entry) => entry.name).join(', ')}). Es wurde nichts geändert.` };
+  }
   return { ok: true, entries: parsed };
 }
 
