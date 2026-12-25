@@ -36,6 +36,7 @@ services:
       SEED_TEST_DATA: ${SEED_TEST_DATA:-false}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       SESSION_HOURS: ${SESSION_HOURS:-8}
       SETTINGS_SECRET: ${SETTINGS_SECRET:?SETTINGS_SECRET fehlt}
       # DMS-Dokumentenablage: MUSS auf einem dauerhaften Volume liegen,

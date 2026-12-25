@@ -171,19 +171,19 @@ function requireCsrf(req, res, next) {
   next();
 }
 
+const { isSameHost, isAllowedOrigin } = require('./origin-policy');
+
 function requireSameOrigin(req, res, next) {
   (async () => {
     const origin = req.get('origin');
     if (!origin) return next();
-    try {
-      if (new URL(origin).host === req.get('host')) return next();
-    } catch (_) { /* ungültiger Origin */ }
-    const allowed = [process.env.PUBLIC_ORIGIN].filter(Boolean).map(v => String(v).replace(/\/$/, ''));
+    if (isSameHost(origin, req.get('host'))) return next();
+    let settingsPublicUrl = '';
     try {
       const settings = await getServerSettings(pool, false);
-      if (settings.publicUrl) allowed.push(String(settings.publicUrl).replace(/\/$/, ''));
+      if (settings.publicUrl) settingsPublicUrl = settings.publicUrl;
     } catch (_) { /* Einstellungen optional */ }
-    if (!allowed.includes(origin)) return res.status(403).json({ error: 'Origin nicht erlaubt' });
+    if (!isAllowedOrigin(origin, process.env, settingsPublicUrl)) return res.status(403).json({ error: 'Origin nicht erlaubt' });
     next();
   })().catch(next);
 }

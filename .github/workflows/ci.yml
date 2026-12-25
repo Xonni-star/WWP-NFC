@@ -22,7 +22,7 @@ jobs:
       - run: npm ci
       - name: Syntax check
         run: |
-          for f in server/index.js server/state.js server/settings.js server/mail.js server/totp.js \
+          for f in server/index.js server/origin-policy.js server/state.js server/settings.js server/mail.js server/totp.js \
                    server/time-tracking/*.js public/main-app.js public/login.js scripts/prefix-proxy.js; do
             node --check "$f"
           done
