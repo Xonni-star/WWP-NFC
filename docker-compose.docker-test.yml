@@ -15,6 +15,13 @@ services:
   db:
     ports:
       - "127.0.0.1:${DOCKER_TEST_DB_PORT:-25432}:5432"
+    # Nur für den Test: Die Basis-Konfiguration hält die DB ausschließlich im
+    # internen backend-Netz (internal: true); dort sind veröffentlichte
+    # Host-Ports nicht erreichbar. Das zusätzliche default-Netz macht den
+    # DB-Port für Testdaten/Helper erreichbar, ohne die Produktion zu ändern.
+    networks:
+      - backend
+      - default
 
   app:
     environment:
