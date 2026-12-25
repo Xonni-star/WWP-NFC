@@ -14,7 +14,7 @@
 
 - Der Arbeitsstand enthält die Docker-Compose-Integration (Priorität 1), die Android-Sync-Fixes und die simulierte Offline-Integration (Priorität 2/4), die aktualisierte Doku (Priorität 3) sowie diesen Abschlussbericht.
 - Der CI-Lauf `51799206898` auf `33c07ba` hatte **8 von 9 Jobs grün**; der Docker-Job scheiterte ausschließlich daran, dass der App-Container in Produktkonfiguration mit fehlendem `ANDROID_SIGNING_SHA256` neu gestartet wurde (siehe B.1). Der Browser-Job erfolgreich, die Backend-/DMS-/Backup-/Android-Unit-/Release-/Dokumentations-Jobs erfolgreich.
-- Der Final-Commit `7279444` enthält den Docker-Testfix (synthetischer Test-Signatur-Digest) sowie die Android-/Doku-Arbeiten. Die CI-Läufe `51813822371`, `51815079494`, `51817495544` und `51818128235` scheiterten im Docker-Job jeweils an der Testdatenanlage bzw. am nicht erreichbaren DB-Hostport (die übrigen Jobs jeweils grün). Ursache des DB-Hostport-Problems: Die DB liegt nur im internen `backend`-Netz (`internal: true`); dort veröffentlichte Host-Ports sind nicht erreichbar. Der Test-Override hängt die DB jetzt zusätzlich ins `default`-Netz (nur für den Test; die Produktion bleibt unverändert intern); der Proxy entfällt. Der neue CI-Lauf ist der verbindliche Nachweis; dieser Bericht wird nach dessen Abschluss mit Lauf-ID/Ergebnis aktualisiert.
+- Der Final-Commit `7279444` enthält den Docker-Testfix (synthetischer Test-Signatur-Digest) sowie die Android-/Doku-Arbeiten. Die CI-Läufe `51813822371` bis `51818128235` scheiterten im Docker-Job am nicht erreichbaren DB-Hostport (die übrigen Jobs jeweils grün). Ursache: Die DB lag nur im internen `backend`-Netz (`internal: true`); der Test-Override hängt die DB jetzt zusätzlich ins `default`-Netz (nur für den Test; die Produktion bleibt unverändert intern). Der Lauf `51818969842` auf `7ecf7e0` erreichte den DB-Hostport, scheiterte aber an `password authentication failed for user "wachtwerk"`: Im Testskript enthielt `DB_URL` den literalen Platzhalter `***` statt des generierten `POSTGRES_PASSWORD`. Das ist korrigiert (`${POSTGRES_PASSWORD}`). Der neue CI-Lauf ist der verbindliche Nachweis; dieser Bericht wird nach dessen Abschluss mit Lauf-ID/Ergebnis aktualisiert.
 
 ### A.2 Gefundene und behobene Fehler
 
@@ -47,7 +47,8 @@
 - **Zweiter Fehler/Lauf `51813822371`:** Der App-/DB-Healthcheck war grün, die Testdatenanlage scheiterte mit `connect ECONNREFUSED 127.0.0.1:15432`; der DB-Hostport war in diesem Moment noch nicht bereit.
 - **Dritter Fehler/Lauf `51815079494`:** Der Healthcheck war grün, der DB-Hostport blieb auch nach 60 s nicht erreichbar (alle anderen 8 Jobs grün). Der Test startet jetzt einen Test-Proxy (`alpine/socat`) auf `127.0.0.1:${DB_PORT}` → `db:5432`, damit Testdaten und Browser-Helper den DB-Zugang wie die App nutzen.
 - **Vierter Fehler/Lauf `51817495544`:** Der Proxy wurde geladen/gestartet, aber der DB-Hostport 15432 blieb 60 s nicht erreichbar. Der Test nutzt jetzt den Hostport 25432, ein kanonisches `socat`-Kommando (`TCP-LISTEN:...`) und prüft den Proxy-Status/Log.
-- **Fünfter Fehler/Lauf `51818128235`:** Auch mit laufendem Proxy war der DB-Hostport nicht erreichbar; Ursache: Die DB liegt nur im internen `backend`-Netz (`internal: true`), dort sind veröffentlichte Host-Ports nicht erreichbar. Der Test-Override hängt die DB jetzt zusätzlich ins `default`-Netz (nur für den Test; die Produktion bleibt intern); der Proxy entfällt. Der neue CI-Lauf ist der verbindliche Nachweis; das Ergebnis wird nach dem Push hier mit Lauf-ID/Artefakten ergänzt.
+- **Fünfter Fehler/Lauf `51818128235`:** Auch mit laufendem Proxy war der DB-Hostport nicht erreichbar; Ursache: Die DB liegt nur im internen `backend`-Netz (`internal: true`), dort sind veröffentlichte Host-Ports nicht erreichbar. Der Test-Override hängt die DB jetzt zusätzlich ins `default`-Netz (nur für den Test; die Produktion bleibt intern); der Proxy entfällt.
+- **Sechster Fehler/Lauf `51818969842`:** Der DB-Hostport war nun erreichbar, die Testdatenanlage scheiterte mit `password authentication failed for user "wachtwerk"`: `DB_URL` enthielt den literalen Platzhalter `***` statt des generierten `POSTGRES_PASSWORD`. Korrigiert auf `${POSTGRES_PASSWORD}`. Der neue CI-Lauf ist der verbindliche Nachweis; das Ergebnis wird nach dem Push hier mit Lauf-ID/Artefakten ergänzt.
 
 ### B.2 Was der Test prüft
 
@@ -107,7 +108,7 @@ Tabelle ausschließlich mit tatsächlich ermittelten Ergebnissen. Der abschließ
 | DMS-Audit (58/58) | 58 | 58 | 0 | 0 |
 | PostgreSQL-Berechtigungen (24/24; P4 6/6; Hardening 7/7) | 37 | 37 | 0 | 0 |
 | Backup/Restore (30/30) | 30 | 30 | 0 | 0 |
-| Docker-Compose (Läufe 51799206898: fehlender Digest; 51813822371/51815079494: DB-Hostport nicht bereit; 51817495544/51818128235: Proxy/Hostport im internen backend-Netz nicht erreichbar; DB zusätzlich im default-Netz, Proxy entfernt; Neulauf) | Phasen/Checks | Neulauf grün (nach Abschluss) | 5 vorherige Job-Fehler | 0 |
+| Docker-Compose (Läufe 51799206898: fehlender Digest; 51813822371/51815079494: DB-Hostport nicht bereit; 51817495544/51818128235: Hostport im internen backend-Netz nicht erreichbar; 51818969842: DB-Passwort-Platzhalter `***` in DB_URL; DB im default-Netz, DB_URL mit POSTGRES_PASSWORD; Neulauf) | Phasen/Checks | Neulauf grün (nach Abschluss) | 6 vorherige Job-Fehler | 0 |
 | Browser (CI 224/224; lokal 218/224 mit 6 Zustandsfehlern) | 224 | 224 (CI) | 0 (CI) / 6 lokal | 0 |
 | Android-Unit (Debug/Release, 42/42) | 42 | 42 | 0 | 0 |
 | Android-Integration (Emulator 8/8 + Stress 4/4) | 12 | 12 | 0 | 0 |
@@ -124,7 +125,7 @@ Hinweis: Die 2 lokalen übersprungenen Tests in `npm test` sind keine stillen Pf
 2. **Externe Penetrationstests, kontrollierter Feldtest, vollständige P6-Checkliste:** nicht durchgeführt. Nachweis erforderlich: externer Bericht, Feldprotokoll, P6-Checkliste.
 3. **NFC-Hardware-Instrumentierung:** nicht ausgeführt (erfordert NFC-Hardware/Echtgerät).
 4. **Lokaler Browser-Lauf:** 218/224 mit 6 Zustandsfehlern; lokale Testdaten/State bereinigen und erneut prüfen. Der CI-Lauf war 224/224 grün.
-5. **Abschluss-CI-Lauf auf dem Final-Commit:** `51818128235` scheiterte im Docker-Job, weil die DB nur im internen `backend`-Netz lag und der Hostport dort nicht erreichbar war (alle anderen Jobs grün). Der Test-Override hängt die DB jetzt zusätzlich ins `default`-Netz (nur für den Test), der Proxy entfällt. Der Neulauf ist auszuführen und hier mit Lauf-ID/Ergebnis/Artefakten zu aktualisieren. Die Docker-Jobs `51799206898`, `51813822371`, `51815079494` und `51817495544` waren vor den jeweiligen Fixes fehlerhaft.
+5. **Abschluss-CI-Lauf auf dem Final-Commit:** `51818969842` erreichte den DB-Hostport, scheiterte aber an `password authentication failed for user "wachtwerk"` (literaler Platzhalter `***` in `DB_URL`); korrigiert auf `${POSTGRES_PASSWORD}`. Der Neulauf ist auszuführen und hier mit Lauf-ID/Ergebnis/Artefakten zu aktualisieren. Die Docker-Jobs `51799206898` bis `51818128235` waren vor den jeweiligen Fixes fehlerhaft.
 6. **Doku/Commit:** Die Doku-Änderungen sind im Final-Commit; der Abschlussbericht wird nach dem Abschlusslauf mit dem finalen Commit/CI-Lauf aktualisiert.
 
 ---
