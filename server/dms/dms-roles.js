@@ -14,7 +14,10 @@
 'use strict';
 
 function quoteIdentifier(name) {
-  return `"${String(name).replace(/"/g, '""')}"`;
+  // Schema-qualifizierte Namen (z. B. public.dms_audit_id_seq) koennen nicht
+  // als ein einzelner Identifier in Anfuehrungszeichen gesetzt werden; jedes
+  // Segment separat quoten, sonst meldet PostgreSQL "relation does not exist".
+  return String(name).split('.').map((part) => `"${part.replace(/"/g, '""')}"`).join('.');
 }
 
 function roleFromConnectionString(connectionString) {
