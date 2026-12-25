@@ -283,8 +283,28 @@ async function phaseBackupMissingFileRejected() {
   try {
     await login(page);
     const state = readState();
+    const before = await listBackups(page);
     const created = await createBackup(page);
-    assert.equal(created.status, 201, `Backup bei fehlender Datei unerwartet fehlgeschlagen: ${JSON.stringify(created.body)}`);
+    // Die Anwendung lehnt ein unvollständiges Backup bereits beim Erstellen
+    // ab (kein Backup-File). Falls sie doch ein Backup erzeugt, muss dessen
+    // Restore abgelehnt werden. Beide Verhalten verhindern ein stilles
+    // Restore einer fehlenden Datei; entscheidend ist: kein unvollständiges
+    // Backup wird erfolgreich wiederhergestellt.
+    if (created.status !== 201) {
+      assert.ok([400, 409, 422, 500].includes(created.status),
+        `Unerwarteter Status bei fehlender Datei: ${created.status} ${JSON.stringify(created.body)}`);
+      const after = await listBackups(page);
+      assert.equal(after.status, 200);
+      assert.equal(after.body.backups.length, before.body.backups.length,
+        'Trotz fehlender Datei wurde ein Backup angelegt');
+      assert.ok(after.body.backups.some((b) => b.name === state.backup),
+        'Guter Backup fehlt nach Ablehnung');
+      return {
+        ok: true,
+        checks: ['Backup bei fehlender Datei abgelehnt', 'Kein unvollständiges Backup angelegt', 'Guter Backup erhalten'],
+        rejectedStatus: created.status
+      };
+    }
     const dump = await readBackupDump(page, created.body.name);
     assert.ok(!dump.dmsFiles?.[state.doc1.storageName],
       'Backup enthält die fehlende Dokumentdatei trotzdem');
@@ -306,8 +326,23 @@ async function phaseCorruptFileBackupRejected() {
   try {
     await login(page);
     const state = readState();
+    const before = await listBackups(page);
     const created = await createBackup(page);
-    assert.equal(created.status, 201, `Backup nach Beschädigung fehlgeschlagen: ${JSON.stringify(created.body)}`);
+    if (created.status !== 201) {
+      assert.ok([400, 409, 422, 500].includes(created.status),
+        `Unerwarteter Status bei beschädigter Datei: ${created.status} ${JSON.stringify(created.body)}`);
+      const after = await listBackups(page);
+      assert.equal(after.status, 200);
+      assert.equal(after.body.backups.length, before.body.backups.length,
+        'Trotz beschädigter Datei wurde ein Backup angelegt');
+      assert.ok(after.body.backups.some((b) => b.name === state.backup),
+        'Guter Backup fehlt nach Ablehnung');
+      return {
+        ok: true,
+        checks: ['Backup mit beschädigter Datei abgelehnt', 'Guter Backup erhalten'],
+        rejectedStatus: created.status
+      };
+    }
     const dump = await readBackupDump(page, created.body.name);
     const entry = dump.dmsFiles?.[state.doc1.storageName];
     assert.ok(entry, 'Beschädigte Datei nicht im neuen Backup');

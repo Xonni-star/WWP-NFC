@@ -191,7 +191,7 @@ DATABASE_URL="$DB_URL" TEST_BROWSER_PASSWORD="$TEST_DATA_PASSWORD" \
 db_query() {
   node - "$1" <<'NODE'
 const { Client } = require('pg');
-const sql = process.argv[1];
+const sql = process.argv[2];
 (async () => {
   const client = new Client({ connectionString: process.env.DATABASE_URL });
   await client.connect();
