@@ -111,7 +111,7 @@ jobs:
             echo "::error::Übersprungene Audit-Tests im verpflichtenden CI-Modus"
             exit 1
           fi
-          grep -E 'ℹ (tests|pass|fail|skipped)' /tmp/dms-audit.log
+          grep -E '^# (tests|pass|fail|skipped)' /tmp/dms-audit.log
       - name: Protokoll sichern
         if: always()
         run: cp /tmp/dms-audit.log dms-audit.log 2>/dev/null || true
