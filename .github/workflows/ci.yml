@@ -123,6 +123,70 @@ jobs:
           path: dms-audit.log
           if-no-files-found: warn
 
+  dms-audit-indirect:
+    name: 'DMS-Audit P4 (indirekte Berechtigungen: Rollenkette, SET ROLE, Eigentümer, Superuser)'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DMS_AUDIT_REQUIRED: '1'
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PORT: '8098'
+      HOST: 127.0.0.1
+      NODE_ENV: test
+      SETTINGS_SECRET: ci-dms-p4-secret-with-more-than-32-chars
+      ADMIN_EMAIL: admin@wwp-p4-test.local
+      ADMIN_PASSWORD: CI-P4-Test-2026!
+      ADMIN_NAME: Administrator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: P4-Rollen/DB anlegen und migrieren
+        run: |
+          set -euo pipefail
+          node scripts/ci-dms-audit-setup.js > "$RUNNER_TEMP/dms-audit.env"
+          chmod 600 "$RUNNER_TEMP/dms-audit.env"
+          set -a; . "$RUNNER_TEMP/dms-audit.env"; set +a
+          MIGRATION_DATABASE_URL="$DMS_P4_OWNER_DATABASE_URL" DATABASE_URL="$DMS_P4_RUNTIME_DATABASE_URL" DMS_STORAGE_DIR="$RUNNER_TEMP/dms-p4" BACKUP_DIR="$RUNNER_TEMP/backups-p4" node server/index.js > /tmp/dms-p4-server.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8098/api/health >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8098/api/health >/dev/null || { tail -n 80 /tmp/dms-p4-server.log; exit 1; }
+          kill "$PID" 2>/dev/null || true
+          wait "$PID" 2>/dev/null || true
+          tail -n 40 /tmp/dms-p4-server.log
+      - name: P4-Tests (verpflichtend, keine Skips)
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/dms-audit.env"; set +a
+          node --test test/dms-audit-indirect-privileges.test.js 2>&1 | tee /tmp/dms-p4.log
+          if grep -Eq 'ℹ skipped [1-9]|# skipped [1-9]' /tmp/dms-p4.log; then echo "::error::Übersprungene P4-Tests"; exit 1; fi
+          grep -E '^# (tests|pass|fail|skipped)' /tmp/dms-p4.log
+      - name: Protokoll hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dms-p4-log
+          path: /tmp/dms-p4.log
+          if-no-files-found: warn
+
   documentation:
     name: Documentation consistency
     runs-on: ubuntu-latest
