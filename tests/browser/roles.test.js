@@ -48,7 +48,13 @@ async function run() {
 
     await runner.check('Objektleitung sieht Verwaltungsmenüs', async () => {
       await login(page, ACCOUNTS.siteLead);
-      await openView(page, 'dashboard');
+      // Nach dem Login liegt die Seite ggf. schon auf dem Dashboard; ein
+      // waitForURL auf "dashboard" würde hier scheinbar nicht navigieren und
+      // fälschlich time-out. Die Navigation wird direkt geprüft.
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll('.nav-item')].some((item) => item.offsetParent !== null),
+        null, { timeout: 15000 }
+      );
       const visible = await page.evaluate(() =>
         [...document.querySelectorAll('.nav-item')]
           .filter((item) => item.offsetParent !== null)

@@ -38,6 +38,7 @@ const groups = [
   ['dms-permissions', require('./dms-permissions.test')],
   ['dms-security-matrix', require('./dms-security-matrix.test')],
   ['dms-ui', require('./dms-ui.test')],
+  ['dms-empty-table', require('./dms-empty-table.test')],
   // Zuletzt: ein Restore ersetzt die Datenbank - danach laufen keine Tests mehr,
   // die sich auf Daten vor dem Restore verlassen.
   ['dms-backup-restore', require('./dms-backup-restore.test')]

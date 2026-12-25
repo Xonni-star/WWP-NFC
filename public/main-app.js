@@ -763,7 +763,7 @@
         <select id="dms-category" class="mt-0"><option value="">Alle Kategorien</option>${dmsData.categories.map(c=>`<option value="${safe(c.id)}" ${dmsFilters.category===c.id?'selected':''}>${safe(c.name)}</option>`).join('')}</select>
         <button class="btn" data-action="dms-filter">Anwenden</button>
       </div>
-      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>KATEGORIE</th><th>STATUS</th><th>MITARBEITER/OBJEKT</th><th>ORDNER</th><th>GRÖSSE</th><th> GEÄNDERT</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Keine Dokumente vorhanden.</td></tr>'}</tbody></table></div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>KATEGORIE</th><th>STATUS</th><th>MITARBEITER/OBJEKT</th><th>ORDNER</th><th>GRÖSSE</th><th> GEÄNDERT</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="8">Keine Dokumente vorhanden.</td></tr>'}</tbody></table></div>
     </section>`;
   }
 
