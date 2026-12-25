@@ -1,0 +1,23 @@
+# Isolierter Test-Override für den echten Docker-Compose-Test.
+#
+# Aufgerufen zusätzlich zu docker-compose.yml und docker-compose.prod.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml \
+#                  -f docker-compose.docker-test.yml ...
+#
+# Der Test nutzt die Produktionskonfiguration (read_only, tmpfs, cap_drop,
+# no-new-privileges, Healthcheck, /data-Volume) und ändert nur:
+#  - den Host-Port der App (APP_PORT aus der Testumgebung),
+#  - das PostgreSQL-Port-Mapping für die Testutils/Den Testlauf (nur 127.0.0.1),
+#  - COOKIE_SECURE=false, weil der Test über HTTP und nicht über HTTPS läuft,
+#  - SEED_TEST_DATA=true, damit die isolierten synthetischen Demo-Daten
+#    (Sites, Mitarbeiter, Terminal, Ausweis) vorliegen. Keine Produktionsdaten.
+services:
+  db:
+    ports:
+      - "127.0.0.1:${DOCKER_TEST_DB_PORT:-15432}:5432"
+
+  app:
+    environment:
+      PUBLIC_ORIGIN: http://127.0.0.1:${APP_PORT:-18095}
+      COOKIE_SECURE: "false"
+      SEED_TEST_DATA: "true"

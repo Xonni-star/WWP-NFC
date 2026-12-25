@@ -460,3 +460,43 @@ jobs:
           name: backup-restore-log
           path: backup-server.log
           if-no-files-found: warn
+
+  docker-integration:
+    name: Docker-Compose-Integration (Neustart/Persistenz/Restore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Playwright-Chromium bereitstellen
+        run: npx --yes playwright@1.66.1 install --with-deps chromium
+      - name: Chromium-Pfad ermitteln
+        run: echo "CHROME_PATH=$(node -e "console.log(require('playwright-core').chromium.executablePath())")" >> "$GITHUB_ENV"
+      - name: Echten Compose-Stack testen (Neustart/Persistenz/Restore/Fehlerfälle)
+        run: bash scripts/docker-integration-test.sh
+      - name: Testprotokolle und Evidenz sichern
+        if: always()
+        run: |
+          mkdir -p docker-integration-artifacts
+          cp /tmp/docker-integration.log docker-integration-artifacts/ 2>/dev/null || true
+          cp /tmp/docker-evidence.json docker-integration-artifacts/ 2>/dev/null || true
+          cp /tmp/docker-flow-*.json docker-integration-artifacts/ 2>/dev/null || true
+      - name: Testprotokolle/Evidenz hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-integration-results
+          path: docker-integration-artifacts
+          if-no-files-found: warn
+      - name: Testcontainer/Test-Volumes aufräumen
+        if: always()
+        run: |
+          if [ -f /tmp/docker-it-project ] && [ -f /tmp/docker-it-env ]; then
+            docker compose -p "$(cat /tmp/docker-it-project)" \
+              -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.docker-test.yml \
+              --env-file /tmp/docker-it-env down -v --remove-orphans || true
+          fi
