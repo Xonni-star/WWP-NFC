@@ -28,6 +28,9 @@ services:
       PUBLIC_ORIGIN: http://127.0.0.1:${APP_PORT:-18095}
       COOKIE_SECURE: "false"
       SEED_TEST_DATA: "true"
+      # Viele Flow-Phasen melden sich nacheinander an; für den isolierten Test
+      # wird das Login-Rate-Limit hochgesetzt (Produktion bleibt unverändert).
+      LOGIN_RATE_LIMIT: "500"
       # Der Produktionsserver fordert in Produktion einen echten Signatur-Digest.
       # Der Test nutzt bewusst einen synthetischen 64-hex-Digest; keine
       # Produktionssignatur und keine Produktionsdaten.
