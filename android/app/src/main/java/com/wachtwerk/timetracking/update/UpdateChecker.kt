@@ -30,6 +30,14 @@ object UpdateChecker {
     // Abfrage der Versionsdatei; die Adresse zeigt auf die Firmen-Homepage.
     const val VERSION_URL = "https://alfasecuritysoft.de/downloads/terminal-version.json"
 
+    // Dateiname im Download-Ordner der App. Bewusst versionsspezifisch:
+    // Der frühere feste Name "wachtwerk-terminal.apk" kollidierte mit einer
+    // bereits vorhandenen Datei; der DownloadManager legte dann eine Datei
+    // mit Suffix an, während der Empfänger weiter die alte Datei prüfte.
+    // Mit dem Versionscode im Namen ist die Zieldatei eindeutig und ein
+    // alter Rest mit derselben Version wird vor dem Download entfernt.
+    internal fun downloadFileName(versionCode: Int): String = "wachtwerk-terminal-$versionCode.apk"
+
     // Ergebnis der Prüfung: null = keine Prüfung möglich, false = aktuell,
     // true = Update heruntergeladen und Installation angeboten.
     fun checkOnStart(context: Context, onResult: (String) -> Unit) {
@@ -82,17 +90,24 @@ object UpdateChecker {
     // Installationsdialog (nach Prüfung der Prüfsumme).
     private fun downloadAndInstall(context: Context, info: VersionInfo) {
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val downloadDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        val fileName = downloadFileName(info.versionCode)
+        val target = File(downloadDir, fileName)
+        // Rest eines früheren Versuchs mit derselben Version entfernen, damit
+        // der DownloadManager nicht erneut ein Suffix anhängt und der
+        // Empfänger anschließend genau diese Datei prüfen kann.
+        if (target.exists()) target.delete()
         val request = DownloadManager.Request(Uri.parse(info.apkUrl))
             .setTitle("Wachtwerk Terminal")
             .setDescription("Update ${info.versionName}")
-            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "wachtwerk-terminal.apk")
+            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
         val id = manager.enqueue(request)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receiverContext: Context, intent: Intent) {
                 if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
                 context.unregisterReceiver(this)
-                val file = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "wachtwerk-terminal.apk")
+                val file = File(downloadDir, fileName)
                 if (!file.exists() || sha256(file) != info.sha256) return
                 installApk(context, file)
             }

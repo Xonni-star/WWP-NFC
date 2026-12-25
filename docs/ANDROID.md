@@ -31,7 +31,24 @@ Eine `MainActivity` (XML-Layout, Material 3) mit Unterstützung durch:
 
 ## Versionen
 
-`minSdk 26`, `targetSdk 35`, `compileSdk 35`, Kotlin 2.1.
+`minSdk 26`, `targetSdk 35`, `compileSdk 35`, Kotlin 2.1. Aktueller App-Stand: **1.4.3 / versionCode 17**.
+
+## App-Update (UpdateChecker)
+
+- Beim Start fragt die App `https://alfasecuritysoft.de/downloads/terminal-version.json`
+  ab und vergleicht den `versionCode` mit der installierten App.
+- Ist eine neuere Version vorhanden, lädt der DownloadManager die APK; der
+  Empfänger prüft die SHA-256-Prüfsumme und öffnet danach den
+  Android-Installationsdialog. Die Installation bestätigt der Anwender
+  (keine lautlose Installation ohne Device-Owner-Rechte).
+- Seit 1.4.3/17 liegt die Downloaddatei versionsspezifisch unter
+  `Download/wachtwerk-terminal-<versionCode>.apk`; ein Rest mit derselben
+  Version wird vor dem Download gelöscht. Zuvor war der Name fest
+  `wachtwerk-terminal.apk`: Lag die Datei bereits vor, legte der
+  DownloadManager eine Datei mit Suffix an, während der Empfänger weiter die
+  alte Datei prüfte (SHA-Mismatch, kein Installationsdialog).
+- Regressionstest: `UpdateCheckerTest` prüft den versionsspezifischen
+  Dateinamen.
 
 ## Grenzen
 
@@ -41,7 +58,8 @@ Eine `MainActivity` (XML-Layout, Material 3) mit Unterstützung durch:
 
 ## Teststand Offline-Synchronisierung (Stand dieser Änderung)
 
-**Unit-Tests (ohne Gerät, grün):** 42 Tests, 0 fehlschlagen, 0 übersprungen.
+**Unit-Tests (ohne Gerät, grün):** 44 Tests, 0 fehlschlagen, 0 übersprungen
+(42 bestehende + 2 UpdateChecker-Regressionstests).
 Dazu kommen 16 neue Regressionstests in `SyncBatchProcessorRegressionTest.kt`:
 Receipt-Pflicht für neue Operationen, Dublett ohne Receipt, späteres Dublett
 nach verlorener Antwort, Dedupe wiederholter Ergebniszeilen, unbekannte
