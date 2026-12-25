@@ -33,6 +33,96 @@ jobs:
       - name: Database migrations are additive and idempotent
         run: node scripts/ci-check.js --migrations-only
 
+  dms-audit:
+    name: DMS-Audit-Hardening (Rollen, frische DB, keine stillen Skips)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DMS_AUDIT_REQUIRED: '1'
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PORT: '8098'
+      HOST: 127.0.0.1
+      NODE_ENV: test
+      SETTINGS_SECRET: ci-dms-audit-secret-with-more-than-32-chars
+      ADMIN_EMAIL: admin@wwp-audit-test.local
+      ADMIN_PASSWORD: CI-Audit-Test-2026!
+      ADMIN_NAME: Administrator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Rollen und isolierte Testdatenbanken anlegen
+        run: |
+          set -euo pipefail
+          node scripts/ci-dms-audit-setup.js > "$RUNNER_TEMP/dms-audit.env"
+          chmod 600 "$RUNNER_TEMP/dms-audit.env"
+          set -a
+          . "$RUNNER_TEMP/dms-audit.env"
+          set +a
+          echo "DMS-Audit-Rollen/DBs bereit (Passwörter nur in der 600-Rechte-Datei)"
+      - name: Hauptdatenbank migrieren und Rechte setzen (kurz starten, dann stoppen)
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/dms-audit.env"; set +a
+          MIGRATION_DATABASE_URL="$DMS_OWNER_DATABASE_URL" \
+          DATABASE_URL="$DMS_RUNTIME_DATABASE_URL" \
+          DMS_STORAGE_DIR="$RUNNER_TEMP/dms" BACKUP_DIR="$RUNNER_TEMP/backups" \
+            node server/index.js > /tmp/dms-audit-server.log 2>&1 &
+          PID=$!
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8098/api/health > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          if ! curl -fsS http://127.0.0.1:8098/api/health > /dev/null 2>&1; then
+            echo "::error::Testinstanz für DMS-Audit nicht erreichbar"
+            tail -n 80 /tmp/dms-audit-server.log
+            exit 1
+          fi
+          kill "$PID" 2>/dev/null || true
+          wait "$PID" 2>/dev/null || true
+          tail -n 40 /tmp/dms-audit-server.log
+      - name: DMS-Audit-Tests (verpflichtend, keine Skips)
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/dms-audit.env"; set +a
+          # Sequentiell, weil beide Dateien die Hauptdatenbank nutzen.
+          node --test test/dms-audit-hardening.test.js 2>&1 | tee /tmp/dms-audit-hardening.log
+          node --test test/dms-audit-errors.test.js 2>&1 | tee /tmp/dms-audit-errors.log
+          cat /tmp/dms-audit-hardening.log /tmp/dms-audit-errors.log > /tmp/dms-audit.log
+          if grep -Eq 'ℹ skipped [1-9]|# skipped [1-9]' /tmp/dms-audit.log; then
+            echo "::error::Übersprungene Audit-Tests im verpflichtenden CI-Modus"
+            exit 1
+          fi
+          grep -E 'ℹ (tests|pass|fail|skipped)' /tmp/dms-audit.log
+      - name: Protokoll sichern
+        if: always()
+        run: cp /tmp/dms-audit.log dms-audit.log 2>/dev/null || true
+      - name: Protokoll hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dms-audit-log
+          path: dms-audit.log
+          if-no-files-found: warn
+
   documentation:
     name: Documentation consistency
     runs-on: ubuntu-latest

@@ -10,7 +10,7 @@ const express = require('express');
 const crypto = require('crypto');
 const storage = require('./dms-storage');
 const permissions = require('./dms-permissions');
-const { writeAudit, listAudit } = require('./dms-audit');
+const { writeAudit, writeAuditSafe, withAuditTransaction, listAudit } = require('./dms-audit');
 
 function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin }) {
   const router = express.Router();
@@ -65,7 +65,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     const kind = ['edit', 'version', 'tags', 'folder'].includes(action) ? 'edit' : action === 'approve' ? 'approve' : 'view';
     const access = permissions.canAccessDocument(user, document, scope, perms, kind);
     if (!access.ok) {
-      await writeAudit(pool, { user, action: `${action}_denied`, documentId, result: 'denied', detail: { reason: access.reason } });
+      await writeAuditSafe(pool, { user, action: `${action}_denied`, documentId, result: 'denied', detail: { reason: access.reason } });
       res.status(404).json({ error: 'Dokument nicht gefunden' }); // keine Existenz verraten
       return null;
     }
@@ -158,7 +158,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         const doc = { ...row, deleted_at: null };
         return permissions.canAccessDocument(user, doc, scope, perms).ok;
       });
-      await writeAudit(pool, { user, action: 'list', result: 'ok', detail: { search, count: visible.length } });
+      await writeAuditSafe(pool, { user, action: 'list', result: 'ok', detail: { search, count: visible.length } });
       res.json({ documents: visible, total: visible.length });
     } catch (err) { next(err); }
   });
@@ -173,7 +173,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         [req.params.id])).rows;
       const tags = (await pool.query('SELECT t.name FROM dms_document_tags dt JOIN dms_tags t ON t.id=dt.tag_id WHERE dt.document_id=$1', [req.params.id])).rows.map((r) => r.name);
       const approvals = (await pool.query('SELECT id, version_no, status, decided_at::text, reason FROM dms_approvals WHERE document_id=$1 ORDER BY submitted_at DESC', [req.params.id])).rows;
-      await writeAudit(pool, { user: auth.user, action: 'view', documentId: req.params.id });
+      await writeAuditSafe(pool, { user: auth.user, action: 'view', documentId: req.params.id });
       res.json({ document: auth.document, versions, tags, approvals });
     } catch (err) { next(err); }
   });
@@ -183,7 +183,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       const user = currentUser(req);
       if (!permissions.canManageDocuments(user.role)) {
-        await writeAudit(pool, { user, action: 'upload_denied', result: 'denied' });
+        await writeAuditSafe(pool, { user, action: 'upload_denied', result: 'denied' });
         return res.status(403).json({ error: 'Keine Berechtigung' });
       }
       const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -195,7 +195,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       }
       const type = storage.detectType(originalName, buffer);
       if (!type) {
-        await writeAudit(pool, { user, action: 'upload_denied', result: 'denied', detail: { name: originalName, reason: 'type' } });
+        await writeAuditSafe(pool, { user, action: 'upload_denied', result: 'denied', detail: { name: originalName, reason: 'type' } });
         return res.status(415).json({ error: `Dateityp nicht erlaubt (${originalName.split('.').pop()}). Erlaubt: ${settings.allowed_types}` });
       }
 
@@ -245,6 +245,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
             `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
              VALUES ($1,$2,1,$3,$4,$5,$6,$7,$8,$9)`,
             [versionId, documentId, originalName, storageName, type.mime, buffer.length, sha, 'Erstversion', user.id]);
+          await writeAudit(tx, { user, action: 'upload', documentId, detail: { name: originalName, size: buffer.length, sha256: sha.slice(0, 12) } });
           await tx.query('COMMIT');
         } catch (error) {
           await tx.query('ROLLBACK').catch(() => {});
@@ -255,7 +256,6 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         storage.deleteFile(storageName); // keine verwaiste Datei
         throw error;
       }
-      await writeAudit(pool, { user, action: 'upload', documentId, detail: { name: originalName, size: buffer.length, sha256: sha.slice(0, 12) } });
       res.status(201).json({ id: documentId, version: 1, sha256: sha });
     } catch (err) { next(err); }
   });
@@ -273,11 +273,11 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       buffer = storage.readFile(version.storage_name, version.sha256);
     } catch (error) {
-      await writeAudit(pool, { user: auth.user, action: 'download_error', documentId: req.params.id, result: 'error', detail: { reason: error.message } });
+      await writeAuditSafe(pool, { user: auth.user, action: 'download_error', documentId: req.params.id, result: 'error', detail: { reason: error.message } });
       return res.status(500).json({ error: 'Datei beschädigt – Prüfsumme stimmt nicht' });
     }
     if (!buffer) return res.status(404).json({ error: 'Datei fehlt' });
-    await writeAudit(pool, { user: auth.user, action: download ? 'download' : 'view_file', documentId: req.params.id, detail: { version: versionNo } });
+    await writeAuditSafe(pool, { user: auth.user, action: download ? 'download' : 'view_file', documentId: req.params.id, detail: { version: versionNo } });
     res.setHeader('Content-Type', version.mime_type);
     res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${encodeURIComponent(version.original_name)}"`);
     res.setHeader('Cache-Control', 'no-store');
@@ -301,8 +301,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       }
       if (!sets.length) return res.status(400).json({ error: 'Keine Änderungen übermittelt' });
       params.push(auth.user.id);
-      await pool.query(`UPDATE dms_documents SET ${sets.join(', ')}, updated_at=now(), updated_by=$${params.length} WHERE id=$1`, params);
-      await writeAudit(pool, { user: auth.user, action: 'edit', documentId: req.params.id, detail: { fields: sets.length } });
+      await withAuditTransaction(async (tx) => {
+        await tx.query(`UPDATE dms_documents SET ${sets.join(', ')}, updated_at=now(), updated_by=$${params.length} WHERE id=$1`, params);
+        await writeAudit(tx, { user: auth.user, action: 'edit', documentId: req.params.id, detail: { fields: sets.length } });
+      });
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
@@ -329,12 +331,12 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
             [id('ver'), req.params.id, nextNo, originalName, storageName, type.mime, buffer.length, sha, String(req.query.note || '').slice(0, 500), auth.user.id]);
           await tx.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, nextNo, auth.user.id]);
+          await writeAudit(tx, { user: auth.user, action: 'new_version', documentId: req.params.id, detail: { version: nextNo } });
         });
       } catch (error) {
         storage.deleteFile(storageName);
         throw error;
       }
-      await writeAudit(pool, { user: auth.user, action: 'new_version', documentId: req.params.id, detail: { version: nextNo } });
       res.status(201).json({ version: nextNo, sha256: sha });
     } catch (err) { next(err); }
   });
@@ -347,8 +349,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (!auth) return;
       const version = (await pool.query('SELECT version_no FROM dms_document_versions WHERE document_id=$1 AND version_no=$2', [req.params.id, Number(req.params.version)])).rows[0];
       if (!version) return res.status(404).json({ error: 'Version nicht gefunden' });
-      await pool.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, version.version_no, auth.user.id]);
-      await writeAudit(pool, { user: auth.user, action: 'restore_version', documentId: req.params.id, detail: { version: version.version_no } });
+      await withAuditTransaction(async (tx) => {
+        await tx.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, version.version_no, auth.user.id]);
+        await writeAudit(tx, { user: auth.user, action: 'restore_version', documentId: req.params.id, detail: { version: version.version_no } });
+      });
       res.json({ ok: true, currentVersion: version.version_no });
     } catch (err) { next(err); }
   });
@@ -359,8 +363,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const auth = await authorize(req, res, req.params.id, 'archive');
       if (!auth) return;
       if (!permissions.canArchiveOrDelete(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
-      await pool.query("UPDATE dms_documents SET status='archiviert', updated_at=now(), updated_by=$2 WHERE id=$1", [req.params.id, auth.user.id]);
-      await writeAudit(pool, { user: auth.user, action: 'archive', documentId: req.params.id });
+      await withAuditTransaction(async (tx) => {
+        await tx.query("UPDATE dms_documents SET status='archiviert', updated_at=now(), updated_by=$2 WHERE id=$1", [req.params.id, auth.user.id]);
+        await writeAudit(tx, { user: auth.user, action: 'archive', documentId: req.params.id });
+      });
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
@@ -370,8 +376,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const auth = await authorize(req, res, req.params.id, 'delete');
       if (!auth) return;
       if (!permissions.canArchiveOrDelete(auth.user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
-      await pool.query('UPDATE dms_documents SET deleted_at=now(), deleted_by=$2 WHERE id=$1', [req.params.id, auth.user.id]);
-      await writeAudit(pool, { user: auth.user, action: 'delete', documentId: req.params.id });
+      await withAuditTransaction(async (tx) => {
+        await tx.query('UPDATE dms_documents SET deleted_at=now(), deleted_by=$2 WHERE id=$1', [req.params.id, auth.user.id]);
+        await writeAudit(tx, { user: auth.user, action: 'delete', documentId: req.params.id });
+      });
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
@@ -384,8 +392,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (!permissions.canArchiveOrDelete(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const document = await loadDocument(req.params.id);
       if (!document) return res.status(404).json({ error: 'Dokument nicht gefunden' });
-      await pool.query('UPDATE dms_documents SET deleted_at=NULL, deleted_by=NULL, updated_at=now(), updated_by=$2 WHERE id=$1', [req.params.id, user.id]);
-      await writeAudit(pool, { user, action: 'restore', documentId: req.params.id });
+      await withAuditTransaction(async (tx) => {
+        await tx.query('UPDATE dms_documents SET deleted_at=NULL, deleted_by=NULL, updated_at=now(), updated_by=$2 WHERE id=$1', [req.params.id, user.id]);
+        await writeAudit(tx, { user, action: 'restore', documentId: req.params.id });
+      });
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
@@ -415,9 +425,11 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         return res.status(400).json({ error: 'Übergeordneter Ordner existiert nicht' });
       }
       const folderId = id('folder');
-      await pool.query('INSERT INTO dms_folders (id, name, parent_id, scope, created_by) VALUES ($1,$2,$3,$4,$5)',
-        [folderId, name, parentId, String(req.body?.scope || 'allgemein').slice(0, 30), user.id]);
-      await writeAudit(pool, { user, action: 'folder_create', detail: { folderId, name } });
+      await withAuditTransaction(async (tx) => {
+        await tx.query('INSERT INTO dms_folders (id, name, parent_id, scope, created_by) VALUES ($1,$2,$3,$4,$5)',
+          [folderId, name, parentId, String(req.body?.scope || 'allgemein').slice(0, 30), user.id]);
+        await writeAudit(tx, { user, action: 'folder_create', detail: { folderId, name } });
+      });
       res.status(201).json({ id: folderId, name });
     } catch (err) { next(err); }
   });
@@ -428,9 +440,13 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (!permissions.canManageDocuments(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const name = String(req.body?.name || '').trim().slice(0, 100);
       if (!name) return res.status(400).json({ error: 'Name fehlt' });
-      const result = await pool.query('UPDATE dms_folders SET name=$2 WHERE id=$1', [req.params.id, name]);
-      if (!result.rowCount) return res.status(404).json({ error: 'Ordner nicht gefunden' });
-      await writeAudit(pool, { user, action: 'folder_rename', detail: { folderId: req.params.id, name } });
+      const changed = await withAuditTransaction(async (tx) => {
+        const result = await tx.query('UPDATE dms_folders SET name=$2 WHERE id=$1', [req.params.id, name]);
+        if (!result.rowCount) return false;
+        await writeAudit(tx, { user, action: 'folder_rename', detail: { folderId: req.params.id, name } });
+        return true;
+      });
+      if (!changed) return res.status(404).json({ error: 'Ordner nicht gefunden' });
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
@@ -444,9 +460,13 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (children || documents) {
         return res.status(409).json({ error: `Ordner ist nicht leer (${children} Unterordner, ${documents} Dokumente).` });
       }
-      const result = await pool.query('DELETE FROM dms_folders WHERE id=$1', [req.params.id]);
-      if (!result.rowCount) return res.status(404).json({ error: 'Ordner nicht gefunden' });
-      await writeAudit(pool, { user, action: 'folder_delete', detail: { folderId: req.params.id } });
+      const changed = await withAuditTransaction(async (tx) => {
+        const result = await tx.query('DELETE FROM dms_folders WHERE id=$1', [req.params.id]);
+        if (!result.rowCount) return false;
+        await writeAudit(tx, { user, action: 'folder_delete', detail: { folderId: req.params.id } });
+        return true;
+      });
+      if (!changed) return res.status(404).json({ error: 'Ordner nicht gefunden' });
       res.json({ ok: true });
     } catch (err) { next(err); }
   });
@@ -461,8 +481,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (folderId && !(await pool.query('SELECT 1 FROM dms_folders WHERE id=$1', [folderId])).rows.length) {
         return res.status(400).json({ error: 'Ordner existiert nicht' });
       }
-      await pool.query('UPDATE dms_documents SET folder_id=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, folderId, auth.user.id]);
-      await writeAudit(pool, { user: auth.user, action: 'folder_assign', documentId: req.params.id, detail: { folderId } });
+      await withAuditTransaction(async (tx) => {
+        await tx.query('UPDATE dms_documents SET folder_id=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, folderId, auth.user.id]);
+        await writeAudit(tx, { user: auth.user, action: 'folder_assign', documentId: req.params.id, detail: { folderId } });
+      });
       res.json({ ok: true, folderId });
     } catch (err) { next(err); }
   });
@@ -482,8 +504,8 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
           await tx.query('INSERT INTO dms_tags (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [tagId, name]);
           await tx.query('INSERT INTO dms_document_tags (document_id, tag_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [req.params.id, tagId]);
         }
+        await writeAudit(tx, { user: auth.user, action: 'tags', documentId: req.params.id, detail: { count: names.length } });
       });
-      await writeAudit(pool, { user: auth.user, action: 'tags', documentId: req.params.id, detail: { count: names.length } });
       res.json({ ok: true, tags: names });
     } catch (err) { next(err); }
   });
@@ -511,8 +533,8 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         await tx.query("INSERT INTO dms_approvals (id, document_id, version_no, status, submitted_by) VALUES ($1,$2,$3,'offen',$4)",
           [approvalId, req.params.id, auth.document.current_version, auth.user.id]);
         await tx.query("UPDATE dms_documents SET status='pruefung', updated_at=now(), updated_by=$2 WHERE id=$1", [req.params.id, auth.user.id]);
+        await writeAudit(tx, { user: auth.user, action: 'submit', documentId: req.params.id, detail: { approvalId } });
       });
-      await writeAudit(pool, { user: auth.user, action: 'submit', documentId: req.params.id, detail: { approvalId } });
       res.status(201).json({ ok: true, approvalId });
     } catch (err) { next(err); }
   });
@@ -535,12 +557,12 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const mayApprove = user.role === 'management' || permissions.hasPermission(perms, user.id,
         { employeeId: auth.document.employee_id, siteId: auth.document.site_id, kind: 'approve' });
       if (!mayApprove) {
-        await writeAudit(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied' });
+        await writeAuditSafe(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied' });
         return res.status(403).json({ error: 'Keine Freigabe-Berechtigung' });
       }
       // Unabhaengige Pruefung: nicht die eigene Einreichung.
       if (approval.submitted_by === user.id) {
-        await writeAudit(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied', detail: { reason: 'self' } });
+        await writeAuditSafe(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied', detail: { reason: 'self' } });
         return res.status(403).json({ error: 'Sie dürfen Ihren eigenen Freigabevorgang nicht entscheiden.' });
       }
       await withTransaction(async (tx) => {
@@ -548,8 +570,8 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
           [req.params.id, decision, user.id, reason || null]);
         await tx.query('UPDATE dms_documents SET status=$2, updated_at=now(), updated_by=$3 WHERE id=$1',
           [approval.document_id, decision === 'genehmigt' ? 'freigegeben' : 'abgelehnt', user.id]);
+        await writeAudit(tx, { user, action: decision === 'genehmigt' ? 'approve' : 'reject', documentId: approval.document_id, detail: { reason } });
       });
-      await writeAudit(pool, { user, action: decision === 'genehmigt' ? 'approve' : 'reject', documentId: approval.document_id, detail: { reason } });
       res.json({ ok: true, status: decision });
     } catch (err) { next(err); }
   });

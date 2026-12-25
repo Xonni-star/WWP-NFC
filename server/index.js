@@ -15,6 +15,7 @@ const { productionConfigError } = require('./time-tracking/production-config');
 const QRCode = require('qrcode');
 const { generateTotpSecret, verifyTotp } = require('./totp');
 const { createTimeTrackingRouter } = require('./time-tracking/time-tracking-router');
+const { roleFromConnectionString, separateAuditRoles } = require('./dms/dms-roles');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -23,11 +24,24 @@ const SESSION_COOKIE = 'ww_sid';
 const SESSION_HOURS = Number(process.env.SESSION_HOURS || 8);
 const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true';
 
+const runtimeConnectionString = process.env.DATABASE_URL;
+const migrationConnectionString = process.env.MIGRATION_DATABASE_URL || runtimeConnectionString;
 const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
+  connectionString: runtimeConnectionString,
   max: 10,
   idleTimeoutMillis: 30000
 });
+// Migrationen/Eigentum laufen mit einer separaten Rolle, wenn konfiguriert.
+// Ohne MIGRATION_DATABASE_URL wird dieselbe Rolle fuer beides verwendet
+// (rueckwaertskompatibel), mit klarer Warnung fuer die fehlende Trennung.
+const migrationPool = new Pool({
+  connectionString: migrationConnectionString,
+  max: 10,
+  idleTimeoutMillis: 30000
+});
+for (const [name, p] of [['migration', migrationPool], ['runtime', pool]]) {
+  p.on('error', (error) => console.error(`Datenbankverbindung im ${name}-Pool fehlgeschlagen:`, error.message));
+}
 // Ohne diesen Handler beendet eine weggedroppte Datenbankverbindung den
 // gesamten Serverprozess ("Unhandled 'error' event"). Ein Fehler einer
 // einzelnen Verbindung im Pool darf den Dienst nicht mitreissen: der
@@ -627,9 +641,9 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Interner Fehler' });
 });
 
-async function migrate() {
+async function migrate(targetPool = pool) {
   const schema = fs.readFileSync(path.join(__dirname, '..', 'db', 'schema.sql'), 'utf8');
-  await pool.query(schema);
+  await targetPool.query(schema);
   const migrationDir = path.join(__dirname, '..', 'db', 'migrations');
   if (fs.existsSync(migrationDir)) {
     const files = fs.readdirSync(migrationDir)
@@ -637,7 +651,7 @@ async function migrate() {
       .sort((a, b) => a.localeCompare(b, 'de'));
     for (const name of files) {
       const sql = fs.readFileSync(path.join(migrationDir, name), 'utf8');
-      await pool.query(sql);
+      await targetPool.query(sql);
     }
   }
 }
@@ -704,16 +718,27 @@ async function waitForDb() {
   const configError = productionConfigError();
   if (configError) throw new Error(configError);
   await waitForDb();
-  await migrate();
+  const runtimeRole = roleFromConnectionString(runtimeConnectionString);
+  const migrationRole = roleFromConnectionString(migrationConnectionString);
+  const separateRoles = Boolean(runtimeRole && migrationRole && runtimeRole !== migrationRole);
+  await migrate(migrationPool);
   // DMS-Audit-Rechte erst NACH den Migrationen sperren: dms_audit existiert
   // dann (Migration 013). Vorher wäre der REVOKE ein Fehler und wäre
   // wirkungslos - genau das war der frische-Datenbank-Bug.
   try {
-    await hardenAuditTable(pool);
+    await hardenAuditTable(migrationPool);
+    if (separateRoles) await separateAuditRoles(migrationPool, runtimeRole);
+    else console.log('[DMS] Eine Rolle fuer Migration und Laufzeit konfiguriert - Least-Privilege-Trennung nicht aktiv. Setze MIGRATION_DATABASE_URL und eine separate Runtime-Rolle fuer die volle Absicherung.');
   } catch (error) {
-    // Sichtbarer Fehler, aber kein stiller Zustand: der Server startet trotzdem,
-    // der Log macht die fehlgeschlagene Sperre klar.
-    console.error('[DMS] Audit-Rechte konnten nicht gesperrt werden:', error.message);
+    if (separateRoles) {
+      // Fail-closed: ohne gesetzte Trennung wäre die Laufzeitrolle
+      // öffentlich Eigentümer/Superuser oder hatte Schreibrechte auf dem Audit.
+      console.error('[DMS] Least-Privilege-Trennung nicht erfolgreich, Server startet nicht:', error.message);
+      throw error;
+    }
+    // Single-Role-Mode: bestehende Installationen bleiben nutzbar; der Fehler
+    // ist sichtbar im Log, aber nicht still.
+    console.error('[DMS] Audit-Rechte konnten nicht gesperrt werden (Single-Role):', error.message);
   }
   await seed();
   await seedTestData();
@@ -721,7 +746,7 @@ async function waitForDb() {
   // Absturz zwischen Datei-Swap und DB-Commit würde beim Neustart sonst nicht
   // behoben. Der Server darf normale Benutzer erst nach einer erfolgreichen
   // Recovery freigeben (fail closed: Fehler -> kein Listen, Prozess exit 1).
-  const recovery = await recoverInterruptedRestore(pool);
+  const recovery = await recoverInterruptedRestore(migrationPool);
   if (recovery.errors.length > 0) {
     throw new Error(`Absturz-Recovery unvollständig, Server startet nicht: ${recovery.errors.join('; ')}`);
   }
