@@ -20,7 +20,7 @@ function loadEnv(file) {
   }));
 }
 
-const env = loadEnv(process.env.BROWSER_TEST_ENV || '/home/xonni/.config/wachtwerk/browsertest.env');
+const env = loadEnv(process.env.BROWSER_TEST_ENV || '/home/xonni/.config/wachtwerk/browsertest.env') || {};
 // In CI/Required: die Eigentümer-/Migrationsrolle (darf dms_audit umbenennen).
 const ownerUrl = process.env.DMS_OWNER_DATABASE_URL || env.DATABASE_URL || null;
 const pool = ownerUrl ? new Pool({ connectionString: ownerUrl }) : null;
