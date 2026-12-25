@@ -146,7 +146,7 @@ test('hardenAuditTable: PUBLIC-Rechte getrennt und Laufzeitrolle ohne Audit-Schr
 
   if (separate) {
     const runtimeRole = roleOf(runtimeUrl);
-    const [{ rows: roleRows }] = await ownerPool.query('SELECT rolsuper FROM pg_roles WHERE rolname=$1', [runtimeRole]);
+    const { rows: roleRows } = await ownerPool.query('SELECT rolsuper FROM pg_roles WHERE rolname=$1', [runtimeRole]);
     assert.equal(roleRows[0].rolsuper, false, 'Laufzeitrolle darf kein Superuser sein');
     const owner = (await ownerPool.query(
       `SELECT tableowner FROM pg_tables WHERE schemaname='public' AND tablename='dms_audit'`
