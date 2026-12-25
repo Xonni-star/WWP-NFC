@@ -1,6 +1,6 @@
 # DMS – Sicherheit
 
-Stand: 23.12.2026 · Grundlage: `docs/DMS-PERMISSIONS.md`, `docs/DMS-ARCHITECTURE.md`.
+Stand: 25.12.2026 · Grundlage: `docs/DMS-PERMISSIONS.md`, `docs/DMS-ARCHITECTURE.md`.
 
 ## 1. Dateispeicherung
 | Anforderung | Umsetzung | Nachweis |
@@ -34,6 +34,32 @@ Alle schreibenden DMS-Routen verlangen `X-CSRF-Token` und prüfen den Origin (`r
 
 ## 5. Protokollierung
 `dms_audit` (append-only) speichert jede Aktion mit Benutzer, Aktion, Dokument, Zeitpunkt und Ergebnis – auch **verweigerte** Zugriffe. Normale Konten haben kein Änderungs-/Löschrecht; die Rechte werden beim Start eingeschränkt.
+
+### 5.1 Rollen trennen (Least-Privilege) – ab diesem Stand
+Die Anwendung läuft mit einer **Laufzeitrolle** (`DATABASE_URL`). Migrationen und
+Eigentum an `dms_audit`/der Sequenz werden möglichst mit einer separaten
+**Migrationsrolle** (`MIGRATION_DATABASE_URL`) ausgeführt:
+
+- Die Laufzeitrolle ist **nicht** Eigentümerin von `dms_audit`/der Sequenz und
+  **kein** Superuser (auch nicht Mitglied einer Superuser-Rolle).
+- Sie darf `dms_audit` nur **INSERT/SELECT** und die Sequenz nur **USAGE**
+  (`nextval`) nutzen. `UPDATE`, `DELETE`, `TRUNCATE` und `setval` sind entzogen.
+- Sie behält DML auf den Fachtabellen (Bearbeitung/Restore) und USAGE/SELECT
+  auf den übrigen Sequenzen. `PUBLIC` hat **keine** Rechte mehr auf
+  `dms_audit`/der Sequenz – damit bleibt kein alternativer Schreibweg.
+- `hardenAuditTable()` läuft **nach** den Migrationen (frische Datenbank),
+  `separateAuditRoles()` vergibt die Laufzeitrechte erneut und prüft sie.
+- Dual-Modus: startet der Server nur, wenn die Trennung erfolgreich war
+  (fail-closed). Ein-Rollen-Modus (kein `MIGRATION_DATABASE_URL`) bleibt
+  rückwärtskompatibel, meldet sich aber im Log als *nicht getrennt* und ist
+  nicht Least-Privilege.
+- Sichere Einrichtung: eigene Rollen ohne `SUPERUSER`/`CREATEDB`, Datenbank
+  mit der Migrationsrolle als Eigentümer/in, `GRANT USAGE ON SCHEMA public`
+  für die Laufzeitrolle, `MIGRATION_DATABASE_URL` gesetzt. Konkrete
+  Passwörter gehören nicht in diese Dokumentation bzw. in den Commit.
+- Nachweis: CI-Job `dms-audit` (isolierter PostgreSQL, beide Rollen, frische
+  Datenbank, alle drei Harness-Tests ohne Skip) und
+  `test/dms-audit-hardening.test.js` / `test/dms-audit-errors.test.js`.
 
 ## 6. Verschlüsselung
 - Übertragung: HTTPS (HSTS) in Produktion.
