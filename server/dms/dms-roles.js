@@ -37,21 +37,32 @@ async function functionRoles(pool, roleName) {
 }
 
 // Superuser- Mitgliedschaft rekursiv prüfen (übergeordnete Rollen zaehlen).
+// Bewusst ohne rekursives SQL-CTE: die Collation-Unterschiede zwischen
+// Parameter- und Katalog-Spalten (z. B. CI-DB mit "C"-Collation) können den
+// CTE in PostgreSQL ablehnen. Die Kette wird hier in JS ueber
+// pg_auth_members abgelaufen.
 async function isPrivileged(pool, roleName) {
-  const { rows } = await pool.query(
-    `WITH RECURSIVE members AS (
-       SELECT $1::text AS role, 0 AS depth
-       UNION
-       SELECT r.rolname, m.depth + 1
-       FROM members m
-       JOIN pg_auth_members am ON am.member = (SELECT oid FROM pg_roles WHERE rolname = m.role)
-       JOIN pg_roles r ON r.oid = am.roleid
-       WHERE m.depth < 10
-     )
-     SELECT EXISTS (SELECT 1 FROM members JOIN pg_roles r ON r.rolname = members.role WHERE r.rolsuper) AS super`,
-    [roleName]
-  );
-  return rows[0]?.super === true;
+  const seen = new Set([roleName]);
+  const queue = [roleName];
+  while (queue.length > 0) {
+    const role = queue.shift();
+    const { rows } = await pool.query('SELECT rolsuper FROM pg_roles WHERE rolname = $1', [role]);
+    if (rows[0]?.rolsuper === true) return true;
+    const { rows: parents } = await pool.query(
+      `SELECT r.rolname
+         FROM pg_auth_members am
+         JOIN pg_roles r ON r.oid = am.roleid
+        WHERE am.member = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
+      [role]
+    );
+    for (const parent of parents) {
+      if (!seen.has(parent.rolname)) {
+        seen.add(parent.rolname);
+        queue.push(parent.rolname);
+      }
+    }
+  }
+  return false;
 }
 
 // Sieht die Laufzeitrolle die kritischen Rechte? Zum Nachweis der Trennung.
