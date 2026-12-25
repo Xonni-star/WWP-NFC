@@ -30,7 +30,7 @@ cd "$REPO_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 PROJECT="${DOCKER_IT_PROJECT:-wwp-docker-it-$$-${RANDOM}}"
 APP_PORT="${DOCKER_TEST_APP_PORT:-18095}"
-DB_PORT="${DOCKER_TEST_DB_PORT:-15432}"
+DB_PORT="${DOCKER_TEST_DB_PORT:-25432}"
 ADMIN_EMAIL="${DOCKER_TEST_ADMIN_EMAIL:-admin@wwp-test.local}"
 ADMIN_PASSWORD="${DOCKER_TEST_ADMIN_PASSWORD:-Wachtwerk-Test-2026!}"
 TEST_DATA_PASSWORD="${DOCKER_TEST_TEST_DATA_PASSWORD:-Wachtwerk-Test-2026!}"
@@ -162,8 +162,14 @@ wait_health || die "Teststack startet nicht (Healthcheck)"
 docker run -d --name "${PROJECT}_dbproxy" \
   --network "${PROJECT}_backend" \
   -p "127.0.0.1:${DB_PORT}:5432" \
-  alpine/socat tcp-listen:5432,fork,reuseaddr tcp:db:5432 >>"$LOG" 2>&1 \
+  alpine/socat TCP-LISTEN:5432,fork,reuseaddr TCP:db:5432 >>"$LOG" 2>&1 \
   || die "DB-Proxy starten nicht"
+sleep 1
+if ! docker ps --format '{{.Names}}' | grep -qx "${PROJECT}_dbproxy"; then
+  log "DB-Proxy nicht aktiv; Log:"
+  docker logs "${PROJECT}_dbproxy" >>"$LOG" 2>&1 || true
+  die "DB-Proxy nicht aktiv"
+fi
 
 wait_db_host() {
   local i
