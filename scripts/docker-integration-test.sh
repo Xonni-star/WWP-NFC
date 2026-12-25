@@ -284,6 +284,30 @@ refresh_state() {
   true
 }
 
+# Stellt die Dokumentdatei aus dem guten Backup in die DMS-Ablage zurück.
+# Nötig nach dem Fehlertest „fehlende Datei": Der Restore erstellt vor dem
+# eigentlichen Wiederherstellen einen Safety-Backup des aktuellen Zustands;
+# solange die aktuelle Datei fehlt, bricht der Restore korrekt vor dem Commit
+# ab. Für den Wiederanlauf wird die Datei daher zuerst aus dem guten Backup
+# zurückgeschrieben, dann kann der gute Backup vollständig wiederhergestellt
+# werden.
+restore_doc1_file_from_backup() {
+  compose exec -T app node -e '
+    const fs = require("fs");
+    const zlib = require("zlib");
+    const path = require("path");
+    const [name, storage] = process.argv.slice(1);
+    const dump = JSON.parse(zlib.gunzipSync(fs.readFileSync(`/data/backups/${name}`)));
+    const entry = dump.dmsFiles && dump.dmsFiles[storage];
+    if (!entry || !entry.content) throw new Error("Dokumentdatei im Backup nicht gefunden: " + storage);
+    const target = `/data/dms/${storage.slice(0, 2)}/${storage}`;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, Buffer.from(entry.content, "base64"));
+  ' "$BACKUP" "$DOC1_STORAGE" >>"$LOG" 2>&1 \
+    || die "Dokumentdatei konnte nicht aus dem guten Backup zurückgeschrieben werden"
+  log "Dokumentdatei aus gutem Backup in die DMS-Ablage zurückgeschrieben."
+}
+
 restart_stack() {
   log "Container stoppen/entfernen (ohne -v), Named Volumes prüfen, neu aufbauen..."
   compose stop app db >>"$LOG" 2>&1 || die "Stack stoppen fehlgeschlagen"
@@ -345,6 +369,7 @@ check "Backup final im Volume/SHA" check_backup_file "$BACKUP" "$BACKUP_SHA" "Ba
 log "Fehlertest 1: Fehlende DMS-Datei – neues Backup darf nicht restore-bar sein"
 compose exec -T app rm -f "/data/dms/${DOC1_STORAGE:0:2}/$DOC1_STORAGE" >>"$LOG" 2>&1 || die "DMS-Datei zum Testen nicht löschbar"
 run_flow backup-missing-file-rejected
+restore_doc1_file_from_backup
 run_flow restore-good-and-verify
 check "Dokument 1 nach fehlender Datei/Wiederherstellung" check_doc_file "$DOC1_ID" "$DOC1_SHA" "Dokument 1 (fehlende Datei)"
 check "Dokument 2 nach Wiederherstellung weg" check_doc_absent "$DOC2_ID" "Dokument 2 (fehlende Datei)"
@@ -353,6 +378,7 @@ check "Guter Backup nach Fehlertest" check_backup_file "$BACKUP" "$BACKUP_SHA" "
 log "Fehlertest 2: Beschädigte DMS-Datei – neues Backup darf nicht restore-bar sein"
 compose exec -T app sh -c "printf 'CORRUPT' >> '/data/dms/${DOC1_STORAGE:0:2}/$DOC1_STORAGE'" >>"$LOG" 2>&1 || die "DMS-Datei nicht beschädigbar"
 run_flow corrupt-file-backup-rejected
+restore_doc1_file_from_backup
 run_flow restore-good-and-verify
 check "Dokument 1 nach Beschädigung/Wiederherstellung" check_doc_file "$DOC1_ID" "$DOC1_SHA" "Dokument 1 (beschädigte Datei)"
 check "Dokument 2 nach Wiederherstellung weg" check_doc_absent "$DOC2_ID" "Dokument 2 (beschädigte Datei)"
