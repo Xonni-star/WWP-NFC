@@ -1,6 +1,6 @@
 package com.wachtwerk.timetracking.nfc
 
-import android.util.Base64
+import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -9,6 +9,9 @@ object SecureTagReader {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
         val digest = mac.doFinal(nonce.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        // java.util.Base64 (API 26+) statt android.util.Base64: der HMAC-Proof
+        // ist auf dem JVM-Unit-Test ausführbar; die URL-safe Base64 ohne Padding
+        // ist byte-identisch zum bisherigen Android-Vergleich.
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
     }
 }

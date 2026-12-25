@@ -8,6 +8,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+
+    // JSON-Antwort -> reine Werte. Die Entscheidung (Bestätigung, Retry,
+    // Ablehnung, Gerätesperre) liegt in SyncBatchProcessor und ist ohne
+    // Android/Room/OkHttp unit-testbar.
+    private fun parseResults(response: JSONObject): List<SyncResultItem> {
+        val array = response.optJSONArray("results") ?: return emptyList()
+        val items = mutableListOf<SyncResultItem>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            items += SyncResultItem(
+                operationId = item.optString("operationId"),
+                status = item.optString("status").ifBlank { null },
+                httpStatus = item.optInt("httpStatus", 500),
+                eventId = item.optString("eventId").ifBlank { null },
+                error = item.optString("error").ifBlank { null },
+                code = item.optString("code").ifBlank { null },
+                errorCode = item.optString("errorCode").ifBlank { null },
+                duplicate = item.optBoolean("duplicate", false),
+                raw = item.toString()
+            )
+        }
+        return items
+    }
+
     override suspend fun doWork(): Result {
         val dao = OfflineDatabase.get(applicationContext).pendingOperations()
         val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
@@ -20,74 +44,33 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         }
 
         val operations = JSONArray()
-        val payloadById = mutableMapOf<String, PendingOperation>()
         pending.forEach { operation ->
-            payloadById[operation.operationId] = operation
             operations.put(JSONObject(operation.payloadJson))
         }
 
         return try {
             val response = TimeTrackingApi(applicationContext).syncTerminalBatch(operations)
-            val results = response.optJSONArray("results") ?: JSONArray()
-            val handled = mutableSetOf<String>()
-            var shouldRetry = results.length() == 0
+            val plan = SyncBatchProcessor().plan(
+                pending = pending,
+                results = parseResults(response),
+                now = System.currentTimeMillis()
+            )
 
-            for (index in 0 until results.length()) {
-                val item = results.optJSONObject(index) ?: continue
-                val operationId = item.optString("operationId")
-                val operation = payloadById[operationId] ?: continue
-                handled += operationId
-                val status = item.optString("status")
-                val httpStatus = item.optInt("httpStatus", 500)
-                val accepted = httpStatus in 200..299 && (status == "accepted" || item.optBoolean("duplicate"))
-
-                if (accepted) {
-                    // Das Server-Receipt ist der Nachweis: erst als bestaetigt
-                    // markieren (mit Receipt-ID), dann aufraeumen. Eine lokale
-                    // Buchung gilt nie ohne Serverantwort als bestaetigt.
-                    dao.update(
-                        operation.copy(
-                            status = "confirmed",
-                            serverStatus = "accepted",
-                            receiptId = item.optString("eventId").ifBlank { operation.receiptId },
-                            serverResponse = item.toString(),
-                            lastAttemptAt = System.currentTimeMillis()
-                        )
-                    )
-                } else {
-                    // Only transient server errors are retried. Deterministic
-                    // rejections (no shift, invalid state, no location, ...)
-                    // would otherwise sit in the queue forever and keep the
-                    // terminal at "Sync: N wartend".
-                    val retryable = httpStatus == 408 || httpStatus == 429 || httpStatus >= 500
-                    val code = item.optString("code").ifBlank {
-                        item.optString("errorCode").ifBlank { if (retryable) "server_error" else "sync_rejected" }
-                    }
-                    if (retryable) {
-                        dao.update(
-                            operation.copy(
-                                status = "pending",
-                                lastAttemptAt = System.currentTimeMillis(),
-                                errorCode = code,
-                                deviceStatus = "device_bound",
-                                serverStatus = "pending",
-                                receiptId = item.optString("eventId").ifBlank { null }
-                            )
-                        )
-                        shouldRetry = true
-                    } else {
-                        // Keep the rejection auditable: payload, error code and
-                        // server answer stay on the device (pruned after 7 days).
-                        SyncQueue.recordLastError(item.optString("error").ifBlank { code })
-                        dao.reject(operationId, code, item.toString())
-                    }
-                }
-            }
-
-            // A missing result must not be treated as success; retry the batch.
-            if (handled.size != payloadById.size) shouldRetry = true
+            // Erst nach der Serverantwort ändern: confirmed nur mit Receipt,
+            // retry bleibt pending, rejected wird archiviert, deviceBlocked wird
+            // als Konflikt zurückgehalten. Keine Operation wird still gelöscht.
+            plan.confirmed.forEach { dao.update(it) }
+            plan.retry.forEach { dao.update(it) }
+            plan.rejected.forEach { dao.reject(it.operation.operationId, it.code, it.serverResponse) }
+            plan.deviceBlocked.forEach { dao.update(it) }
+            plan.lastError?.let { SyncQueue.recordLastError(it) }
             dao.deleteConfirmed()
-            if (shouldRetry) Result.retry() else Result.success()
+
+            when {
+                plan.deviceNotAuthorized -> Result.failure()
+                plan.shouldRetry -> Result.retry()
+                else -> Result.success()
+            }
         } catch (error: Exception) {
             // Gesperrtes/widerrufenes Geraet: nicht wie ein Netzfehler behandeln.
             // Die Warteschlange bleibt erhalten (nichts wird geloescht), die

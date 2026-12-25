@@ -37,6 +37,7 @@ import androidx.lifecycle.lifecycleScope
 import com.wachtwerk.timetracking.api.TimeTrackingApi
 import com.wachtwerk.timetracking.auth.AuthSession
 import com.wachtwerk.timetracking.nfc.NfcReader
+import com.wachtwerk.timetracking.nfc.ScanPolicy
 import com.wachtwerk.timetracking.nfc.SecureTagReader
 import com.wachtwerk.timetracking.offline.SyncQueue
 import com.wachtwerk.timetracking.offline.SyncScheduler
@@ -663,8 +664,9 @@ class MainActivity : AppCompatActivity() {
         // Doppelbuchungen verhindern: Der NFC-Reader meldet denselben Ausweis
         // oft mehrfach kurz hintereinander. Solange eine Buchung läuft (oder
         // gerade eben gebucht wurde), wird kein zweiter Vorgang gestartet.
+        // Die Bedingung steht zentral in ScanPolicy, damit sie unit-testbar ist.
         val now = System.currentTimeMillis()
-        if (scanInProgress || now - lastScanHandledAt < MIN_SCAN_INTERVAL_MS) {
+        if (ScanPolicy.isDuplicate(now, scanInProgress, lastScanHandledAt, MIN_SCAN_INTERVAL_MS)) {
             findViewById<TextView>(R.id.statusText).text = "Bitte warten – Buchung wird verarbeitet."
             return
         }
