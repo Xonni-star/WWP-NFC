@@ -174,6 +174,13 @@ wait_db_host() {
 }
 wait_db_host || die "DB-Hostport $DB_PORT nicht erreichbar (Testdaten)"
 
+# Das Named Volume wwp_data wird neu root-owned angelegt; der App-Container
+# läuft als node (UID/GID 1000) und muss in /data/dms und /data/backups
+# schreiben können. Nur für den isolierten Test wird die Volume-Ownership
+# gesetzt; die Produktionskonfiguration (read_only, cap_drop) bleibt unverändert.
+docker run --rm -v "${PROJECT}_wwp_data:/data" alpine:3.20 chown -R 1000:1000 /data >>"$LOG" 2>&1 \
+  || die "DMS-/Backup-Volume-Ownership konnte nicht gesetzt werden"
+
 log "Testkonten/Testdaten anlegen (synthetisch)..."
 DATABASE_URL="$DB_URL" TEST_BROWSER_PASSWORD="$TEST_DATA_PASSWORD" \
   node scripts/ci-browser-fixtures.js >>"$LOG" 2>&1 || die "Testdaten/Berechtigungen konnten nicht angelegt werden"
@@ -264,6 +271,7 @@ run_flow() {
   log "Flow-Phase: $phase"
   if ! node tests/docker/docker-flow.cjs "$phase" >>"$LOG" 2>&1; then
     log "Flow-Phase fehlgeschlagen: $phase"
+    compose logs --tail=200 app >>"$LOG" 2>&1 || true
     cp "$FLOW_EVIDENCE" "/tmp/docker-flow-$phase.json" 2>/dev/null || true
     exit 1
   fi
