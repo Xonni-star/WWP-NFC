@@ -58,21 +58,22 @@ function quoteIdentifier(name) {
 }
 
 async function hardenAuditTable(pool) {
-  const { rows } = await pool.query(
-    `SELECT to_regclass('public.dms_audit') AS table,
-            pg_get_serial_sequence('public.dms_audit', 'id') AS sequence`
-  );
-  if (!rows[0]?.table) {
+  // Erst die Tabelle pruefen. pg_get_serial_sequence wirft bei einer fehlenden
+  // Tabelle ("relation does not exist"), deshalb beide Queries getrennt ausfuehren:
+  // Eine frische Datenbank ohne dms_audit soll sauber uebersprungen, nicht fehlschlagen.
+  const table = await pool.query(`SELECT to_regclass('public.dms_audit') AS table`);
+  if (!table.rows[0]?.table) {
     // Tabelle existiert noch nicht (z. B. vor den Migrationen) - nichts zu tun.
     return { ok: true, skipped: true };
   }
+  const seq = await pool.query(`SELECT pg_get_serial_sequence('public.dms_audit', 'id') AS sequence`);
   const errors = [];
   try {
     await pool.query('REVOKE ALL ON TABLE public.dms_audit FROM PUBLIC');
   } catch (error) {
     errors.push(`Tabelle: ${error.message}`);
   }
-  const sequence = rows[0].sequence;
+  const sequence = seq.rows[0]?.sequence;
   if (sequence) {
     try {
       await pool.query(`REVOKE ALL ON SEQUENCE ${quoteIdentifier(sequence)} FROM PUBLIC`);

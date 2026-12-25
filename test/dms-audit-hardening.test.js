@@ -16,8 +16,8 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { Client, Pool } = require('../node_modules/pg');
-const { hardenAuditTable, separateAuditRoles } = require('../server/dms/dms-audit');
-const { isPrivileged } = require('../server/dms/dms-roles');
+const { hardenAuditTable } = require('../server/dms/dms-audit');
+const { separateAuditRoles, isPrivileged } = require('../server/dms/dms-roles');
 
 function loadEnv(file) {
   if (!fs.existsSync(file)) return null;
