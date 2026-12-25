@@ -7,7 +7,18 @@ import com.wachtwerk.timetracking.api.TimeTrackingApi
 import org.json.JSONArray
 import org.json.JSONObject
 
-class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+class SyncWorker(
+    appContext: Context,
+    params: WorkerParameters,
+    private val transport: SyncBatchTransport
+) : CoroutineWorker(appContext, params) {
+
+    /**
+     * Produktionskonstruktor: unveränderter Pfad mit [DefaultSyncBatchTransport]
+     * ([TimeTrackingApi]). WorkManager instanziiert über diese Signatur.
+     */
+    constructor(appContext: Context, params: WorkerParameters) :
+        this(appContext, params, DefaultSyncBatchTransport(appContext))
 
     // JSON-Antwort -> reine Werte. Die Entscheidung (Bestätigung, Retry,
     // Ablehnung, Gerätesperre) liegt in SyncBatchProcessor und ist ohne
@@ -49,7 +60,7 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         }
 
         return try {
-            val response = TimeTrackingApi(applicationContext).syncTerminalBatch(operations)
+            val response = transport.sync(operations)
             val plan = SyncBatchProcessor().plan(
                 pending = pending,
                 results = parseResults(response),

@@ -1,6 +1,9 @@
 # Offene Punkte und Risiken
 
-Stand: 23.12.2026 · Alle Punkte mit Nachweis.
+Stand: 25.12.2026 (aktualisiert; ursprünglich 23.12.2026) · Commit `33c07b`
+(Docker-Integration/CI-Job, Parent-Commit; davor `ee1e80a`, Code `82786c3`).
+Alle Punkte mit Nachweis; nicht Nachgewiesenes ist ausdrücklich offen. Eine
+aktuelle Produktionsfreigabe wird durch diese Datei nicht behauptet.
 
 Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · **P1** hoch · **P2** mittel · **P3** niedrig.
 
@@ -12,17 +15,17 @@ Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · 
 | **P1** | Speichern antwortete mit HTTP 500 | Schichten zuweisen/löschen unmöglich | Ursache im Serverlog nachgewiesen (Parameter ohne Platzhalter, abgebrochene Transaktion); `tests/browser/scheduling.test.js` 5/5 |
 | **P2** | Release-Build verlangte die Signatur auch bei Debug/Unit-Tests | CI rot ohne Produktionsschlüssel | Nur echte Release-Builds verlangen sie; Debug baut ohne Schlüssel, Release bricht mit klarer Meldung ab |
 | **P2** | CI-Browser-Job ohne Testdaten (Terminal, Ausweis) und doppelte Test-E-Mail | CI rot | Fixtures ergänzt; Browser-Job in der CI grün |
-| **P3** | PATCH `/api/state` ohne `state`-Feld wird mit 200 angenommen statt abgelehnt | Irreführende Erfolgsmeldung bei leerem Update | noch nicht behoben (siehe unten) |
+| **P3** | PATCH `/api/state` ohne `state`-Feld wird mit 200 angenommen statt abgelehnt | Irreführende Erfolgsmeldung bei leerem Update | behoben (siehe unten; 400 statt 200) |
 
 ## Nicht behobene Punkte
 
 ### ~~P3 – PATCH `/api/state` ohne Nutzdaten meldet Erfolg~~ (behoben)
 - **Korrektur:** Der Endpunkt gibt jetzt 400 zurück („Keine Änderungen übermittelt"), statt mit 200 einen stillen Erfolg zu melden.
 
-### P2 – Dienstplanung: DP-003/DP-004 nur über die App-API geprüft
-- **Auswirkung:** Der Klickpfad im Browser für Zuweisen/Löschen ist nicht durchgängig getestet – die Funktion selbst ist es.
-- **Nachweis:** `tests/browser/scheduling.test.js` (API-Aufbau, UI-Prüfung).
-- **Maßnahme:** Stabile Selektoren für die Schicht-Aktionen ergänzen und den Klickpfad testen.
+### P2 – Dienstplanung: DP-003/DP-004 Klickpfad (lokal beobachtet, CI grün)
+- **Auswirkung:** Der Klickpfad im Browser für Zuweisen/Löschen ist nur teilweise dicht; lokal tritt bei DP-003 ein `null.id`-Fehler auf, während die API-Funktion grün ist.
+- **Nachweis:** `tests/browser/scheduling.test.js` (API-Aufbau, UI-Prüfung); CI-Browser 224/224 (Lauf `51789700609`, Code `82786c3`). Lokaler Voll-Lauf 218/224 mit 6 Zustandsfehlern (AB-001–004, DP-003, NG-006); der CI-Lauf ist grün, der lokale Lauf nicht vollständig.
+- **Maßnahme:** Stabile Selektoren/Klickpfad weiter beobachten; nach Änderungen CI 224/224 und lokalen Lauf erneut prüfen. Kein stiller Skip; der CI-Nachweis deckt den Test ab.
 
 ### P2 – E-Mail-Versand nicht gegen Mailpit getestet
 - **Auswirkung:** Ob eine Mail wirklich zugestellt wird, ist nicht belegt; geprüft sind nur die Fehlerbehandlung ohne SMTP und die Abweisung ungültiger Adressen.
@@ -62,3 +65,34 @@ Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · 
   2. Ausweis am Leser vorgehalten → Terminal zeigte **„Buchung nicht möglich – Gerät ist noch nicht freigeschaltet – Dieses Gerät wurde gesperrt."** Die Buchung wurde also wirklich abgelehnt.
   3. Gerät sofort wieder freigegeben → **„Gerät: aktiv"**, Datenbank-Status `active`.
 - Ergänzt durch `test/blocked-device-bookings.test.js` (5/5) auf der Serverseite (403 `device_blocked` / `device_revoked`).
+
+### P3 – Docker/Container-Integration (neuer Commit `33c07b`, CI-Lauf läuft)
+- **Stand:** `docs/DOCKER-INTEGRATION.md` mit Manual-Ablauf, isolierter
+  `docker-compose.docker-test.yml`, `scripts/docker-integration-test.sh` und
+  `tests/docker/docker-flow.cjs` in `33c07b`; der CI-Job
+  „Docker-Compose-Integration (Neustart/Persistenz/Restore)“ ist Teil des
+  Laufs `51799206898` (9 Jobs). Dieser Lauf hat den Docker-Job fehlgeschlagen
+  (Healthcheck, Exit 1); Gesamtlauf nicht grün, Reparatur/neuer Lauf offen.
+  Lokal ist kein Daemon-/Rechtezugriff vorhanden. Ein grüner Lauf wird
+  nicht behauptet.
+- **Offen:** echter Stack-Lauf mit Neustart/Persistenz/Restore, Advisory
+  Lock, Fehlerfälle und Prüfsummen/Dateianzahl; 72-Stunden-Hardwaretest
+  separat ausstehend.
+
+### P2/P3 – Android-Offline/Instrumentation (parallel umgesetzt, nicht ausgeführt)
+- **Stand:** `SyncBatchProcessorRegressionTest` und
+  `SyncOfflineIntegrationTest` sind im Working Tree/parallel umgesetzt, aber
+  nicht in `33c07b`/CI enthalten. Der Commit-Stand hat 26/26 JVM-Tests; der
+  Release-Build läuft in der CI grün. Der neue Arbeitsstand hat 42/42
+  JVM-Tests (16 neue Regressionstests); die Offline-Regression ist lokal
+  grün (16/16), die Instrumentation ist kompiliert, aber nicht ausgeführt
+  (Gerät offline).
+- **Offen:** Instrumentation/Emulator/`OfflineQueueStressTest`, die neue
+  Offline-Regression, 72-Stunden-Hardwaretest und signierter Release lokal
+  (Release-CI grün).
+
+### P3 – P6-Checkliste, Penetrationstest, Feldtest, Produktionsfreigabe
+- **Offen:** vollständiger P6-Sicherheitscheckliste mit reproduzierbarem Test
+  pro Befund, externer Penetrationstest, kontrollierter Feldtest mit echten
+  Daten und eine aktuelle Produktionsfreigabe. Kein externer Pentest und kein
+  Feldtest werden behauptet; der CI-Lauf allein ist kein solcher Nachweis.

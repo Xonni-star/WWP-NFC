@@ -7,32 +7,58 @@
 | Server-/Sicherheitsregressionen (node:test) | `test/*.test.js` | `npm test` |
 | Android-Unit-Tests (JUnit) | `android/app/src/test` | `cd android && ./gradlew :app:testDebugUnitTest` |
 | Android-Build | – | `cd android && ./gradlew :app:assembleDebug` |
-| Hardware-Instrumentationstest | `android/app/src/androidTest` | nur auf echtem Gerät (`connectedDebugAndroidTest`) |
+| Hardware-Instrumentationstest | `android/app/src/androidTest` | Gerät/Emulator (`connectedDebugAndroidTest`) |
 
 Die node:test-Suite enthält auch statische Regressionstests: Sie prüfen
 Quelltext und Layout-XML auf konkrete Sicherheitszusagen (z. B. keine
 Klartext-Secrets, Pflicht-Auswahl am Terminal, Entity-Filter im Server).
 
-## Aktuelle Nachweise
+## Aktuelle Nachweise (Stand 25.12.2026, HEAD `33c07ba`; zusätzlich nicht committete Android-Offline-/Sync-Änderungen)
 
-Auf diesem System tatsächlich ausgeführt:
-
-- `npm test`: vollständige Suite grün (siehe `docs/PRODUCTION_READINESS_REPORT.md` für die Zahl des letzten Laufs).
-- `./gradlew :app:assembleDebug :app:testDebugUnitTest`: erfolgreich.
-- APK per ADB auf einem Samsung SM-S901B installiert und gestartet; NFC-Scan,
-  Karten- und Fehlerpfade dort beobachtet.
-- Weboberfläche im Browser (Chromium) unter `https://alfasecuritysoft.com/apleona` geprüft.
+- `npm test` lokal: **331/329/0/2** (2 explizit übersprungen, 0 fehlgeschlagen).
+  CI-Backend **326/326** (Lauf `51789700609`, Code `82786c3`); der Lauf
+  `51799206898` für `33c07b` hat den Docker-Job fehlgeschlagen (Healthcheck,
+  Exit 1); Gesamtlauf nicht grün, Reparatur/neuer Lauf offen.
+- `./gradlew :app:testDebugUnitTest :app:assembleDebug`: **42/42** JVM grün
+  (0 fehlschlagen, 0 übersprungen), davon 16 neue Regressionstests in
+  `SyncBatchProcessorRegressionTest.kt`. `assembleDebug`, `assembleRelease`,
+  `testReleaseUnitTest` und `lintDebug` (0 Fehler, 135 Warnungen, keine in
+  neuen Dateien) grün; Release-APK signiert (Alfa Security Soft).
+  Der instrumentierte `SyncOfflineIntegrationTest` kompiliert und wurde auf
+  einem Emulator (Android 15/API 35, x86_64, AVD `sync_test`) ausgeführt:
+  **8/8 grün** (6,6 s); `OfflineQueueStressTest` **4/4 grün**. Das
+  Samsung-Gerät (SM-S901B/100.95.75.84) war über Tailscale offline und per
+  ADB nicht erreichbar – ein Hardware-Lauf ist nicht durchgeführt. Es liegen
+  keine erfundenen Ergebnisse vor; der Hardwaretest ist ausstehend.
+- Hardware: Frühere Prüfungen auf einem Samsung SM-S901B (Installation/Start,
+  NFC-Buchungen, Offline-Buchungen nach Neustart, Update-Dialog, gesperrtes
+  Gerät) sind in den Frühberichten dokumentiert. Die 25.12.2026-Runde hat
+  keine Hardwaretests ausgeführt; Emulator-Instrumentation für die neuen
+  Offline-Tests ist gelaufen (8/8 und 4/4 grün, siehe oben). Ein
+  72-Stunden-Hardwaretest ist nicht ausgeführt (ausstehend).
+- Web: Browser-CI **224/224** (Lauf `51789700609`, Testinstanz mit frischer
+  Datenbank); lokaler Voll-Lauf 218/224 mit 6 Zustandsfehlern
+  (AB-001–004, DP-003, NG-006). Die Produktions-URL ist keine Testumgebung;
+  die CI nutzt eine isolierte Testinstanz/Testdatenbank.
 
 ## Nicht nachgewiesen
 
 - Kein vollständiger Ende-zu-Ende-Test einer echten Kommen-/Gehen-Buchung auf
-  Hardware mit Schichtzuordnung (nur Teilbeobachtungen).
+  Hardware mit Schichtzuordnung für die neuen Funktionen (frühere
+  Teilbeobachtungen auf dem SM-S901B sind historisch).
+- Emulator-Instrumentation ist gelaufen (`SyncOfflineIntegrationTest` 8/8,
+  `OfflineQueueStressTest` 4/4). Ein Lauf auf dem Samsung-SM-S901B ist nicht
+  erfolglich/ausgeführt: Das Gerät war per Tailscale offline und per ADB nicht
+  erreichbar. Die Unit-Regression ist grün; der Hardwaretest ist nicht
+  ausgeführt.
 - Keine Attestation-Prüfung auf einem echten Gerät mit gültiger Google-Kette
   als automatischer Nachweis (Implementierung und Unit-Tests vorhanden).
-- Kein Querformat-/Tablet-Test auf Hardware.
-
-Hardwaretests gelten nur dann als bestanden, wenn sie tatsächlich auf Hardware
-ausgeführt wurden.
+- Kein Querformat-/Tablet-Test auf Hardware für die neuen Funktionen.
+- Docker-/Container-Integration (Neustart/Persistenz/Restore) ist nicht
+  ausgeführt; der CI-Lauf `51799206898` hat den Docker-Job fehlgeschlagen
+  (Healthcheck, Exit 1), Gesamtlauf nicht grün; Reparatur/neuer Lauf offen.
+- Keine aktuelle Produktionsfreigabe; Hardware-/Offline-/Docker-Nachweise
+  fehlen für eine solche.
 
 ## Attestation
 
@@ -40,3 +66,8 @@ ausgeführt wurden.
 Challenge-Bindung, AttestationApplicationId (Paketname + Digests), RootOfTrust sowie die
 Ablehnung manipulierter, unvollständiger und fremder Ketten. Ein positiver Ende-zu-Ende-Test
 mit einer echten Google-Attestation fehlt weiterhin (kein Testgerät/Testvektor vorhanden).
+Die Android-Unit-Tests liegen im aktuellen Arbeitsstand bei 42/42 (16 neue
+Regressionstests grün); der instrumentierte Offline-Test ist auf einem
+Emulator (API 35) mit 8/8 grün gelaufen, ein Hardware-Lauf auf dem SM-S901B
+ist nicht möglich (Gerät per ADB nicht erreichbar). Der 72-Stunden-Hardwaretest
+steht aus (Plan: `docs/OFFLINE-72H-HARDWARE-TEST.md`).

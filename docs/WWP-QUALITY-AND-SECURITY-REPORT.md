@@ -1,11 +1,20 @@
 # WWP-NFC – Qualitäts- und Sicherheitsbericht
 
-Stand: 25.12.2026
-Basis: Branch `main`, Commit `82786c3` (P4: SQL-Kommentar aus der
-Privilegienabfrage entfernen). Der CI-Lauf `51789700609` ist grün (8/8 Jobs).
-Dieser Bericht wird als zusätzlicher Doku-Commit fortgeschrieben; Abschnitt F
-dokumentiert die Runde 25.12.2026 (Android/Offline, P4 indirekte Rechte,
-DMS-Tabelle, Docker). Die gültige Commit-ID steht im Git-Log.
+Stand: 25.12.2026 (Prüfung/Stand: 25.12.2026, CET)
+Basis: Branch `main`, Commit `33c07b` (Docker: echten Compose-Integrationstest
+mit Neustart/Persistenz/Restore und CI-Job; davor Doku-Commit `ee1e80a`,
+Code-Stand `82786c3`, P4: SQL-Kommentar aus der Privilegienabfrage entfernen).
+Der CI-Lauf `51789700609` für `82786c3` ist grün (8/8 Jobs). Der für
+`33c07b` gestartete Lauf `51799206898` (9 Jobs): 7 Jobs grün, der
+Docker-Compose-Integration-Job fehlgeschlagen (Teststack startete nicht,
+Healthcheck nicht erreichbar, Exit 1), der Browser-Job hängt in Progress
+(Start 14:24:41, letzter Update 14:27:10, kein Ergebnis). Gesamtlauf nicht
+grün; Reparatur/neuer Lauf offen. Der frühere Lauf `51797701522` für `ee1e80a` wurde
+durch den neuen Commit abgebrochen (cancelled). Dieser Bericht ist ein
+Zwischenstand; die Änderungen an diesem Dokument sind lokal und noch nicht
+committet/pusht. Abschnitt F dokumentiert die Runde 25.12.2026 (Android/
+Offline, P4 indirekte Rechte, DMS-Tabelle, Docker). Die gültige Commit-ID
+steht im Git-Log.
 
 Arbeitsauftrag: kritische Fehlerbehebung und Qualitätssicherung in WWP-NFC
 (https://github.com/Xonni-star/WWP-NFC), startend vom aktuellen Stand von `main`.
@@ -145,13 +154,14 @@ Produktionszugangsdaten verändert.
 
 | Testbereich | Anzahl Tests | Bestanden | Fehlgeschlagen | Übersprungen |
 |---|---:|---:|---:|---:|
-| Backend-Serialsuite lokal (`npm test`) | 331 | 321 | 8 (alle Backup-Module) | 2 |
+| Backend-Serialsuite lokal (`npm test`) | 331 | 329 | 0 | 2 |
 | Backup/Restore (CI-Job, frische DB) | 30 | 30 | 0 | 0 |
-| Backup/Restore (lokal, vor Browser-Lauf) | 30 | 30 | 0 | 0 |
+| Backup/Restore (lokal, Modus allein) | 30 | 30 | 0 | 0 |
 | DMS-Audit-Hardening (CI Required) | 7 | 7 | 0 | 0 |
 | DMS-Audit-Hardening (lokal optional) | 3 | 1 | 0 | 2 |
-| P4 indirekte Rechte (CI-Job) | 1 Job grün, keine stillen Skips | 1 | 0 | 0 |
-| Android Unit/Debug (Gradle JVM) | 26 | 26 | 0 | 0 |
+| P4 indirekte Rechte (CI-Job, verpflichtend) | 6 | 6 | 0 | 0 |
+| P4 indirekte Rechte (lokal ohne P4-Env) | 0 (Testdatei übersprungen) | 0 | 0 | 0 |
+| Android Unit/Debug (Gradle JVM, aktueller Arbeitsstand) | 42 | 42 | 0 | 0 |
 | Android-Sync-Queue (Node) | 7 | 7 | 0 | 0 |
 | Browser (CI-Job, Lauf `51789700609`) | 224 | 224 | 0 | 0 |
 | Browser (lokaler Voll-Lauf, Zustand) | 224 | 218 | 6 | 0 |
@@ -161,44 +171,63 @@ Hinweise:
 - Der CI-Lauf `51789700609` (Code `82786c3`) ist grün; alle 8 Jobs
   (DMS P4, Android Unit/Debug, Backup/Restore, Backend, Dokumentation,
   DMS-Hardening, Browser, Android-Release) sind completed/green. Der Browser-
-  Job lief 224/224; der Backup-Job 30/30; die DMS-Jobs ohne stillen Skip.
-- Die 8 lokalen `npm test`-Fehler liegen ausschließlich in
-  `test/backup-module.test.js` („1 in der Datenbank referenzierte
-  Dokumentdatei fehlt in der Ablage“, ID b5be897d-…). Die geteilte lokale
-  Testdatenbank enthält eine DMS-Dokumentzeile ohne Datei, die durch den
-  vorherigen Browser-Lauf/Backup-Restore entstanden ist; der CI-Backup-Job
-  mit frischer DB ist 30/30. Das ist ein Testdatenbank-/Isolationsproblem,
-  kein Code-Bug; der lokale Lauf ist nach Bereinigung/frischer DB zu
-  wiederholen. Die 2 lokalen Skips sind explizit gemeldet
-  (dms-audit-hardening optionaler Ein-Rollen-/keine-CREATEDB-Modus,
-  dms-audit-indirect ohne P4-Env).
-- Der lokale Browser-Voll-Lauf `/tmp/browser-all3.log` lief nach dem
-  unterbrochenen Vorgänger-Lauf mit 218/224 und 6 Fehlern
-  (AB-001–004 Modal/DB, DP-003 null id, NG-006 suspend 409). Der CI-
-  Browser-Job mit frischer DB ist 224/224; die 6 lokalen Fehler sind
-  Zustands-/Umgebungsprobleme, keine Code-Regression, aber lokal nicht
-  grün.
-- Gradle JVM 26/26; `test/android-sync-queue.test.js` 7/7; Backup-Unit vor
-  dem Browser-Lauf 30/30; Docker lokal nicht ausgeführt (kein Daemon/Rechte).
+  Job lief 224/224; der Backup-Job 30/30; die DMS-Jobs ohne stillen Skip
+  (P4 6/6, Hardening 7/7).
+- Der für `33c07b` gestartete Lauf `51799206898` ist nicht grün:
+  Docker-Compose-Integration fehlgeschlagen (Healthcheck nicht erreichbar,
+  Exit 1); die übrigen Jobs waren grün/in Progress. Der frühere Lauf
+  `51797701522` für `ee1e80a` wurde abgebrochen (cancelled). Die
+  lokalen Dokuänderungen sind noch nicht committet; nach dem Commit folgt
+  ein neuer Lauf.
+- Der lokale Lauf `npm test` am 25.12.2026: 331 Tests, 329 bestanden,
+  0 fehlgeschlagen, 2 explizit übersprungen. Die zwei Skips sind die
+  optionalen Hardening-Tests (kein CREATEDB/frische Datenbank). Die
+  P4-Indirekt-Testdatei wird ohne P4-Rollen/DB explizit übersprungen
+  (0 Assertionen; node zählt die Datei als 1 pass, was keinen Nachweis für
+  die 6 P4-Tests ist). Die frühen 8 lokalen Backup-Fehler traten beim
+  erneuten Lauf nicht mehr auf; sie galten als Testdatenbank-/Isolations-
+  zustand. Der CI-Backup-Job mit frischer DB ist 30/30, das Backup-Modul
+  allein auch lokal 30/30.
+- Der lokale Browser-Voll-Lauf `/tmp/browser-all3.log` (25.12.2026) ergab
+  218/224 mit 6 Fehlern (AB-001–004 Modal/DB, DP-003 null id, NG-006
+  suspend 409). Der CI-Browser-Job mit frischer DB ist 224/224; die 6
+  lokalen Fehler sind Zustands-/Umgebungsprobleme, keine Code-Regression,
+  aber lokal nicht grün.
+- Gradle JVM 42/42 (aktueller Arbeitsstand; 16 neue Regressionstests);
+  Backup-Unit 30/30; Docker lokal nicht ausgeführt (kein Daemon/Rechte;
+  `docker compose config` mit Test-Env ist valide, ohne Container-Lauf).
 
 ## D. Noch offene Punkte
 
 - **P2 Android/Offline:** Unit-Tests/Debug-Build/Release-CI-Build grün
-  (26 JVM, 7 Sync-Queue, Debug-APK, Release-Build CI). Offen: echtes
-  Gerät/Emulator, Instrumentation/OfflineQueueStressTest, NFC-Hardware,
-  signierter Release lokal (Release-CI grün), klare Trennung simuliert vs.
-  echtes Gerät. Benötigt: Hardware-/Instrumentation-/Offline-E2E.
+  (42 JVM, davon 16 neue Regressionstests, 7 Sync-Queue, Debug-APK,
+  Release-Build CI). Offen: echtes Gerät/Emulator,
+  Instrumentation/OfflineQueueStressTest (der neue
+  `SyncOfflineIntegrationTest` kompiliert, wurde aber wegen offline
+  Tailscale/ADB nicht ausgeführt), NFC-Hardware, signierter Release lokal
+  (Release-CI grün), klare Trennung simuliert vs. echtes Gerät. Die
+  `SyncBatchProcessorRegressionTest` läuft lokal 16/16 (42/42 gesamt), ist
+  aber noch nicht in `ee1e80a`/`33c07b`/CI; kein grüner CI-Nachweis. Ein
+  72-Stunden-Hardwaretest ist nicht ausgeführt (ausstehend).
+  Benötigt: Hardware-/Instrumentation-/Offline-E2E.
 - **P3 Docker/Restore:** `docs/DOCKER-INTEGRATION.md` mit reproduzierbarem
-  Manual-Ablauf ist neu; lokal kein Docker-Daemon/keine Rechte, kein
-  CI-Docker-Job. Der vollständige Container-/Restore-/Persistenz-/Advisory-
-  Lock-Test ist offen; statisch geprüft wurden Compose/Persistentes/Backup-
-  Logik. CI-Backup 30/30 (frische DB); lokales `npm test` 8 Backup-Fehler
-  durch Testdatenbank-Zustand (siehe C). Benötigt: Manual-/CI-Docker-Lauf
-  und Aktualisierung dieses Berichts.
-- **P5 Doku:** `docs/DOCKER-INTEGRATION.md` und dieser Report sind aktualisiert;
-  der vollständige Sweep von `DMS-FINAL-REPORT`, `PRODUCTION`, `OFFLINE_SYNC`,
-  `TESTING`, `ANDROID`, `ARCHITECTURE`, `DEVICE_SECURITY` (Zahlen, Status,
-  Pfade, Links, offene Punkte) ist weiterhin nicht abschließend.
+  Manual-Ablauf ist vorhanden; lokal kein Docker-Daemon/keine Rechte
+  (Daemon-API ohne Rechte), kein CI-Docker-Job. Der neue
+  `docker-compose.docker-test.yml` aus der parallelen Arbeit ist noch nicht
+  ausgeführt und kein grüner Nachweis. Der vollständige
+  Container-/Restore-/Persistenz-/Advisory-Lock-Test ist offen; statisch
+  geprüft wurden Compose/Persistentes/Backup-Logik
+  (`docker compose config` mit Test-Env valide, ohne Container-Lauf).
+  CI-Backup 30/30 (frische DB); lokales Modul 30/30; lokaler Gesamtlauf
+  331/329/0/2 (die frühen 8 Backup-Fehler traten nicht mehr auf).
+  Benötigt: Manual-/CI-Docker-Lauf und Aktualisierung dieses Berichts.
+- **P5 Doku:** Der Sweep der genannten Doku-Dateien (`DMS-FINAL-REPORT`,
+  `PRODUCTION`, `TESTING`, `ARCHITECTURE`, `DEVICE_SECURITY`,
+  `OPEN_ISSUES_AND_RISKS`, `DOCKER-INTEGRATION`) wurde am 25.12.2026
+  durchgeführt; veraltete Commit-IDs/Testzahlen/Status korrigiert, ältere
+  Berichte als historische Momentaufnahme gekennzeichnet. Verbleibend:
+  Bewertung der neuen Android-/Docker-Arbeit nach deren Abschluss und
+  Aktualisierung dieses Berichts/der finalen Berichte.
 - **P6 Systematischer Sicherheitscheck:** DMS/P4 indirekte Rechte, Backup/
   Restore, Offline, UI/Android-Unit-Tests sind grün; die vollständige
   Checkliste (Auth/TOTP, Sessions, CSRF/Origin, Rollen, Geräte, API, SQLi,
@@ -206,29 +235,46 @@ Hinweise:
   Fehler/DB) mit reproduzierbarem Test pro Befund und ein externer
   Penetrationstest sind offen. Kein externer Pentest wird behauptet.
 - **P8 Vollständiger Testlauf:** CI-Lauf `51789700609` ist grün (8/8 Jobs,
-  Browser 224/224, Backup 30/30, DMS-P4/Hardening ohne stillen Skip).
-  Lokale `npm test` hat 8 Backup-Fehler durch Testdatenbank-Zustand; der
-  lokale Lauf ist nach Bereinigung/frischer DB zu wiederholen. Die
-  Vollständigkeit der lokalen Suite ist damit nicht durch 0 lokale Fehler
-  bewiesen, der CI-Nachweis ist grün.
-- **P9 Bericht:** Dieser Bericht wird nach dem Report-Commit/neuen Lauf
-  final aktualisiert; der Report-Commit erzeugt einen neuen GitHub-Actions-
-  Lauf.
-- **P10 Abschluss/Push:** Code-Commits sind auf `main` gepusht
-  (`82786c3` ist der letzte Code-Fix); Report/Docker-Manual werden
-  committet/gepusht; die neue Laufkontrolle bleibt zu sehen.
-- **Weitere Offen:** Docker lokal nicht verfügbar; Android-Hardware/
-  Instrumentation/Offline-E2E; externer Pentest; kein kontrollierter
-  Feldtest; keine Produktivdatenbank/-zugangsdaten verändert.
+  Browser 224/224, Backup 30/30, P4 6/6, Hardening 7/7 ohne stillen Skip).
+  Lokaler `npm test` am 25.12.2026: 331/329/0/2; die frühen 8 Backup-Fehler
+  treten nicht mehr auf. Der lokale Browser-Voll-Lauf ist 218/224 (6
+  Zustandsfehler); der CI-Browser-Job ist 224/224. Die Vollständigkeit der
+  lokalen Backend-Suite ist mit 0 lokalen Fehlern belegt, der lokale
+  Browser-Lauf nicht vollständig grün; der CI-Nachweis ist grün.
+- **P9 Bericht:** Der Berichts-Vorstand ist in `ee1e80a` committet/pusht;
+  der aktuelle HEAD ist `33c07b` (Docker-Integration/CI-Job, Parent-Commit).
+  Die Änderungen an diesem Zwischenstand sind lokal und noch nicht
+  committet; nach dem Commit folgt ein neuer Lauf. Der finale
+  Abschlussbericht wird nach dem letzten abgeschlossenen Lauf erstellt.
+- **P10 Abschluss/Push:** `82786c3` ist der letzte Code-Fix; `ee1e80a`
+  (Doku inkl. Docker-Manual) und `33c07b` (Docker-Integration/CI-Job) sind
+  auf `main`/origin/main gepusht. Die lokalen Dokuänderungen dieser Runde
+  sind noch nicht committet/pusht. Die Laufkontrolle `51799206898` für
+  `33c07b` ist nicht grün: 7/9 Jobs grün; Docker-Compose-Integration
+  fehlgeschlagen (Healthcheck nicht erreichbar, Exit 1); der Browser-Job
+  hängt in Progress (Start 14:24:41, letzter Update 14:27:10, kein Ergebnis).
+  Reparatur/neuer Lauf offen. Der frühere Lauf `51797701522` für
+  `ee1e80a` wurde abgebrochen.
+- **Weitere Offen:** Docker-Lauf/Container-Restore/Persistenz (parallel
+  umgesetzt, nicht ausgeführt); Android-Hardware/Instrumentation/Offline-E2E
+  und 72-Stunden-Hardwaretest; externer Pentest; kein kontrollierter
+  Feldtest; frühere lokale Testdatenbereinigung war die Ursache für die
+  8 Backup-Fehler, aktuell treten sie nicht mehr auf (lokaler Browser-Lauf
+  hat jedoch 6 Zustandsfehler); keine Produktivdatenbank/-zugangsdaten
+  verändert.
 
 ## E. Produktionsbewertung
 
 - **Interner Test:** Der CI-Lauf `51789700609` ist grün (8/8 Jobs; Browser
-  224/224, Backup 30/30, DMS P4/Hardening ohne stillen Skip, Backend,
-  Android, Doku, Android-Release). Die automatisierten Nachweise dieser
-  Runde sind belastbar; die lokale Serialsuite hat 8 Backup-Fehler durch
-  die geteilte Testdatenbank (kein Code-Bug; CI-Backup 30/30) und ist
-  nach Bereinigung/frischer DB zu wiederholen.
+  224/224, Backup 30/30, P4 6/6, Hardening 7/7 ohne stillen Skip, Backend,
+  Android, Doku, Android-Release). Der lokale `npm test` am 25.12.2026 ist
+  331/329/0/2. Der für `33c07b` gestartete Lauf `51799206898` ist nicht grün:
+  7/9 Jobs grün; Docker-Compose-Integration fehlgeschlagen (Healthcheck
+  nicht erreichbar, Exit 1); der Browser-Job hängt in Progress (Start
+  14:24:41, letzter Update 14:27:10, kein Ergebnis). Die automatisierten
+  Nachweise dieser Runde sind belastbar; der lokale Browser-Voll-Lauf hat
+  6 Zustandsfehler (218/224), der CI-Browser-Job im grünen Lauf
+  `51789700609` 224/224.
 - **Kontrollierter Feldtest:** Nicht durchgeführt. Android-Hardware/
   Offline-E2E und ein Feldtest mit echten Daten fehlen; ein CI-Lauf ersetzt
   keinen Feldtest.
@@ -243,11 +289,17 @@ Hinweise:
 
 ## F. Runde 25.12.2026 – Android/Offline, P4 indirekte Rechte, DMS-Tabelle, Docker
 
-Basis: `82786c3` (P4: SQL-Kommentar ...), CI-Lauf `51789700609` grün
-(8/8 Jobs; Browser 224/224, Backup 30/30, P4/Hardening ohne stillen Skip).
-Die vorherigen Läufe `51786664682` (P4/Hardening rot: Parametervertauschung)
-und `51789169056` (P4/Hardening rot: `//`-SQL-Kommentar) sind durch
-`89176f7`/`82786c3` behoben.
+Basis: `33c07b` (Docker-Integration/CI-Job, Parent-Commit; davor
+`ee1e80a`, Code `82786c3`, P4: SQL-Kommentar ...), CI-Lauf `51789700609` grün
+(8/8 Jobs; Browser 224/224, Backup 30/30, P4 6/6, Hardening 7/7 ohne stillen
+Skip). Der für `33c07b` gestartete Lauf `51799206898` ist nicht grün:
+Docker-Compose-Integration fehlgeschlagen (Healthcheck nicht erreichbar,
+Exit 1); die übrigen Jobs waren grün/in Progress. Der frühere Lauf
+`51797701522` für `ee1e80a` wurde abgebrochen (cancelled). Die vorherigen
+Läufe `51786664682` (P4/Hardening rot:
+Parametervertauschung, fehlgeschlagen) und `51789169056` (P4/Hardening:
+`//`-SQL-Kommentar; durch den Folgecommit ersetzt/abgebrochen, cancelled)
+sind durch `89176f7`/`82786c3` überwunden.
 
 ### F.1 Android/NFC/Offline
 - `ScanPolicy.kt` (3-s-Duplikat, Nachrichten), `SyncBatchProcessor.kt`
@@ -257,9 +309,14 @@ und `51789169056` (P4/Hardening rot: `//`-SQL-Kommentar) sind durch
   Duplikat-Guard.
 - Tests: `TagIdentityTest` (+6), `ScanPolicyTest`, `SecureTagReaderTest`,
   `SyncBatchProcessorTest` neu; `test/android-sync-queue.test.js` auf die neue
-  Architektur umgestellt (Retry/Ablehnung/Dao-Reject). Gradle JVM 26/26;
-  Debug-APK ~8,1 MB; Release-CI-Build grün. Emulator/Hardware/
-  Instrumentation/OfflineQueueStressTest lokal nicht ausgeführt.
+  Architektur umgestellt (Retry/Ablehnung/Dao-Reject). Gradle JVM 42/42
+  (aktueller Arbeitsstand; 16 neue Regressionstests in
+  `SyncBatchProcessorRegressionTest.kt`); Debug-APK ~8,1 MB (lokaler Build);
+  Release-CI-Build grün. Emulator/Hardware/Instrumentation/
+  OfflineQueueStressTest lokal nicht ausgeführt; der instrumentierte
+  `SyncOfflineIntegrationTest` kompiliert, wurde aber bei offline
+  Tailscale/ADB nicht ausgeführt. Die Regression ist lokal 16/16, aber noch
+  nicht in `ee1e80a`/`33c07b`/CI; kein grüner CI-Nachweis.
 - Begründung: Regeln ohne Android prüfbar; semantischer Fix 408/429-Retry;
   HMAC-Base64-Identität durch Tests.
 
@@ -273,7 +330,10 @@ und `51789169056` (P4/Hardening rot: `//`-SQL-Kommentar) sind durch
   auf eine nicht existierende Rolle; `.github/workflows/ci.yml` Job
   `dms-audit-indirect` mit Postgres 16, `DMS_AUDIT_REQUIRED=1`, Skip-Gate,
   Artefakt; `package.json` `--test-concurrency=1`.
-- CI: P4/Hardening-Jobs grün; lokaler P4-Test skip ohne P4-Env (explizit).
+- CI: P4 6/6 und Hardening 7/7 grün, ohne stillen Skip; lokal ohne P4-Env
+  wird die P4-Indirekt-Testdatei explizit übersprungen (0 Assertionen;
+  node zählt die Datei als 1 pass), die Hardening-Tests laufen lokal
+  1/3 mit 2 übersprungen. Im verpflichtenden CI-Modus gibt es keine Skips.
 - CI-Fehler/Reparaturen: `[sequence, role]` vs. `has_sequence_privilege(Rolle,
   Sequenz, Privileg)` → `role ... does not exist`; danach `//`-Kommentare im
   SQL → Syntaxfehler; beide korrigiert (`89176f7`, `82786c3`).
@@ -291,28 +351,39 @@ und `51789169056` (P4/Hardening rot: `//`-SQL-Kommentar) sind durch
 - `docs/DOCKER-INTEGRATION.md` mit reproduzierbarem Manual-Ablauf (Stack,
   Migration, Testdaten, Upload/Prüfsumme, Backup, down/up, Restore, Neustart,
   Fehlerfälle, Advisory-Lock, Persistenz, Cleanup).
-- Lokal nicht ausgeführt (kein Docker-Daemon/keine Rechte); kein CI-Docker-
-  Job. Statisch geprüft: Compose/Persistentes/Backup-Logik; Backup-Unit vor
-  dem Browser-Lauf 30/30; danach lokale Testdatenbank mit DMS-Dokumentzeile
-  ohne Datei → 8 Backup-Fehler (C). CI-Backup-Job frische DB 30/30.
+- Lokal nicht ausgeführt (kein Docker-Daemon/keine Rechte; Daemon-API
+  ohne Rechte); kein CI-Docker-Job. Der neue `docker-compose.docker-test.yml`
+  aus der parallelen Arbeit ist noch nicht ausgeführt und kein grüner
+  Nachweis. Statisch geprüft: Compose/Persistentes/Backup-Logik
+  (`docker compose config` mit Test-Env valide, ohne Container-Lauf);
+  Backup-Unit 30/30; lokaler Gesamtlauf 331/329/0/2 (die frühen 8
+  Backup-Fehler traten nicht mehr auf). CI-Backup-Job frische DB 30/30.
 
 ### F.5 CI/Testnachweise dieser Runde
-- `npm test` lokal: 331/321/8 fail/2 skip; die 8 Fehler ausschließlich
-  Backup-Module (geteilte Testdatenbank, Dokumentzeile ohne Datei); CI
-  Backup 30/30 frische DB. Lokalen Lauf nach Bereinigung/frischer DB
-  wiederholen.
-- Gradle JVM 26/26; Android-Sync-Queue 7/7; Browser-CI 224/224; CI-Lauf
-  `51789700609` 8/8 Jobs grün.
-- Die 2 lokalen Skips sind explizit gemeldet (Hardening optionaler Modus,
-  P4 ohne Env); kein stiller Skip.
+- `npm test` lokal am 25.12.2026: 331/329/0/2; die 8 frühen Backup-Fehler
+  traten nicht mehr auf (Testdatenbankzustand). CI Backup 30/30 frische DB;
+  Backup-Modul allein lokal 30/30. Lokalen Lauf nach Bereinigung/frischer DB
+  wiederholen (Backend ist aktuell grün; der lokale Browser-Lauf hat 6
+  Zustandsfehler, siehe C/F.3).
+- Gradle JVM 42/42 (aktueller Arbeitsstand; 16 neue Regressionstests);
+  Android-Sync-Queue 7/7; Browser-CI 224/224;
+  CI-Lauf `51789700609` 8/8 Jobs grün. Der für `33c07b` gestartete Lauf
+  `51799206898` ist nicht grün: Docker-Compose-Integration fehlgeschlagen
+  (Healthcheck nicht erreichbar, Exit 1); die übrigen Jobs waren grün/in
+  Progress. Der frühere Lauf `51797701522` für `ee1e80a` wurde abgebrochen.
+- Die 2 lokalen Skips sind die optionalen Hardening-Tests (kein CREATEDB/
+  frische DB); die P4-Indirekt-Testdatei wird ohne P4-Env explizit
+  übersprungen (0 Assertionen). Im verpflichtenden CI-Modus kein stiller Skip.
 
 ### F.6 Offene Punkte / Produktionsbewertung
-- Docker-Manual ausführen und Ergebnis aktualisieren; Android-Hardware/
-  Instrumentation/Offline-E2E; lokale Testdaten bereinigen und `npm test`
-  wiederholen; vollständiger P6-Checkliste/Penetrationstest; kontrollierter
-  Feldtest; Report-Commit/neuer Lauf.
-- Interner Test: CI grün; lokale 8 Backup-Fehler sind Testdatenbank-
-  zustandbedingt (CI-Backup 30/30). Kontrollierter Feldtest: nicht durch-
-  geführt. Produktiver Einsatz mit echten Daten: derzeit nicht empfohlen,
-  bis die oben genannten Nachweise vorliegen. Der CI-Lauf allein ersetzt
-  keine Feld-/Hardware-/Sicherheitsprüfung.
+- Docker-Manual ausführen und Ergebnis aktualisieren (parallel umgesetzt,
+  noch nicht ausgeführt); Android-Hardware/Instrumentation/Offline-E2E und
+  72-Stunden-Hardwaretest; lokale Testdaten bereinigen und `npm test`
+  wiederholen (Backend aktuell 331/329/0/2, lokaler Browser 218/224 mit
+  6 Zustandsfehlern); vollständiger P6-Checkliste/Penetrationstest;
+  kontrollierter Feldtest; Report-Commit/neuer Lauf.
+- Interner Test: CI 51789700609 grün; lokaler Backend-Lauf 331/329/0/2;
+  lokaler Browser 218/224 (6 Zustandsfehler), CI-Browser 224/224.
+  Kontrollierter Feldtest: nicht durchgeführt. Produktiver Einsatz mit
+  echten Daten: derzeit nicht empfohlen, bis die oben genannten Nachweise
+  vorliegen. Der CI-Lauf allein ersetzt keine Feld-/Hardware-/Sicherheitsprüfung.

@@ -38,3 +38,39 @@ Eine `MainActivity` (XML-Layout, Material 3) mit Unterstützung durch:
 - Hardwaretests (NFC, Keystore, Attestation) sind nur auf echten Geräten gültig;
   auf dem SM-S901B wurden NFC-Scan und UI geprüft.
 - Kein Mitarbeiter-Login in der App (bewusst). Identifikation erfolgt über den NFC-Ausweis.
+
+## Teststand Offline-Synchronisierung (Stand dieser Änderung)
+
+**Unit-Tests (ohne Gerät, grün):** 42 Tests, 0 fehlschlagen, 0 übersprungen.
+Dazu kommen 16 neue Regressionstests in `SyncBatchProcessorRegressionTest.kt`:
+Receipt-Pflicht für neue Operationen, Dublett ohne Receipt, späteres Dublett
+nach verlorener Antwort, Dedupe wiederholter Ergebniszeilen, unbekannte
+Operation-IDs, 202/204/ambig 2xx, Statuscode-Matrix (400/404/409/422 vs.
+408/429/5xx/202/204), gemischte Erfolg/Ablehnung/Retry.
+
+**Sync-Transport:** `SyncBatchTransport` mit `DefaultSyncBatchTransport`
+(`TimeTrackingApi`) als Produktionspfad; `SyncWorker` akzeptiert einen
+optional injizierbaren Transport für Tests. Der Produktionsaufruf ist
+unverändert.
+
+**Instrumented-Integrationstest:** `SyncOfflineIntegrationTest.kt` mit echter
+Room-Datenbank, `SyncQueue`, `SyncWorker`/`SyncBatchProcessor`, WorkManager
+(Testmodus, eigener WorkerFactory mit Fake-Transport) und einem Fake-Server
+mit Idempotenz. Abdeckung: online mit mehreren Buchungen/wiederholten
+Ergebniszeilen, offline + Wiederherstellung, App-Neustart/Reopen, teilweiser
+Batch, dauerhafte Fehler (422, bleibt `rejected`), Gerätewiderruf 403
+(alle `conflict`, keine Löschung, Work `failure`), Abbruch nach Server-Commit
+plus späteres Dublett ohne Doppelbuchung, unbekannte Ergebniszeilen.
+
+**Ausführungsstatus dieses Stands:** Der Instrumented-Test ist auf einem
+Emulator (Android 15 / API 35, x86_64, AVD `sync_test`) ausgeführt und **8/8
+grün** (6,6 s); der bestehende `OfflineQueueStressTest` läuft dort **4/4 grün**.
+Das Samsung-Testgerät (SM-S901B/100.95.75.84) war über Tailscale offline
+(last seen ca. 23 h) und per ADB nicht erreichbar – ein Hardware-Lauf ist
+damit nicht durchgeführt worden. Es wurden keine Ergebnisse erfunden. Für das
+Samsung-Gerät ist `./gradlew :app:connectedDebugAndroidTest` auszuführen, sobald
+es per ADB (Wireless-Debugging, paarweise verbinden) erreichbar ist.
+
+**72-Stunden-Hardwaretest:** ausstehend/nicht ausgeführt. Reproduzierbarer
+Plan: `docs/OFFLINE-72H-HARDWARE-TEST.md` (Phase 1–4, Protokollvorlagen,
+Abnahmekriterien, Diagnose). Beschleunigte Tests ersetzen ihn nicht.

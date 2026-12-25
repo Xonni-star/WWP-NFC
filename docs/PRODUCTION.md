@@ -1,6 +1,16 @@
 # Produktionsbetrieb – Checkliste
 
-Diese Anleitung beschreibt den letzten Schritt vom getesteten Docker-Stack zum öffentlichen Betrieb.
+Stand: 25.12.2026 · Commit `33c07b` (Docker-Integration/CI-Job, Parent-Commit;
+davor `ee1e80a`, Code `82786c3`). Docker-Lauf/Container-Integration ist
+noch nicht grün nachgewiesen; der CI-Lauf `51799206898` hat den
+Docker-Job fehlgeschlagen (Healthcheck, Exit 1), Gesamtlauf nicht grün.
+Dieses Dokument beschreibt die Bedienung, keine aktuelle Produktionsfreigabe.
+
+Diese Anleitung beschreibt den letzten Schritt vom vorbereiteten Docker-Stack
+(Konfiguration/Unit-Tests; Lauf offen) zum öffentlichen Betrieb. Der aktuelle
+Betrieb auf diesem Server läuft ohne Docker als systemd-Benutzerdienste
+(siehe unten); der Docker-Produktionspfad ist die Alternative/öffentliches
+Profil und wurde nicht ausgeführt.
 
 ## Aktueller Betrieb auf diesem Server (Unterpfad)
 
@@ -22,6 +32,13 @@ Datenbank `wachtwerk_apleona`. Details unter `docs/SUBPATH_DEPLOYMENT.md`.
 - Ports 80 und 443 erreichbar
 - SMTP-Zugang eines Providers (Host, Port, Benutzer, Passwort, Absender) – wird später in der App eingetragen
 - Entscheidung zu DSGVO-Unterlagen (VVT, AVV, Löschkonzept, ggf. DSFA/Betriebsrat)
+- In Produktion ist `ANDROID_SIGNING_SHA256` PFLICHT: 64 hexadezimale Zeichen
+  (Doppelpunkte erlaubt) des Signaturzertifikats des auszuliefernden
+  Release-APKs. Fehlt der Wert oder ist er ungültig, startet der Server in
+  `NODE_ENV=production` nicht mehr (fail-closed). Der Wert in
+  `.env.production.example` ist ein Beispiel/Platzhalter und kein Freigabebeweis;
+  trage den tatsächlichen Fingerabdruck ein. Neue Geräte benötigen
+  `versionCode >= 13`; ältere Terminals müssen aktualisiert werden.
 
 ## 2. Konfiguration
 
@@ -44,6 +61,7 @@ Pflichtwerte in `.env`:
 - `SETTINGS_SECRET` (mindestens 32 Zeichen, verschlüsselt das SMTP-Passwort)
 - `SEED_TEST_DATA=false`
 - `COOKIE_SECURE=true`
+- `ANDROID_SIGNING_SHA256` (64 hex, Pflicht in Produktion; siehe Voraussetzungen)
 
 Domain und SMTP werden **nicht** in `.env` eingetragen. Nach dem ersten Login
 öffnest du **Einstellungen → Domain & E-Mail-Versand** und trägst dort ein:
@@ -70,6 +88,11 @@ Danach:
 ./scripts/prod-check.sh
 ```
 
+`prod-check.sh` prüft Konfiguration/Compose-Validierung und Health-Check; ein
+bestehender Check ist kein Nachweis eines gestarteten Container-Stacks. Der
+Docker-Stack wurde in dieser Runde nicht ausgeführt (kein Daemon-/Rechtezugriff);
+die systemd-Betriebsvariante oben ist der aktive Betrieb auf diesem Server.
+
 ## 4. Erster Login
 
 Der erste Login erfolgt über einen SSH-Tunnel, solange noch keine Domain
@@ -94,28 +117,58 @@ anlegen; keine Testdaten.
 
 ## 5. Backups
 
+### 5.1 Datenbank-Backup (Skript)
 ```sh
 ./scripts/backup.sh
 ```
+Erstellt einen logischen PostgreSQL-Dump (`pg_dump --clean --if-exists`,
+komprimiert) unter `backups/wachtwerk-YYYYMMDD-HHMMSS.sql.gz`, Rechte 600 und
+räumt Dateien älter als 14 Tage auf. **Wichtig:** Dieses Skript enthält nur
+die Datenbank. DMS-Dokumentdateien unter `/data/dms` und App-Backups unter
+`/data/backups` werden nicht mit erfasst.
 
-Empfohlen: täglicher Cronjob, Aufbewahrung 14 Tage, zusätzlich verschlüsselte Offsite-Kopie.
+### 5.2 Vollständiges Backup inkl. DMS-Dateien
+Für einen vollständigen Betriebsbackup verwendest du das Admin-Backup der
+App (`/api/admin/backup`, Oberfläche/API mit Admin-/Management-Berechtigung).
+Es enthält Datenbank und DMS-Dateien mit Prüfsummen/Dateianzahl und ist der
+Weg für Restore inklusive Dateien. Alternativ kannst du die persistenten
+Bereiche `/data/dms` und `/data/backups` separat sichern (z. B. per
+`docker run --rm -v wwp_data:/data ... tar` oder dem Host-/Backup-Tool).
+Empfohlen: täglicher Cronjob für das Vollbackup, Aufbewahrung 14 Tage,
+zusätzlich verschlüsselte Offsite-Kopie. Der DB-Dump aus 5.1 ist als
+Zusatz-/Point-in-Time-Wiederaufnahme nützlich, ersetzt aber kein vollständiges
+DMS-Backup.
 
-Restore-Test:
-
-```sh
-./scripts/restore.sh backups/wachtwerk-YYYYMMDD-HHMMSS.sql.gz
-```
-
-Der Restore ist erst akzeptiert, wenn er auf einer Testinstanz erfolgreich war.
+### 5.3 Restore
+- **Vollständig (DB + DMS-Dateien):** Admin-Backup über
+  `/api/admin/backup/<name>/restore` mit `confirm=WIEDERHERSTELLEN`
+  (Oberfläche/API). Die Wiederherstellung prüft Base64/SHA-256/Dateianzahl/
+  referenzierte Dateien, arbeitet mit Journal/Snapshot und Rollback und
+  stellt DB und Dateien zusammen. Sitzungen werden nach dem Restore
+  invalidiert (Nutzer werden ersetzt).
+- **Nur Datenbank:** `./scripts/restore.sh backups/wachtwerk-YYYYMMDD-HHMMSS.sql.gz`
+  (nach Bestätigung `JA`). Dies ist ein DB-Restore und **nicht** für einen
+  DMS-vollständigen Restore geeignet. Wenn nur die DB wiederhergestellt wird,
+  musst du die zugehörigen DMS-Dateien separat aus dem Vollbackup wiederherstellen
+  und Prüfsummen/Dateianzahl prüfen; sonst fehlen referenzierte Dokumente.
+- Der Restore ist erst akzeptiert, wenn er auf einer Testinstanz erfolgreich
+  war (inkl. DMS-Dateien/Prüfsummen). Ein DB-only-Restore ohne DMS-Prüfung
+  ist kein vollständiger Restore-Nachweis.
 
 ## 6. Updates
 
 ```sh
-./scripts/backup.sh
+# Vollbackup inkl. DMS-Dateien (Admin-Backup/API), nicht nur DB-Dump
+# bzw. zusätzlich /data/dms und /data/backups sichern
 git pull
 docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile public up -d --build
 curl -fsS https://deine-domain.de/api/health
 ```
+
+Vor dem Update ein vollständiges Backup (DB + DMS-Dateien) anlegen; der
+DB-only-Dump aus `./scripts/backup.sh` allein reicht für ein Update mit
+DMS-Dokumenten nicht. Nach dem Start Health-Check und bei Bedarf einen
+Restore-Test auf einer Kopie/Testinstanz durchführen.
 
 ## 7. Sicherheits-Check vor Go-Live
 
@@ -125,7 +178,10 @@ curl -fsS https://deine-domain.de/api/health
 - [ ] Domain in den App-Einstellungen gespeichert, DNS zeigt auf den Server
 - [ ] SMTP in den App-Einstellungen gespeichert, Testmail angekommen
 - [ ] Firewall: nur 22, 80, 443 offen; DB nicht von außen erreichbar
-- [ ] Backup und Restore getestet
+- [ ] Backup und Restore getestet – vollständig inkl. DMS-Dateien/Prüfsummen,
+  nicht nur DB-Dump
+- [ ] `ANDROID_SIGNING_SHA256` aktuell/gültig (Server startet in Produktion
+  sonst nicht); neue Terminals `versionCode >= 13`
 - [ ] Logs enthalten keine Passwörter/TOTP-Secrets
 - [ ] DSGVO: VVT, AVV mit Hoster/Mailprovider, Löschfristen
 - [ ] Betriebsrat/§ 87 BetrVG für Änderungsprotokoll geklärt
@@ -138,3 +194,8 @@ curl -fsS https://deine-domain.de/api/health
 - Keine Lohnabrechnung
 - Zeiterfassungsterminals benötigen keine Lizenzaktivierung
 - Backup/Restore und DSGVO-Prozesse sind Betreiberpflichten
+- `./scripts/backup.sh`/`restore.sh` sind DB-Dump/DB-Restore; für DMS-Dokumente
+  ist das Admin-Vollbackup inkl. Dateien/Prüfsummen erforderlich
+- Docker-Stack/Container-Integration ist in dieser Runde nicht ausgeführt
+  (kein Daemon-/Rechtezugriff); der aktive Betrieb läuft per systemd. Eine
+  Produktionsfreigabe wird durch diese Bedienungsanleitung nicht behauptet.

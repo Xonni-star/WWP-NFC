@@ -1,5 +1,10 @@
 # Device-Sicherheit
 
+Stand: 25.12.2026 · Commit `33c07b` (Docker-Integration/CI-Job, Parent-Commit;
+davor `ee1e80a`, Code `82786c3`). Die 25.12.2026-Runde hat keine
+Hardware-/Instrumentationstests ausgeführt; dieses Modell ist serverseitig
+und im Code geprüft, keine neue Gerätebestätigung.
+
 Geräteidentität und Freischaltung sind ausführlich in
 [`DEVICE_IDENTITY_SECURITY.md`](DEVICE_IDENTITY_SECURITY.md) beschrieben.
 Diese Seite fasst das Modell zusammen.

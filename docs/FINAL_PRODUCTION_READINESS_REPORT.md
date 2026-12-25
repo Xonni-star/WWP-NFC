@@ -2,6 +2,19 @@
 
 Stand: 23.12.2026 · Repository: `WWP-NFC` · Version: 2.6.0 (Web) / Terminal 1.3.x
 
+> **Historische Momentaufnahme (23.12.2026) – nicht der aktuelle Stand.**
+> Dieser Bericht dokumentiert den Stand 23.12.2026 (CI `51283767271`, 5 Jobs
+> grün). Aktueller Stand 25.12.2026: Commit `33c07b` (Docker-Integration/
+> CI-Job, Parent-Commit; davor `ee1e80a`, Code `82786c3`). CI `51789700609`
+> für `82786c3` ist grün (8/8 Jobs); der Lauf `51799206898` für `33c07b`
+> hat den Docker-Compose-Integration-Job fehlgeschlagen (Healthcheck,
+> Exit 1); Gesamtlauf nicht grün; Reparatur/neuer Lauf offen. Lokaler
+> `npm test` am 25.12.2026:
+> 331/329/0/2. Die „GO MIT EINSCHRÄNKUNGEN“ gelten nur für den Stand
+> 23.12.2026; eine aktuelle Produktionsfreigabe wird in diesem Bericht nicht
+> behauptet. Aktuelle Bewertung: `docs/WWP-QUALITY-AND-SECURITY-REPORT.md`
+> und `docs/DMS-FINAL-REPORT.md`.
+
 Jede Aussage in diesem Bericht ist durch einen Test oder Befehl belegt. Was nicht getestet wurde, steht ausdrücklich als offen – ich behaupte keine Ergebnisse, die ich nicht erzeugt habe.
 
 ---
@@ -10,7 +23,7 @@ Jede Aussage in diesem Bericht ist durch einen Test oder Befehl belegt. Was nich
 
 Wachtwerk-Pro ist funktional weitgehend produktionsreif. In dieser Abschlussprüfung wurden ein kritischer und ein hoher Fehler gefunden und behoben; alle automatisierten Prüfungen sind grün. Es bleiben dokumentierte Einschränkungen, vor allem nicht durchgeführte Hardware- und Lasttests.
 
-**Freigabe: GO MIT EINSCHRÄNKUNGEN** – Einsatz möglich, sobald die Punkte in `docs/PRODUCTION_GO_LIVE_CHECKLIST.md` abgehakt und die P2-Punkte aus `docs/OPEN_ISSUES_AND_RISKS.md` bewertet sind. Kein P0/P1-Punkt ist offen.
+**Freigabe (historisch, 23.12.2026): GO MIT EINSCHRÄNKUNGEN** – Einsatz möglich, sobald die Punkte in `docs/PRODUCTION_GO_LIVE_CHECKLIST.md` abgehakt und die P2-Punkte aus `docs/OPEN_ISSUES_AND_RISKS.md` bewertet sind. Kein P0/P1-Punkt ist offen. Für den aktuellen Stand 25.12.2026 gilt diese Freigabe nicht automatisch; siehe oben und die aktuellen Berichte.
 
 ---
 
@@ -156,7 +169,7 @@ Siehe `docs/OPEN_ISSUES_AND_RISKS.md`. Kurz: E-Mail-Versand gegen Mailpit, volls
 
 ## 13. Go-live-Empfehlung
 
-**GO MIT EINSCHRÄNKUNGEN.** Das System ist für den produktiven Einsatz geeignet, wenn:
+**GO MIT EINSCHRÄNKUNGEN (historisch, 23.12.2026).** Das System ist für den produktiven Einsatz geeignet, wenn:
 1. die Checkliste `docs/PRODUCTION_GO_LIVE_CHECKLIST.md` abgehakt ist (Backup echt einmal zurückgespielt, HTTPS, TOTP, Terminal freigegeben),
 2. die P2-Punkte vorher bewertet und – wo nötig – abgearbeitet sind,
 3. der P3-Punkt (PATCH-Validierung) nachgezogen ist.

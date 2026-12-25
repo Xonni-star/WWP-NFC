@@ -1,11 +1,16 @@
 # Docker-Integration und persistente Daten – reproduzierbarer Manual-Ablauf
 
-**Status dieser Runde:** nicht ausgeführt. Der Arbeitsplatz hat keinen
-Docker-Daemon bzw. keine Rechte für den Teststack; ein erfolgreicher
-Docker-Test wird hier daher nicht behauptet. Statisch geprüft wurden
-`docker-compose.yml`, die Persistentes-Verzeichnisse und die
-Backup-/Restore-Logik. Dieses Dokument ist der reproduzierbare Manual-Ablauf
+**Status dieser Runde:** nicht ausgeführt/grün nicht gemeldet. Der Arbeitsplatz
+hat den Docker CLI/Compose v2, aber keinen Zugriff auf den Daemon
+(`permission denied`); ein Stack-Lauf wird hier daher nicht behauptet.
+Statisch geprüft wurden `docker-compose.yml`, die Persistentes-Verzeichnisse
+und die Backup-/Restore-Logik (`docker compose config` mit Test-Env valide,
+ohne Container-Lauf). Dieses Dokument ist der reproduzierbare Manual-Ablauf
 für eine Docker-fähige Maschine oder einen CI-Runner mit Docker.
+Die Docker-Integration aus Commit `33c07b` (Override, Testskript, Flow,
+CI-Job) ist umgesetzt, aber nicht grün nachgewiesen: Der CI-Lauf
+`51799206898` hat den Docker-Compose-Integration-Job fehlgeschlagen
+(Healthcheck, Exit 1); Gesamtlauf nicht grün; Reparatur/neuer Lauf offen.
 
 ## 1. Voraussetzungen und Isolation
 
@@ -97,11 +102,18 @@ für eine Docker-fähige Maschine oder einen CI-Runner mit Docker.
 
 ## 5. Bewertung / Nachweis
 
-- **Ausgeführt in dieser Runde:** nein. Kein Docker-Daemon/keine erforderlichen
-  Rechte im Arbeitsplatz; der Test wurde nicht behauptet.
-- **Statisch geprüft:** Compose-Konfiguration, Persistentes-Verzeichnisse,
-  Backup-/Restore-Logik und die vorhandenen Backup-/Restore-Unit-Tests
-  (30/30 lokal).
+- **Ausgeführt in dieser Runde:** nein. Docker CLI/Compose v2 ist vorhanden,
+  der Daemon ist ohne Rechte nicht nutzbar (`permission denied`); ein
+  Stack-Lauf wurde nicht behauptet. Der neue Test aus `33c07b`
+  (`scripts/docker-integration-test.sh`, `tests/docker/docker-flow.cjs`,
+  `docker-compose.docker-test.yml`) ist implementiert, aber nicht grün
+  nachgewiesen; der CI-Lauf `51799206898` hat den Docker-Job fehlgeschlagen
+  (Healthcheck, Exit 1), Gesamtlauf nicht grün; Reparatur/neuer Lauf offen.
+- **Statisch geprüft:** Compose-Konfiguration
+  (`docker compose config` mit Test-Env valide, ohne Container-Lauf),
+  Persistentes-Verzeichnisse, Backup-/Restore-Logik und die vorhandenen
+  Backup-/Restore-Unit-Tests (30/30); lokaler Gesamtlauf `npm test`
+  331/329/0/2 (die frühen 8 Backup-Fehler traten nicht mehr auf).
 - **Nächster Schritt:** Diesen Ablauf auf einer Docker-fähigen Maschine oder
   in einem CI-Job mit Docker ausführen; Ergebnis (Bestanden/Fehlgeschlagen/
   Übersprungen mit Grund) hier aktualisieren. Ein grüner Container-Build ist

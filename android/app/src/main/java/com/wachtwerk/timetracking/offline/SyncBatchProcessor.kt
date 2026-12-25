@@ -77,14 +77,49 @@ class SyncBatchProcessor {
         var lastError: String? = null
         var deviceNotAuthorized = false
 
+        // Serverseitige Antworten dürfen dieselbe Operation-ID nicht zweimal
+        // liefern. Kommt sie trotzdem vor, wird nur die ERSTE Zeile bewertet:
+        // eine wiederholte Zeile darf keine zweite Bestätigung erzeugen. Ist
+        // die erste Zeile transient (5xx/202/204) und eine spätere mit Receipt,
+        // bleibt der Vorgang offen und wird erneut gesendet - konservativ,
+        // ohne die Bestätigung zu erfinden.
+        val bewerteteIds = mutableSetOf<String>()
         for (item in results) {
+            // Unbekannte Operation-IDs (z. B. alte oder fremde Vorgänge) werden
+            // ignoriert: sie bestätigen nichts und zählen nicht als bearbeitet.
             val operation = byId[item.operationId] ?: continue
+            if (!bewerteteIds.add(item.operationId)) continue
+
+            val receiptId = item.eventId?.takeIf { it.isNotBlank() }
+                ?: operation.receiptId?.takeIf { it.isNotBlank() }
             val accepted = item.httpStatus in 200..299 && (item.status == "accepted" || item.duplicate)
+            // Jede andere 2xx-Antwort (202/204 oder ein status wie "queued")
+            // ist ambig: Der Server kann den Vorgang verarbeitet haben, ohne
+            // eine Bestätigung zu liefern. Darf NICHT als Ablehnung gewertet
+            // werden - der nächste Versuch liefert ggf. das Receipt.
+            val ambiguous = (item.httpStatus in 200..299 && !accepted) ||
+                item.httpStatus == 202 || item.httpStatus == 204
             if (accepted) {
+                if (receiptId == null) {
+                    // Der Server signalisiert Erfolg, liefert aber kein Receipt.
+                    // Ohne Receipt ist die Bestätigung nicht belegbar -> nicht
+                    // als confirmed markieren, sondern wiederholen. Der nächste
+                    // Versuch sollte denselben Vorgang als Dublett melden und
+                    // die Receipt-ID liefern.
+                    retry += operation.copy(
+                        status = "pending",
+                        lastAttemptAt = now,
+                        errorCode = "missing_receipt",
+                        deviceStatus = "device_bound",
+                        serverStatus = "pending",
+                        receiptId = null
+                    )
+                    continue
+                }
                 confirmed += operation.copy(
                     status = "confirmed",
                     serverStatus = "accepted",
-                    receiptId = item.eventId?.takeIf { it.isNotBlank() } ?: operation.receiptId,
+                    receiptId = receiptId,
                     serverResponse = item.raw,
                     lastAttemptAt = now
                 )
@@ -105,10 +140,16 @@ class SyncBatchProcessor {
                 continue
             }
 
-            val retryable = item.httpStatus == 408 || item.httpStatus == 429 || item.httpStatus >= 500
+            // 202/204 (und jede andere 2xx ohne Bestätigung) sind bereits als
+            // ambig erkannt und duerfen NICHT als Ablehnung gewertet werden.
+            val retryable = ambiguous || item.httpStatus == 408 || item.httpStatus == 429 || item.httpStatus >= 500
             val code = item.code?.takeIf { it.isNotBlank() }
                 ?: item.errorCode?.takeIf { it.isNotBlank() }
-                ?: if (retryable) "server_error" else "sync_rejected"
+                ?: when {
+                    ambiguous -> "ambiguous_status"
+                    retryable -> "server_error"
+                    else -> "sync_rejected"
+                }
 
             if (retryable) {
                 // Der Server hat die Operation nicht bestätigt. Der Eintrag
@@ -120,7 +161,7 @@ class SyncBatchProcessor {
                     errorCode = code,
                     deviceStatus = "device_bound",
                     serverStatus = "pending",
-                    receiptId = item.eventId?.takeIf { it.isNotBlank() }
+                    receiptId = null
                 )
             } else {
                 // Deterministische Ablehnung: auditierbar speichern, nicht
