@@ -91,6 +91,15 @@ const ACCOUNTS = [
       console.log('Testkonto:', role.padEnd(11), email);
     }
 
+    // Der Test-Administrator braucht eine globale DMS-Bearbeitungs-Berechtigung
+    // fuer Dokumente ohne Mitarbeiter-/Objektzuordnung (synthetische Testdaten).
+    // Ohne diese Freigabe wird ein Dokument ohne Zuordnung von der Admin-Rolle
+    // aus abgewiesen (canAccessDocument verlangt can_edit fuer Nicht-Management).
+    await client.query(`INSERT INTO dms_permissions (id, user_id, employee_id, site_id, can_view, can_edit, can_approve, granted_by)
+      VALUES ('perm-admin-global-test', 'u-admin', NULL, NULL, true, true, true, 'u-admin')
+      ON CONFLICT (id) DO UPDATE SET can_view=EXCLUDED.can_view, can_edit=EXCLUDED.can_edit, can_approve=EXCLUDED.can_approve`);
+    console.log('DMS-Berechtigung fuer Test-Administrator: globale Bearbeitung');
+
     // Mitarbeiterkonto mit einer tatsaehlich existierenden Personalakte
     // verknuepfen. Feste IDs wie "e-001" koennen zur Seed-Datenpassung
     // nicht passen (der Seed verwendet z. B. e1) - ein dangling Link

@@ -30,16 +30,21 @@ async function writeAuditSafe(pool, entry) {
   }
 }
 
-// Fuehrte work(client) und den Audit-Eintrag in EINER Transaktion aus.
-// Schlaegt eines von beiden fehl, wird rollbackt und der Fehler an den Aufrufer
-// weitergegeben - die kritische Aenderung gilt dann nicht als erfolgreich.
+// Fuehrte work(client) und (optional) den Audit-Eintrag in EINER Transaktion aus.
+// Der Router schreibt den Audit-Eintrag im Work via writeAudit(tx); der optionale
+// dritte Parameter wird von Tests/Anwendungen benutzt, wenn der Work den Audit
+// nicht selbst schreibt. Das Ergebnis von work wird zurueckgegeben (z. B. "changed"),
+// damit Routen daraus entscheiden koennen. Schlaegt eines von beiden fehl, wird
+// rollbackt und der Fehler an den Aufrufer weitergegeben - die kritische Aenderung
+// gilt dann nicht als erfolgreich.
 async function withAuditTransaction(pool, work, audit) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await work(client);
-    await writeAudit(client, audit);
+    const result = await work(client);
+    if (audit) await writeAudit(client, audit);
     await client.query('COMMIT');
+    return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;

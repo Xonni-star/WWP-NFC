@@ -31,6 +31,22 @@ wurde vollständig umgesetzt und im verpflichtenden CI-Job nachgewiesen:
   Transaktion (`writeAudit(tx)`), nicht protokollierende Aktionen nutzen
   `writeAuditSafe` mit sichtbarem Fehler. Neue Tests beweisen Throw/Rollback/
   Commit/sichtbare Fehlermeldung (4/4).
+- **P4 – DMS-Ordnerzuweisung in der Oberfläche:** umgesetzt. Die DMS-Liste zeigt
+  den aktuellen Ordner (Spalte "ORDNER") und einen "Ordner"-Button; das Dialog
+  "Ordner zuordnen" listet alle Ordner plus "ohne Ordner", zeigt den aktuellen
+  Stand und schreibt über `PUT /api/dms/documents/:id/folder` (serverseitig
+  `authorize(..., 'edit')` geprüft; ungültige Ordner 400, nicht erlaubte
+  Änderungen 404 ohne Änderung). Der Details-Dialog zeigt den Ordner und öffnet
+  das Zuordnungs-Dialog; nach jeder Änderung wird die Liste neu geladen/gerendert.
+  Browser-Tests `tests/browser/dms-folder-ui.test.js` (OU-001–OU-007) prüfen
+  Zuweisen, Verschieben, Entfernen, aktuellen Stand, Fehleranzeige mit offenem
+  Dialog, ungültigen Ordner (400) und fehlende Redaktionsrecht (404, unverändert);
+  7/7 grün. Die bestehende Ordner-API-Testsuite ist 6/6, die DMS-UI 6/6; der
+  Transaktions-Helper gibt das Work-Ergebnis zurück (behebt den Folder-PATCH-404),
+  und die Testdaten geben dem Test-Administrator eine globale DMS-Bearbeitungs-
+  Berechtigung für Dokumente ohne Mitarbeiter-/Objektzuordnung (synthetische
+  Testdaten, isolierte Testdatenbank). Die Gruppe `dms-folder-ui` ist in run-all
+  registriert.
 
 Zusätzlich wurden im CI-Zyklus echte Fehler behoben, die den Nachweis blockierten:
 Collationsfehler im rekursiven Superuser-CTE (durch JS-Walk ersetzt),
@@ -40,8 +56,8 @@ Testimport von `separateAuditRoles`, eine fehlerhafte Destrukturierung im Test u
 die TAP-Auswertung im CI-Schritt. Jeder Fix wurde durch einen neuen grünen Lauf
 bestätigt.
 
-Noch offen sind die übrigen Prioritäten P2–P8 sowie der vollständige Abschluss
-(P9/P10); siehe D. Es wurden keine Funktionen entfernt oder vereinfacht und keine
+P4 ist umgesetzt (siehe A.); offen sind P2, P3, P5–P8 sowie der vollständige
+Abschluss (P9/P10); siehe D. Es wurden keine Funktionen entfernt oder vereinfacht und keine
 Produktivdatenbanken/Produktionszugangsdaten verändert.
 
 ## B. Änderungen
@@ -148,10 +164,6 @@ Jobs werden nach deren Abschluss nachgezogen.
   Ein reproduzierbarer manueller Ablauf plus klarer offener Nachweis fehlt noch.
   Benötigt: Stack starten, Upload, Backup, Neustart, Restore, Fehlerfälle,
   Advisory-Lock-Test; falls CI Docker kann, als CI-Job.
-- **P4 DMS-Ordnerzuweisung in der Oberfläche:** Die API `PUT
-  /api/dms/documents/:id/folder` existiert; die fehlende Bedienung (zuweisen/
-  verschieben/entfernen/anzeigen/aktualisieren/Rechte/Fehler) und Browser-Tests
-  sind nicht umgesetzt.
 - **P5 Doku-Bereinigung:** Die P1B-Doku (Rollen/Env) ist ergänzt; der vollständige
   Sweep von `DMS-FINAL-REPORT`, `PRODUCTION`, `OFFLINE_SYNC`, `TESTING`,
   `ANDROID`, `ARCHITECTURE`, `DEVICE_SECURITY` (Zahlen, Status, Pfade, Links,
@@ -167,7 +179,7 @@ Jobs werden nach deren Abschluss nachgezogen.
   (inkl. Browser/Android/P2–P6) ist noch nicht abgeschlossen. Browser-/Android-
   Jobs liefen beim Berichtsstand noch.
 - **P9 Bericht:** Dieser Bericht dokumentiert den Stand; nach Abschluss von
-  P2–P8 sind Zahlen/Status zu aktualisieren.
+  P2, P3, P5–P8 sind Zahlen/Status zu aktualisieren.
 - **P10 Abschluss/Push:** P1-Commits sind auf `main` gepusht; der Bericht wird
   separat committet/getpusht. Die vollständige GitHub-Actions-Kontrolle nach dem
   letzten Commit bleibt für den Restoffenen-Punkt zu sehen.
@@ -180,9 +192,9 @@ Jobs werden nach deren Abschluss nachgezogen.
 Für einen **internen Test** ist der P1-Stand die wichtige Audit-Sicherheit
 deutlich verbessert (verbindlicher CI-Nachweis, Least-Privilege, atomare
 Audit-Schreibvorgänge, keine stillen Fehler). Für einen **kontrollierten
-Feldtest** ist das noch nicht gesichert, weil P2–P8 (Android-Tests, Docker/
-Restore-Praxis, DMS-Ordner-UI, vollständige Doku, systematischer
-Sicherheitscheck, Volllauf) offen sind. Für einen **produktiven Einsatz mit
+Feldtest** ist das noch nicht gesichert, weil P2, P3,
+P5–P8 (Android-Tests, Docker/Restore-Praxis, vollständige Doku,
+systematischer Sicherheitscheck, Volllauf) offen sind. Für einen **produktiven Einsatz mit
 echten Daten** wird er derzeit **nicht** empfohlen, solange diese Nachweise
 fehlen. Es wurden keine erfundenen Testergebnisse, keine Hardwaretests und kein
 externer Penetrationstest behauptet.

@@ -729,11 +729,12 @@
   }
   function dms(){
     const o = dmsData.overview || {};
-    const rows = dmsData.documents.map(d=>`<tr>
+    const rows = dmsData.documents.map(d=>`<tr data-doc-id="${safe(d.id)}">
       <td><b>${safe(d.titel)}</b><br><span class="subheading">${safe(d.file_name || '')}</span></td>
       <td>${safe(d.category_name || '–')}</td>
       <td>${dmsBadge(d.status)}</td>
       <td>${d.employee_id ? safe(employeeBy(d.employee_id) ? fullName(employeeBy(d.employee_id)) : d.employee_id) : d.site_id ? safe(siteLabel(d.site_id)) : '–'}</td>
+      <td data-folder-id="${safe(d.folder_id || '')}" data-folder-name="${safe(d.folder_name || '')}">${d.folder_name ? safe(d.folder_name) : '<span class="pill gray">ohne Ordner</span>'} <button class="btn btn-sm" data-action="dms-folder" data-id="${safe(d.id)}">Ordner</button></td>
       <td>${d.size_bytes ? Math.round(d.size_bytes/1024) + ' KB' : '–'}</td>
       <td>${fmtChangeTime(d.updated_at)}</td>
       <td><button class="btn btn-sm" data-action="dms-details" data-id="${safe(d.id)}">Details</button>
@@ -762,7 +763,7 @@
         <select id="dms-category" class="mt-0"><option value="">Alle Kategorien</option>${dmsData.categories.map(c=>`<option value="${safe(c.id)}" ${dmsFilters.category===c.id?'selected':''}>${safe(c.name)}</option>`).join('')}</select>
         <button class="btn" data-action="dms-filter">Anwenden</button>
       </div>
-      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>KATEGORIE</th><th>STATUS</th><th>ZUGEORDNET</th><th>GRÖSSE</th><th> GEÄNDERT</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Keine Dokumente vorhanden.</td></tr>'}</tbody></table></div>
+      <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>KATEGORIE</th><th>STATUS</th><th>MITARBEITER/OBJEKT</th><th>ORDNER</th><th>GRÖSSE</th><th> GEÄNDERT</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="7">Keine Dokumente vorhanden.</td></tr>'}</tbody></table></div>
     </section>`;
   }
 
@@ -929,6 +930,16 @@
           if(!res.ok)throw new Error(data.error||'Umbenennen fehlgeschlagen');
           closeModal();await refreshTimeTracking();render();toast('Terminal umbenannt.');
         }catch(err){toast(err.message||'Umbenennen fehlgeschlagen',true);}
+      })();
+    }else if(modalMode?.type==='dms-folder-save'){
+      (async()=>{
+        try{
+          const folderId=v.folderId ? String(v.folderId) : null;
+          const res=await fetch(`/api/dms/documents/${encodeURIComponent(modalMode.documentId)}/folder`,{method:'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({folderId})});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Ordnerzuordnung fehlgeschlagen');
+          closeModal();toast(folderId?'Dokument dem Ordner zugewiesen.':'Ordnerzuordnung entfernt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
       })();
     }else if(modalMode?.type==='manual-time-event'){
       (async()=>{
@@ -1452,6 +1463,21 @@
       const a=document.createElement('a');a.href=`/api/dms/documents/${encodeURIComponent(idv)}/download`;a.download='';document.body.appendChild(a);a.click();a.remove();
       break;
     }
+    case'dms-folder':{
+      (async()=>{
+        try{
+          const r=await fetch(`/api/dms/documents/${encodeURIComponent(idv)}`);
+          const data=await readJson(r);
+          if(!r.ok) throw new Error(data.error||'Dokument konnte nicht geladen werden');
+          const d=data.document;
+          const current=d.folder_id||'';
+          const options=['<option value="">ohne Ordner</option>']
+            .concat(dmsFolders.map(f=>`<option value="${safe(f.id)}" ${f.id===current?'selected':''}>${safe(f.name)}</option>`)).join('');
+          showModal('Ordner zuordnen',`<div class="form-field"><label for="f-folder">Ordner *</label><select id="f-folder" name="folderId">${options}</select><div class="form-help">Aktuell: ${safe(current ? (dmsFolders.find(f=>f.id===current)?.name || 'Ordner') : 'kein Ordner')}. Die Zuordnung wird serverseitig geprüft.</div></div>`,'Ordner zuweisen',{type:'dms-folder-save',documentId:d.id});
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
     case'dms-details':{
       (async()=>{
         try{
@@ -1461,7 +1487,7 @@
           const d = data.document;
           const versions = data.versions.map(v => `<li>v${v.version_no} · ${safe(v.original_name)} · ${Math.round(v.size_bytes/1024)} KB · ${fmtChangeTime(v.created_at)} · ${safe(v.sha256.slice(0, 12))}… <button class="btn btn-sm" data-action="dms-version-download" data-id="${safe(d.id)}" data-version="${v.version_no}">Herunterladen</button></li>`).join('');
           showInfoModal(`Dokument · ${safe(d.titel)}`,
-            `<div class="validation-box"><b>Status:</b> ${safe(d.status)}<br><b>Vertraulichkeit:</b> ${safe(d.vertraulichkeit)}<br><b>Kategorie:</b> ${safe(data.document.category_id || '–')}<br><b>Aktuelle Version:</b> ${safe(String(d.current_version))}<br><b>Gültig ab:</b> ${safe(d.gueltig_ab || '–')}<br><b>Läuft ab:</b> ${safe(d.laeuft_ab || '–')}</div>
+            `<div class="validation-box"><b>Status:</b> ${safe(d.status)}<br><b>Vertraulichkeit:</b> ${safe(d.vertraulichkeit)}<br><b>Kategorie:</b> ${safe(data.document.category_id || '–')}<br><b>Ordner:</b> ${safe(dmsFolders.find(f=>f.id===d.folder_id)?.name || 'kein Ordner')} <button class="btn btn-sm" data-action="dms-folder" data-id="${safe(d.id)}">Ordner ändern</button><br><b>Aktuelle Version:</b> ${safe(String(d.current_version))}<br><b>Gültig ab:</b> ${safe(d.gueltig_ab || '–')}<br><b>Läuft ab:</b> ${safe(d.laeuft_ab || '–')}</div>
              <h3>Versionen</h3><ul>${versions}</ul>
              <h3>Freigaben</h3>${data.approvals.length ? data.approvals.map(a=>`<p>${safe(a.status)} ${a.reason ? '– ' + safe(a.reason) : ''}</p>`).join('') : '<p>Keine Freigabevorgänge.</p>'}
              ${d.status==='entwurf'||d.status==='abgelehnt' ? `<button class="btn btn-primary mt-12" data-action="dms-submit" data-id="${safe(d.id)}">Zur Prüfung einreichen</button>` : ''}`,

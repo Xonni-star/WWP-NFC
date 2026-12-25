@@ -34,6 +34,7 @@ const groups = [
   ['dms-approvals', require('./dms-approvals.test')],
   ['dms-employee', require('./dms-employee.test')],
   ['dms-folders', require('./dms-folders.test')],
+  ['dms-folder-ui', require('./dms-folder-ui.test')],
   ['dms-permissions', require('./dms-permissions.test')],
   ['dms-security-matrix', require('./dms-security-matrix.test')],
   ['dms-ui', require('./dms-ui.test')],
