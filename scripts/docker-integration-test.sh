@@ -155,6 +155,25 @@ wait_health() {
 }
 wait_health || die "Teststack startet nicht (Healthcheck)"
 
+wait_db_host() {
+  local i
+  for i in $(seq 1 60); do
+    if node -e '
+      const net = require("net");
+      const socket = net.connect(Number(process.argv[1]), "127.0.0.1");
+      socket.on("connect", () => { socket.end(); process.exit(0); });
+      socket.on("error", () => process.exit(1));
+    ' "$DB_PORT" >/dev/null 2>&1; then
+      log "DB-Hostport $DB_PORT erreichbar"
+      return 0
+    fi
+    sleep 1
+  done
+  log "DB-Hostport $DB_PORT nicht erreichbar"
+  return 1
+}
+wait_db_host || die "DB-Hostport $DB_PORT nicht erreichbar (Testdaten)"
+
 log "Testkonten/Testdaten anlegen (synthetisch)..."
 DATABASE_URL="$DB_URL" TEST_BROWSER_PASSWORD="$TEST_DATA_PASSWORD" \
   node scripts/ci-browser-fixtures.js >>"$LOG" 2>&1 || die "Testdaten/Berechtigungen konnten nicht angelegt werden"
