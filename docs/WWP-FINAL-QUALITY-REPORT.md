@@ -14,7 +14,7 @@
 
 - Der Arbeitsstand enthält die Docker-Compose-Integration (Priorität 1), die Android-Sync-Fixes und die simulierte Offline-Integration (Priorität 2/4), die aktualisierte Doku (Priorität 3) sowie diesen Abschlussbericht.
 - Der CI-Lauf `51799206898` auf `33c07ba` hatte **8 von 9 Jobs grün**; der Docker-Job scheiterte ausschließlich daran, dass der App-Container in Produktkonfiguration mit fehlendem `ANDROID_SIGNING_SHA256` neu gestartet wurde (siehe B.1). Der Browser-Job erfolgreich, die Backend-/DMS-/Backup-/Android-Unit-/Release-/Dokumentations-Jobs erfolgreich.
-- Der Final-Commit `7279444` enthält den Docker-Testfix (synthetischer Test-Signatur-Digest) sowie die Android-/Doku-Arbeiten. Der CI-Lauf `51813822371` auf `7279444` zeigt jetzt den zweiten Docker-Fehler: Der App-/DB-Healthcheck war grün, die Testdatenanlage scheiterte mit `connect ECONNREFUSED 127.0.0.1:15432` (der DB-Hostport war in diesem Moment noch nicht bereit). Der Test wartet jetzt bis zu 60 s auf den DB-Hostport, bevor die Testdaten angelegt werden. Der neue CI-Lauf ist der verbindliche Nachweis; dieser Bericht wird nach dessen Abschluss mit Lauf-ID/Ergebnis aktualisiert.
+- Der Final-Commit `7279444` enthält den Docker-Testfix (synthetischer Test-Signatur-Digest) sowie die Android-/Doku-Arbeiten. Der CI-Lauf `51813822371` auf `7279444` scheiterte im Docker-Job an der Testdatenanlage mit `connect ECONNREFUSED 127.0.0.1:15432`; der Lauf `51815079494` auf `372db7b` bestätigte: App-/DB-Healthcheck grün, der DB-Hostport blieb 60 s nicht erreichbar (alle anderen 8 Jobs grün). Der Test startet jetzt zusätzlich einen Test-Proxy (`alpine/socat`) auf `127.0.0.1:${DB_PORT}` → `db:5432`, damit Testdaten und Browser-Helper den DB-Zugang wie die App nutzen. Der neue CI-Lauf ist der verbindliche Nachweis; dieser Bericht wird nach dessen Abschluss mit Lauf-ID/Ergebnis aktualisiert.
 
 ### A.2 Gefundene und behobene Fehler
 
@@ -44,7 +44,8 @@
 - **Lauf:** GitHub Actions `51799206898` auf `33c07ba`, Job `Docker-Compose-Integration`, Zeitraum 14:24:26–14:29:26 UTC.
 - **Verhalten:** Der Stack wurde mit `docker-compose.yml` + `docker-compose.prod.yml` + `docker-compose.docker-test.yml`, eigenem Projekt `wwp-docker-it-2658-13265` und isolierten Named Volumes (`..._pgdata`, `..._wwp_data`) gestartet. PostgreSQL und der App-Container starteten; der App-Container beendete sich jedoch mit `ANDROID_SIGNING_SHA256 fehlt` (Produktionskonfiguration). Der Healthcheck blieb 240 s ohne Erfolg; der Test räumte korrekt auf und schrieb die Evidenz.
 - **Fix:** Test-Override und Testumgebung liefern einen synthetischen 64-hex-Digest (`0123456789abcdef…`), der nicht Produktionssignatur oder -daten ist. Die Produktionsprüfung bleibt unverändert und verlangt den echten Digest.
-- **Zweiter Fehler/Lauf `51813822371`:** Der App-/DB-Healthcheck war grün, die Testdatenanlage scheiterte mit `connect ECONNREFUSED 127.0.0.1:15432`; der DB-Hostport war in diesem Moment noch nicht bereit. Der Test wartet jetzt bis zu 60 s auf den DB-Hostport, bevor die Testdaten angelegt werden. Der neue CI-Lauf ist der verbindliche Nachweis; das Ergebnis wird nach dem Push hier mit Lauf-ID/Artefakten ergänzt.
+- **Zweiter Fehler/Lauf `51813822371`:** Der App-/DB-Healthcheck war grün, die Testdatenanlage scheiterte mit `connect ECONNREFUSED 127.0.0.1:15432`; der DB-Hostport war in diesem Moment noch nicht bereit.
+- **Dritter Fehler/Lauf `51815079494`:** Der Healthcheck war grün, der DB-Hostport blieb auch nach 60 s nicht erreichbar (alle anderen 8 Jobs grün). Der Test startet jetzt einen Test-Proxy (`alpine/socat`) auf `127.0.0.1:${DB_PORT}` → `db:5432`, damit Testdaten und Browser-Helper den DB-Zugang wie die App nutzen. Der neue CI-Lauf ist der verbindliche Nachweis; das Ergebnis wird nach dem Push hier mit Lauf-ID/Artefakten ergänzt.
 
 ### B.2 Was der Test prüft
 
@@ -104,7 +105,7 @@ Tabelle ausschließlich mit tatsächlich ermittelten Ergebnissen. Der abschließ
 | DMS-Audit (58/58) | 58 | 58 | 0 | 0 |
 | PostgreSQL-Berechtigungen (24/24; P4 6/6; Hardening 7/7) | 37 | 37 | 0 | 0 |
 | Backup/Restore (30/30) | 30 | 30 | 0 | 0 |
-| Docker-Compose (Lauf 51799206898: fehlender Digest; Lauf 51813822371: DB-Hostport vor Testdaten nicht bereit; Fix/Neulauf) | Phasen/Checks | Neulauf grün (nach Abschluss) | 2 vorherige Job-Fehler | 0 |
+| Docker-Compose (Lauf 51799206898: fehlender Digest; Lauf 51813822371: DB-Hostport vor Testdaten nicht bereit; Lauf 51815079494: DB-Hostport 60 s nicht erreichbar; Proxy-Fix/Neulauf) | Phasen/Checks | Neulauf grün (nach Abschluss) | 3 vorherige Job-Fehler | 0 |
 | Browser (CI 224/224; lokal 218/224 mit 6 Zustandsfehlern) | 224 | 224 (CI) | 0 (CI) / 6 lokal | 0 |
 | Android-Unit (Debug/Release, 42/42) | 42 | 42 | 0 | 0 |
 | Android-Integration (Emulator 8/8 + Stress 4/4) | 12 | 12 | 0 | 0 |
@@ -121,7 +122,7 @@ Hinweis: Die 2 lokalen übersprungenen Tests in `npm test` sind keine stillen Pf
 2. **Externe Penetrationstests, kontrollierter Feldtest, vollständige P6-Checkliste:** nicht durchgeführt. Nachweis erforderlich: externer Bericht, Feldprotokoll, P6-Checkliste.
 3. **NFC-Hardware-Instrumentierung:** nicht ausgeführt (erfordert NFC-Hardware/Echtgerät).
 4. **Lokaler Browser-Lauf:** 218/224 mit 6 Zustandsfehlern; lokale Testdaten/State bereinigen und erneut prüfen. Der CI-Lauf war 224/224 grün.
-5. **Abschluss-CI-Lauf auf dem Final-Commit:** `51813822371` scheiterte im Docker-Job an der Testdatenanlage (`connect ECONNREFUSED 127.0.0.1:15432`); der Test wartet jetzt auf den DB-Hostport. Der Neulauf ist auszuführen und hier mit Lauf-ID/Ergebnis/Artefakten zu aktualisieren. Der Docker-Job von `51799206898` war vor dem Digest-Fix fehlerhaft.
+5. **Abschluss-CI-Lauf auf dem Final-Commit:** `51815079494` scheiterte im Docker-Job, weil der DB-Hostport auch nach 60 s nicht erreichbar war (alle anderen 8 Jobs grün); der Test startet jetzt zusätzlich einen Test-Proxy (`alpine/socat`) auf `127.0.0.1:${DB_PORT}` → `db:5432`. Der Neulauf ist auszuführen und hier mit Lauf-ID/Ergebnis/Artefakten zu aktualisieren. Die Docker-Jobs von `51799206898` und `51813822371` waren vor den jeweiligen Fixes fehlerhaft.
 6. **Doku/Commit:** Die Doku-Änderungen sind im Final-Commit; der Abschlussbericht wird nach dem Abschlusslauf mit dem finalen Commit/CI-Lauf aktualisiert.
 
 ---

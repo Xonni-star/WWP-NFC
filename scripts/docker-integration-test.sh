@@ -65,6 +65,7 @@ cleanup() {
   if [ "$CLEANED" != "1" ]; then
     log "Aufräumen: Test-Container/Volumes entfernen (down -v)"
     compose down -v --remove-orphans >>"$LOG" 2>&1 || true
+    docker rm -f "${PROJECT}_dbproxy" >>"$LOG" 2>&1 || true
     CLEANED=1
   fi
   if [ ! -f "$EVIDENCE" ]; then
@@ -154,6 +155,15 @@ wait_health() {
   return 1
 }
 wait_health || die "Teststack startet nicht (Healthcheck)"
+
+# Der DB-Hostport ist nicht immer als Compose-Publikation verfügbar. Ein
+# Test-Proxy macht den internen DB-Dienst über den Host-Port verfügbar, damit
+# Testdaten/Flow und Helper denselben Zugang wie die App nutzen.
+docker run -d --name "${PROJECT}_dbproxy" \
+  --network "${PROJECT}_backend" \
+  -p "127.0.0.1:${DB_PORT}:5432" \
+  alpine/socat tcp-listen:5432,fork,reuseaddr tcp:db:5432 >>"$LOG" 2>&1 \
+  || die "DB-Proxy starten nicht"
 
 wait_db_host() {
   local i
@@ -405,6 +415,7 @@ check "Guter Backup nach App-Absturz" check_backup_file "$BACKUP" "$BACKUP_SHA" 
 log "Abschluss: Testcontainer/Volumes entfernen (down -v)"
 compose down -v --remove-orphans >>"$LOG" 2>&1 || true
 CLEANED=1
+docker rm -f "${PROJECT}_dbproxy" >>"$LOG" 2>&1 || true
 rm -f "$PROJECT_FILE"
 
 node - "$EVIDENCE" "$CHECKS_FILE" <<'NODE'
