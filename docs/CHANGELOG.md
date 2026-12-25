@@ -13,6 +13,7 @@ umgesetzt und geprüft wurden.
 - Details: `docs/KEY_ATTESTATION_IMPLEMENTATION_REPORT.md`.
 
 ### Unreleased
+- DMS/Oberfläche: `main-app.js` von v11 auf v12 erhöht, um eine im Browser gecachte/alte JS-Version zu ersetzen. Die aktuelle Datei spricht `/apleona/api/...` an; der Server antwortet auf `/apleona/api/dms/documents` mit 200. Nach dem Laden neu laden (Strg+F5 / Cmd+Shift+R), damit die neue Version verwendet wird.
 
 ### Zeiterfassung
 - Manuelle Nachbuchungen wählen die Schicht jetzt über den Zeitpunkt statt
