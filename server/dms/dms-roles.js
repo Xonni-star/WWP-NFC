@@ -127,8 +127,10 @@ async function effectiveAuditPrivileges(pool, roleName, sequence) {
       const seqRes = await pool.query(
         `SELECT p.privilege_type
            FROM unnest(ARRAY['USAGE','SELECT','UPDATE']::text[]) AS p(privilege_type)
+          // Reihenfolge ist entscheidend: has_sequence_privilege erwartet
+          // (Rolle, Sequenz, Privileg) - nicht umgekehrt.
           WHERE has_sequence_privilege($1, $2, p.privilege_type)`,
-        [sequence, role]
+        [role, sequence]
       );
       seqRes.rows.forEach((row) => sequencePrivs.add(row.privilege_type));
     }
