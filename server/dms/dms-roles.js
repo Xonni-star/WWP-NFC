@@ -68,6 +68,75 @@ async function isPrivileged(pool, roleName) {
   return false;
 }
 
+// Prueft eine Mitgliedschaft (direkt oder indirekt) mit der
+// PostgreSQL-Funktion pg_has_role. Gut geeignet fuer den Eigentümer-Nachweis;
+// die vollständige Kette für effektive Rechte wird zusätzlich in JS aufgelöst.
+async function isMember(pool, member, role) {
+  const { rows } = await pool.query(
+    'SELECT pg_has_role($1, $2, $3) AS member',
+    [member, role, 'MEMBER']
+  );
+  return rows[0]?.member === true;
+}
+
+// Volle Rollenkette: die Laufzeitrolle und alle Rollen, in die sie per
+// Mitgliedschaft (unabhängig von INHERIT) wechseln kann. Für SET ROLE ist
+// jede Mitgliedschaft relevant, auch mit INHERIT FALSE.
+async function memberRoles(pool, roleName) {
+  const seen = new Set([roleName]);
+  const result = [roleName];
+  const queue = [roleName];
+  while (queue.length > 0) {
+    const role = queue.shift();
+    const { rows } = await pool.query(
+      `SELECT r.rolname
+         FROM pg_auth_members am
+         JOIN pg_roles r ON r.oid = am.roleid
+        WHERE am.member = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
+      [role]
+    );
+    for (const parent of rows) {
+      if (!seen.has(parent.rolname)) {
+        seen.add(parent.rolname);
+        result.push(parent.rolname);
+        queue.push(parent.rolname);
+      }
+    }
+  }
+  return result;
+}
+
+// Effektive Berechtigungen inkl. geerbter Rechte über alle Rollen der
+// Kette (INHERIT/SET ROLE), Eigentümerrechte und Superuser. Die direkte ACL
+// allein reicht für den Least-Privilege-Nachweis nicht aus (P4).
+async function effectiveAuditPrivileges(pool, roleName, sequence) {
+  const roles = await memberRoles(pool, roleName);
+  const table = new Set();
+  const sequencePrivs = new Set();
+
+  for (const role of roles) {
+    const tableRes = await pool.query(
+      `SELECT p.privilege_type
+         FROM unnest(ARRAY['INSERT','SELECT','UPDATE','DELETE','TRUNCATE']::text[]) AS p(privilege_type)
+        WHERE has_table_privilege($1, 'public.dms_audit', p.privilege_type)`,
+      [role]
+    );
+    tableRes.rows.forEach((row) => table.add(row.privilege_type));
+
+    if (sequence) {
+      const seqRes = await pool.query(
+        `SELECT p.privilege_type
+           FROM unnest(ARRAY['USAGE','SELECT','UPDATE']::text[]) AS p(privilege_type)
+          WHERE has_sequence_privilege($1, $2, p.privilege_type)`,
+        [sequence, role]
+      );
+      seqRes.rows.forEach((row) => sequencePrivs.add(row.privilege_type));
+    }
+  }
+
+  return { table: [...table], sequence: [...sequencePrivs] };
+}
+
 // Sieht die Laufzeitrolle die kritischen Rechte? Zum Nachweis der Trennung.
 async function auditPrivileges(pool, roleName) {
   const table = await pool.query(
@@ -126,6 +195,15 @@ async function separateAuditRoles(pool, runtimeRole) {
   if (seqOwner && seqOwner === runtimeRole) {
     throw new Error(`Laufzeitrolle "${runtimeRole}" ist Eigentümerin der Audit-Sequenz - bitte trennen (Provisionierung).`);
   }
+  // Indirekte Eigentümer-Mitgliedschaften (auch mit INHERIT FALSE) sind
+  // gefährlich: SET ROLE auf die Eigentümerrolle würde alle Audit-Rechte
+  // verleihen. pg_has_role prüft die Mitgliedschaft inkl. Kette.
+  if (await isMember(pool, runtimeRole, owner)) {
+    throw new Error(`Laufzeitrolle "${runtimeRole}" ist Mitglied der Eigentümerrolle "${owner}" - SET ROLE würde Eigentümerrechte verleihen`);
+  }
+  if (seqOwner && await isMember(pool, runtimeRole, seqOwner)) {
+    throw new Error(`Laufzeitrolle "${runtimeRole}" ist Mitglied der Eigentümerrolle der Sequenz "${seqOwner}" - SET ROLE würde Sequenzrechte verleihen`);
+  }
 
   const q = quoteIdentifier(runtimeRole);
   const errors = [];
@@ -148,13 +226,28 @@ async function separateAuditRoles(pool, runtimeRole) {
     throw new Error(`Least-Privilege für die Laufzeitrolle nicht vollständig gesetzt (${errors.join('; ')})`);
   }
 
-  const privileges = await auditPrivileges(pool, runtimeRole);
-  const forbiddenTable = ['UPDATE', 'DELETE', 'TRUNCATE'].filter((p) => privileges.table.includes(p));
-  const forbiddenSequence = ['UPDATE'].filter((p) => privileges.sequence.includes(p));
+  const direct = await auditPrivileges(pool, runtimeRole);
+  const effective = await effectiveAuditPrivileges(pool, runtimeRole, sequence);
+  // Direkte Rechte (nach Revoke/GRANT) und effektive Rechte (inkl. geerbter
+  // Gruppen-/Eigentümer-/SET ROLE-Möglichkeiten) müssen frei von
+  // Audit-Schreib-/Löschrechten sein. Verbleibende indirekte Rechte führen zu
+  // fail-closed (Serverstart bricht ab), statt still weiterzulaufen (P4).
+  const forbiddenTable = ['UPDATE', 'DELETE', 'TRUNCATE'].filter((p) => direct.table.includes(p) || effective.table.includes(p));
+  const forbiddenSequence = ['UPDATE'].filter((p) => direct.sequence.includes(p) || effective.sequence.includes(p));
   if (forbiddenTable.length || forbiddenSequence.length) {
-    throw new Error(`Least-Privilege nicht erreicht: Tabelle [${forbiddenTable.join(',')}] Sequenz [${forbiddenSequence.join(',')}]`);
+    throw new Error(
+      `Least-Privilege nicht erreicht (inkl. geerbter Rechte): Tabelle [${forbiddenTable.join(',')}] Sequenz [${forbiddenSequence.join(',')}]`
+    );
   }
-  return { ok: true, skipped: false, owner, runtimeRole, privileges };
+  return { ok: true, skipped: false, owner, runtimeRole, privileges: direct, effective };
 }
 
-module.exports = { roleFromConnectionString, separateAuditRoles, auditPrivileges, isPrivileged };
+module.exports = {
+  roleFromConnectionString,
+  separateAuditRoles,
+  auditPrivileges,
+  effectiveAuditPrivileges,
+  memberRoles,
+  isMember,
+  isPrivileged
+};
