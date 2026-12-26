@@ -72,6 +72,17 @@ Prüfung live:
 - Tabellen `wachbuch_entries`, `wachbuch_categories`, `wachbuch_attachments`,
   `wachbuch_audit` in der Demo-DB vorhanden (Migrationen 014/015 angewendet).
 
+## CI-Nachlauf Doku-Commit `9728ac2`
+
+CI-Lauf 51984272718 (nur Doku geändert) war im ersten Anlauf rot: der Job
+„Android release build (nur mit Produktionssignatur)“ scheiterte bei der
+Gradle-Plugin-Auflösung (`Plugin [id: 'com.google.devtools.ksp', version:
+'2.1.0-1.0.29'] was not found`, „could not resolve plugin artifact“), also ein
+transienter Download-/Repository-Fehler — dieselben `android/`-Dateien waren im
+Lauf 51981875890 (48f24b1) grün. Die 8 übrigen Jobs waren auch im ersten Anlauf
+grün. Re-Run der fehlgeschlagenen Jobs (`gh run rerun 51984272718 --failed`):
+**Versuch 2, 9/9 Jobs grün, Gesamtlauf success**.
+
 ## Tests / Grenzen
 
 - Neu in `a14be35`: `test/wachbuch-security.test.js` (12 Sicherheitstests) +
