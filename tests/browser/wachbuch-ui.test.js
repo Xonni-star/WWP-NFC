@@ -31,19 +31,20 @@ function localInputValue(d) {
 
 // Die Testdatenbank wird je Lauf neu/tagesaktuell geseedet (CI) oder kann
 // noch die Zuordnung des Vortags enthalten (lokale Testinstanz). Deshalb
-// nicht fest auf 2026-12-25 setzen, sondern eine Zeit suchen, die laut
-// Server-API aktuell eine aktive Objektzuordnung hat und innerhalb 24 h liegt.
-async function pickOccurredAt(page, employeeId, siteId) {
+// weder Datum noch Objekt fest verdrahten, sondern über die Server-API eine
+// aktive Zuordnung des Mitarbeiters innerhalb der letzten 24 h holen.
+async function pickAssignment(page, employeeId) {
   const now = Date.now();
   const candidates = [new Date(now - 5 * 60 * 1000)];
   for (let hours = 12; hours <= 23; hours += 2) candidates.push(new Date(now - hours * 60 * 60 * 1000));
   for (const at of candidates) {
-    const res = await page.request.get(`${BASE_URL}/api/wachbuch/object-assignments?employeeId=${encodeURIComponent(employeeId)}&siteId=${encodeURIComponent(siteId)}&from=${encodeURIComponent(at.toISOString())}`);
+    const res = await page.request.get(`${BASE_URL}/api/wachbuch/object-assignments?employeeId=${encodeURIComponent(employeeId)}&from=${encodeURIComponent(at.toISOString())}`);
     if (!res.ok()) continue;
     const data = await res.json().catch(() => ({}));
-    if ((data.active || []).some((a) => a.siteId === siteId)) return at;
+    const active = (data.active || []).find((a) => a && a.siteId);
+    if (active) return { at, siteId: active.siteId };
   }
-  throw new Error(`Keine aktive Objektzuordnung für ${employeeId}/${siteId} innerhalb der letzten 24 h gefunden`);
+  throw new Error(`Keine aktive Objektzuordnung für ${employeeId} innerhalb der letzten 24 h gefunden`);
 }
 
 async function run() {
@@ -57,10 +58,11 @@ async function run() {
       await openWachbuch(page);
 
       const title = 'W1 Admin ' + Date.now();
-      const occurredAt = await pickOccurredAt(page, 'e1', 's1');
+      const assignment = await pickAssignment(page, 'e1');
       await page.click('[data-wa="new"]');
       await page.waitForSelector('#wb-form', { timeout: 15000 });
-      await page.fill('#wb-occuredAt', localInputValue(occurredAt));
+      await page.selectOption('#wb-site', assignment.siteId);
+      await page.fill('#wb-occuredAt', localInputValue(assignment.at));
       await page.fill('#wb-title', title);
       await page.fill('#wb-text', 'Eintrag aus dem Browser-Test für das Online-Wachbuch.');
       await page.click('[data-wa="submit-form"]');
@@ -109,8 +111,9 @@ async function run() {
       assert.equal(hiddenEmployee.type, 'hidden');
 
       const title = 'W2 Employee ' + Date.now();
-      const occurredAt = await pickOccurredAt(page, meta.employeeId, 's1');
-      await page.fill('#wb-occuredAt', localInputValue(occurredAt));
+      const assignment = await pickAssignment(page, meta.employeeId);
+      await page.selectOption('#wb-site', assignment.siteId);
+      await page.fill('#wb-occuredAt', localInputValue(assignment.at));
       await page.fill('#wb-title', title);
       await page.fill('#wb-text', 'Eintrag des Mitarbeiters aus dem Browser-Test.');
       await page.click('[data-wa="submit-form"]');
@@ -143,7 +146,7 @@ async function run() {
         data: {
           employeeId: 'e2', siteId: 's2', categoryId: 'cat-vorfall', entryType: 'vorfall',
           title: 'W2 Fremder Eintrag', text: 'Sollte abgelehnt werden.',
-          occurredAt: occurredAt.toISOString(), source: 'web'
+          occurredAt: assignment.at.toISOString(), source: 'web'
         },
         headers: { 'x-csrf-token': await csrf(page) }
       });
@@ -158,12 +161,21 @@ async function run() {
       await openWachbuch(page);
 
       const token = await csrf(page);
-      const occurredAt = await pickOccurredAt(page, 'e1', 's1');
+      const assignment = await pickAssignment(page, 'e1');
+      // Negativtest: ein Objekt, das dem Mitarbeiter gerade NICHT zugeordnet
+      // ist (die Seed-Daten koennen je nach Stand mehrere Objekte zuordnen).
+      const meta = await page.evaluate(async () => (await fetch('/api/wachbuch/meta', { credentials: 'same-origin' })).json());
+      const allowedSites = await page.evaluate(async (at) => {
+        const res = await fetch(`/api/wachbuch/object-assignments?employeeId=e1&from=${encodeURIComponent(at)}`, { credentials: 'same-origin' });
+        return ((await res.json()).active || []).map((a) => a.siteId);
+      }, assignment.at.toISOString());
+      const foreignSite = meta.sites.map((s) => s.id).find((id) => !allowedSites.includes(id));
+      assert.ok(foreignSite, 'Kein nicht zugeordnetes Objekt für den Negativtest vorhanden');
       const bad = await page.request.post(`${BASE_URL}/api/wachbuch/entries`, {
         data: {
-          employeeId: 'e1', siteId: 's2', categoryId: 'cat-vorfall', entryType: 'vorfall',
+          employeeId: 'e1', siteId: foreignSite, categoryId: 'cat-vorfall', entryType: 'vorfall',
           title: 'W3 Ungültige Zuordnung', text: 'Sollte abgelehnt werden.',
-          occurredAt: occurredAt.toISOString(), source: 'web'
+          occurredAt: assignment.at.toISOString(), source: 'web'
         },
         headers: { 'x-csrf-token': token }
       });

@@ -15,10 +15,9 @@ Klartext-Secrets, Pflicht-Auswahl am Terminal, Entity-Filter im Server).
 
 ## Aktuelle Nachweise (Stand 25.12.2026, HEAD `33c07ba`; zusätzlich nicht committete Android-Offline-/Sync-Änderungen)
 
-- `npm test` lokal: **331/329/0/2** (2 explizit übersprungen, 0 fehlgeschlagen).
-  CI-Backend **326/326** (Lauf `51789700609`, Code `82786c3`); der Lauf
-  `51799206898` für `33c07b` hat den Docker-Job fehlgeschlagen (Healthcheck,
-  Exit 1); Gesamtlauf nicht grün, Reparatur/neuer Lauf offen.
+- `npm test` lokal: **337 Tests, 335 bestanden, 2 explizit übersprungen, 0
+  fehlgeschlagen** (26.12.2026, inkl. neuem Regressionstest für Teil-PATCH).
+  CI-Backend **326/326** (Lauf `51789700609`, Code `82786c3`).
 - `./gradlew :app:testDebugUnitTest :app:assembleDebug`: **42/42** JVM grün
   (0 fehlschlagen, 0 übersprungen), davon 16 neue Regressionstests in
   `SyncBatchProcessorRegressionTest.kt`. `assembleDebug`, `assembleRelease`,
@@ -36,9 +35,21 @@ Klartext-Secrets, Pflicht-Auswahl am Terminal, Entity-Filter im Server).
   keine Hardwaretests ausgeführt; Emulator-Instrumentation für die neuen
   Offline-Tests ist gelaufen (8/8 und 4/4 grün, siehe oben). Ein
   72-Stunden-Hardwaretest ist nicht ausgeführt (ausstehend).
-- Web: Browser-CI **224/224** (Lauf `51789700609`, Testinstanz mit frischer
-  Datenbank); lokaler Voll-Lauf 218/224 mit 6 Zustandsfehlern
-  (AB-001–004, DP-003, NG-006). Die Produktions-URL ist keine Testumgebung;
+- Web: Browser-Suite lokal **229/229** (26.12.2026, alle 28 Gruppen, frische
+  Testdatenbank wie in der CI – Seed + `scripts/ci-browser-fixtures.js` –
+  Testinstanz auf Port 8100), davon `wachbuch-ui` **3/3** (W1–W3). CI-Lauf
+  `51934572430` rot (**224/227**): Ursache war kein Wachbuch-Fehler, sondern
+  ein Datenverlust in `PATCH /api/state` – der Teil-PATCH des Browser-Tests
+  `scheduling` (nur `{ shifts }`) löschte alle nicht per Fremdschlüssel
+  geschützten Mitarbeiter (die Seed-Mitarbeiter e1–e6), Kunden und Objekte,
+  weshalb `wachbuch-ui` danach keine Objektzuordnung mehr fand. Behoben in
+  `server/state.js` (nur übermittelte Bereiche werden geschrieben; Voll- und
+  Objektleitungszweig), Regressionstest in `test/state-save-integrity.test.js`,
+  `wachbuch-ui` holt die aktive Zuordnung über die Server-API und testet die
+  Ablehnung (422) mit einem wirklich nicht zugeordneten Objekt. Der
+  vorangegangene Lauf `51931825332` war rot wegen des Migration-Check-
+  Fehlalarms (`TRUNCATE` im Schutztrigger, `a14ff8f`) und des festen Datums in
+  den Wachbuch-Tests (`120d07b`). Die Produktions-URL ist keine Testumgebung;
   die CI nutzt eine isolierte Testinstanz/Testdatenbank.
 
 ## Nicht nachgewiesen

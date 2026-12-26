@@ -220,10 +220,14 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
     } else if (user.role === 'site_lead') {
       const allowedEmployees = new Set(scope.employeeIds);
       const allowedSites = new Set(scope.siteIds);
-      const shifts = (incomingState.shifts || []).filter(s => allowedSites.has(s.siteId) && (!s.employeeId || allowedEmployees.has(s.employeeId)));
-      const absences = (incomingState.absences || []).filter(a => allowedEmployees.has(a.employeeId));
+      // Teil-PATCH: Bereiche, die nicht in der Nutzlast stehen, bleiben unberührt.
+      const hasShifts = Array.isArray(incomingState.shifts);
+      const hasAbsences = Array.isArray(incomingState.absences);
+      const hasRequests = Array.isArray(incomingState.requests);
+      const shifts = hasShifts ? incomingState.shifts.filter(s => allowedSites.has(s.siteId) && (!s.employeeId || allowedEmployees.has(s.employeeId))) : [];
+      const absences = hasAbsences ? incomingState.absences.filter(a => allowedEmployees.has(a.employeeId)) : [];
       const existingRequests = new Map(current.requests.map(r => [r.id, r]));
-      const requests = (incomingState.requests || [])
+      const requests = (hasRequests ? incomingState.requests : [])
         .filter(r => allowedEmployees.has(r.employeeId))
         .map(r => {
           const existing = existingRequests.get(r.id);
@@ -243,15 +247,21 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
           };
         })
         .filter(Boolean);
-      const oldShifts = current.shifts.filter(s => allowedSites.has(s.siteId)).map(s => s.id);
-      const oldAbs = current.absences.filter(a => allowedEmployees.has(a.employeeId)).map(a => a.id);
-      const oldReq = current.requests.filter(r => allowedEmployees.has(r.employeeId)).map(r => r.id);
-      if (oldShifts.length) await client.query('DELETE FROM shifts WHERE id = ANY($1)', [oldShifts]);
-      if (oldAbs.length) await client.query('DELETE FROM absences WHERE id = ANY($1)', [oldAbs]);
-      if (oldReq.length) await client.query('DELETE FROM requests WHERE id = ANY($1)', [oldReq]);
-      for (const s of shifts) await client.query('INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7)', [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s]);
-      for (const a of absences) await client.query('INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', [a.id, a.employeeId, a.date, a]);
-      for (const r of requests) await client.query('INSERT INTO requests (id, employee_id, status, data) VALUES ($1,$2,$3,$4)', [r.id, r.employeeId, r.status || 'offen', r]);
+      if (hasShifts) {
+        const oldShifts = current.shifts.filter(s => allowedSites.has(s.siteId)).map(s => s.id);
+        if (oldShifts.length) await client.query('DELETE FROM shifts WHERE id = ANY($1)', [oldShifts]);
+        for (const s of shifts) await client.query('INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7)', [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s]);
+      }
+      if (hasAbsences) {
+        const oldAbs = current.absences.filter(a => allowedEmployees.has(a.employeeId)).map(a => a.id);
+        if (oldAbs.length) await client.query('DELETE FROM absences WHERE id = ANY($1)', [oldAbs]);
+        for (const a of absences) await client.query('INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', [a.id, a.employeeId, a.date, a]);
+      }
+      if (hasRequests) {
+        const oldReq = current.requests.filter(r => allowedEmployees.has(r.employeeId)).map(r => r.id);
+        if (oldReq.length) await client.query('DELETE FROM requests WHERE id = ANY($1)', [oldReq]);
+        for (const r of requests) await client.query('INSERT INTO requests (id, employee_id, status, data) VALUES ($1,$2,$3,$4)', [r.id, r.employeeId, r.status || 'offen', r]);
+      }
       const logs = (incomingState.changeLog || []).filter(c => allowedSites.has(c.siteId) || allowedEmployees.has(c.employeeId));
       for (const c of logs) {
         const safeLog = {
@@ -268,24 +278,36 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
       }
     } else {
       // Full business scope. Company settings only for management/admin; users never through this endpoint.
-      {
+      // PATCH heißt: nur die tatsächlich übermittelten Bereiche werden ersetzt.
+      // Fehlt ein Bereich in der Nutzlast (Teil-PATCH, z. B. nur Schichten),
+      // bleibt die zugehörige Tabelle unangetastet. Sonst würde ein Teil-PATCH
+      // alle nicht genannten Mitarbeiter/Objekte/Anträge löschen.
+      if (Array.isArray(incomingState.employees)) {
         // Terminals, tags, events and time accounts reference employees/sites
         // with ON DELETE RESTRICT: upsert in place, never delete referenced rows.
         await syncReferencedTable(
-          client, 'employees', incomingState.employees || [],
+          client, 'employees', incomingState.employees,
           { sql: 'INSERT INTO employees (id, number, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET number=EXCLUDED.number, data=EXCLUDED.data', params: employee => [employee.id, employee.number || '', employee] }
         );
-        await replaceTable(client, 'customers', incomingState.customers || [], { sql: 'INSERT INTO customers (id, data) VALUES ($1,$2)', params: c => [c.id, c] });
+      }
+      if (Array.isArray(incomingState.customers)) {
+        await replaceTable(client, 'customers', incomingState.customers, { sql: 'INSERT INTO customers (id, data) VALUES ($1,$2)', params: c => [c.id, c] });
+      }
+      if (Array.isArray(incomingState.sites)) {
         await syncReferencedTable(
-          client, 'sites', incomingState.sites || [],
+          client, 'sites', incomingState.sites,
           { sql: 'INSERT INTO sites (id, customer_id, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET customer_id=EXCLUDED.customer_id, data=EXCLUDED.data', params: site => [site.id, site.customerId || null, site] }
         );
       }
-      await syncReferencedTable(client, 'shifts', incomingState.shifts || [], { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO UPDATE SET site_id=EXCLUDED.site_id, date=EXCLUDED.date, start_time=EXCLUDED.start_time, end_time=EXCLUDED.end_time, employee_id=EXCLUDED.employee_id, data=EXCLUDED.data', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] });
-      await replaceTable(client, 'absences', incomingState.absences || [], { sql: 'INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', params: a => [a.id, a.employeeId, a.date, a] });
-      {
+      if (Array.isArray(incomingState.shifts)) {
+        await syncReferencedTable(client, 'shifts', incomingState.shifts, { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO UPDATE SET site_id=EXCLUDED.site_id, date=EXCLUDED.date, start_time=EXCLUDED.start_time, end_time=EXCLUDED.end_time, employee_id=EXCLUDED.employee_id, data=EXCLUDED.data', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] });
+      }
+      if (Array.isArray(incomingState.absences)) {
+        await replaceTable(client, 'absences', incomingState.absences, { sql: 'INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', params: a => [a.id, a.employeeId, a.date, a] });
+      }
+      if (Array.isArray(incomingState.requests)) {
         const existingRequests = new Map(current.requests.map(r => [r.id, r]));
-        const safeRequests = (incomingState.requests || []).map(r => {
+        const safeRequests = incomingState.requests.map(r => {
           const existing = existingRequests.get(r.id);
           if (existing) return existing;
           if (!r.employeeId || !r.from || !r.to) return null;
@@ -319,29 +341,35 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
         );
       }
       if (user.role === 'admin' || user.role === 'management') {
-        const incomingUsers = Array.isArray(incomingState.users) ? incomingState.users : [];
-        for (const u of incomingUsers) {
-          if (!u.id || !u.email || !u.role) continue;
-          const existing = await client.query('SELECT password_hash FROM users WHERE id = $1', [u.id]);
-          const pass = String(u.password || '');
-          const passwordHash = pass ? hashPassword(pass) : (existing.rows[0]?.password_hash || hashPassword(crypto.randomBytes(24).toString('hex')));
-          await client.query(
-            `INSERT INTO users (id,email,name,role,password_hash,employee_id,site_ids,status)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-             ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name,role=EXCLUDED.role,password_hash=EXCLUDED.password_hash,employee_id=EXCLUDED.employee_id,site_ids=EXCLUDED.site_ids,status=EXCLUDED.status`,
-            [u.id, u.email, u.name || u.email, u.role, passwordHash, u.employeeId || null, JSON.stringify(u.siteIds || []), u.status || 'Aktiv']
-          );
-          if (pass) await client.query('DELETE FROM sessions WHERE user_id=$1', [u.id]);
+        // Auch hier gilt: ohne users/coverages in der Nutzlast bleiben Konten
+        // und Vertretungen unverändert (Teil-PATCH).
+        if (Array.isArray(incomingState.users)) {
+          const incomingUsers = incomingState.users;
+          for (const u of incomingUsers) {
+            if (!u.id || !u.email || !u.role) continue;
+            const existing = await client.query('SELECT password_hash FROM users WHERE id = $1', [u.id]);
+            const pass = String(u.password || '');
+            const passwordHash = pass ? hashPassword(pass) : (existing.rows[0]?.password_hash || hashPassword(crypto.randomBytes(24).toString('hex')));
+            await client.query(
+              `INSERT INTO users (id,email,name,role,password_hash,employee_id,site_ids,status)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+               ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name,role=EXCLUDED.role,password_hash=EXCLUDED.password_hash,employee_id=EXCLUDED.employee_id,site_ids=EXCLUDED.site_ids,status=EXCLUDED.status`,
+              [u.id, u.email, u.name || u.email, u.role, passwordHash, u.employeeId || null, JSON.stringify(u.siteIds || []), u.status || 'Aktiv']
+            );
+            if (pass) await client.query('DELETE FROM sessions WHERE user_id=$1', [u.id]);
+          }
+          const keep = incomingUsers.map(u => u.id).filter(Boolean);
+          if (keep.length) await client.query('DELETE FROM users WHERE id <> ALL($1) AND id <> $2', [keep, user.id]);
+          const adminCount = await client.query("SELECT count(*)::int AS n FROM users WHERE role='admin' AND status='Aktiv'");
+          if (adminCount.rows[0].n < 1) {
+            await client.query('ROLLBACK');
+            return { validation: 'Mindestens ein aktiver Administrator muss erhalten bleiben.' };
+          }
         }
-        const keep = incomingUsers.map(u => u.id).filter(Boolean);
-        if (keep.length) await client.query('DELETE FROM users WHERE id <> ALL($1) AND id <> $2', [keep, user.id]);
-        const adminCount = await client.query("SELECT count(*)::int AS n FROM users WHERE role='admin' AND status='Aktiv'");
-        if (adminCount.rows[0].n < 1) {
-          await client.query('ROLLBACK');
-          return { validation: 'Mindestens ein aktiver Administrator muss erhalten bleiben.' };
+        if (Array.isArray(incomingState.coverages)) {
+          await client.query('DELETE FROM coverages');
+          for (const c of incomingState.coverages) await client.query('INSERT INTO coverages (id, user_id, site_id, from_date, to_date, data) VALUES ($1,$2,$3,$4,$5,$6)', [c.id, c.userId, c.siteId, c.from, c.to, c]);
         }
-        await client.query('DELETE FROM coverages');
-        for (const c of incomingState.coverages || []) await client.query('INSERT INTO coverages (id, user_id, site_id, from_date, to_date, data) VALUES ($1,$2,$3,$4,$5,$6)', [c.id, c.userId, c.siteId, c.from, c.to, c]);
         if (incomingState.company) await client.query('INSERT INTO settings (id, data) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data', [stripSecrets(incomingState.company)]);
         if (incomingState.lastDispatchAt !== undefined || incomingState.highlightsClearedAt !== undefined) {
           await client.query('UPDATE meta SET last_dispatch_at = $1, highlights_cleared_at = $2 WHERE id = 1', [incomingState.lastDispatchAt || null, incomingState.highlightsClearedAt || null]);
