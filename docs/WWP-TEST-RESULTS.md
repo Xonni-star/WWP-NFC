@@ -24,7 +24,13 @@ kein Docker-Daemon-Zugriff lokal (Docker-Jobs nur im CI).
   nicht ausgefuehrt (offen, siehe WWP-OPEN-ISSUES-REPORT.md).
 
 ## CI
-CI-Lauf fuer den Branch-PR: siehe Abschnitt „CI-Nachweis“ (nach dem Lauf ergaenzt).
+CI-Lauf **52005915412** (Pull Request #7, Commit `2872ace`, Branch
+`fix/qualitaet-2026-12-26`): **9/9 Jobs gruen** — Backend tests and syntax (inkl. der
+4 TOTP-Integrationstests und 12 Wachbuch-Sicherheitstests sowie aller neuer Tests),
+DMS-Audit-Hardening, DMS-Audit P4, Docker-Compose-Integration (Neustart/Persistenz/Restore,
+read-only-Prod-Override, enthaelt Migration 016/017), Browser-Tests (Webverwaltung),
+Backup-/Restore-Integration (DMS-Dateien), Android unit tests and debug build,
+Android release build, Documentation consistency.
 
 ## Fruehere Runde (Basis, unveraendert gueltig)
 - Lauf 51997474459 (Commit `4019ff2`): 9/9 Jobs gruen.
