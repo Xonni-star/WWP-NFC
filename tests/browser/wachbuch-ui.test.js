@@ -24,6 +24,28 @@ async function csrf(page) {
   return body.csrfToken || '';
 }
 
+function localInputValue(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// Die Testdatenbank wird je Lauf neu/tagesaktuell geseedet (CI) oder kann
+// noch die Zuordnung des Vortags enthalten (lokale Testinstanz). Deshalb
+// nicht fest auf 2026-12-25 setzen, sondern eine Zeit suchen, die laut
+// Server-API aktuell eine aktive Objektzuordnung hat und innerhalb 24 h liegt.
+async function pickOccurredAt(page, employeeId, siteId) {
+  const now = Date.now();
+  const candidates = [new Date(now - 5 * 60 * 1000)];
+  for (let hours = 12; hours <= 23; hours += 2) candidates.push(new Date(now - hours * 60 * 60 * 1000));
+  for (const at of candidates) {
+    const res = await page.request.get(`${BASE_URL}/api/wachbuch/object-assignments?employeeId=${encodeURIComponent(employeeId)}&siteId=${encodeURIComponent(siteId)}&from=${encodeURIComponent(at.toISOString())}`);
+    if (!res.ok()) continue;
+    const data = await res.json().catch(() => ({}));
+    if ((data.active || []).some((a) => a.siteId === siteId)) return at;
+  }
+  throw new Error(`Keine aktive Objektzuordnung für ${employeeId}/${siteId} innerhalb der letzten 24 h gefunden`);
+}
+
 async function run() {
   const runner = createRunner('wachbuch-ui');
   const { browser, page } = await launch('desktop-standard');
@@ -35,9 +57,10 @@ async function run() {
       await openWachbuch(page);
 
       const title = 'W1 Admin ' + Date.now();
+      const occurredAt = await pickOccurredAt(page, 'e1', 's1');
       await page.click('[data-wa="new"]');
       await page.waitForSelector('#wb-form', { timeout: 15000 });
-      await page.fill('#wb-occuredAt', '2026-12-25T23:00');
+      await page.fill('#wb-occuredAt', localInputValue(occurredAt));
       await page.fill('#wb-title', title);
       await page.fill('#wb-text', 'Eintrag aus dem Browser-Test für das Online-Wachbuch.');
       await page.click('[data-wa="submit-form"]');
@@ -86,7 +109,8 @@ async function run() {
       assert.equal(hiddenEmployee.type, 'hidden');
 
       const title = 'W2 Employee ' + Date.now();
-      await page.fill('#wb-occuredAt', '2026-12-25T23:00');
+      const occurredAt = await pickOccurredAt(page, meta.employeeId, 's1');
+      await page.fill('#wb-occuredAt', localInputValue(occurredAt));
       await page.fill('#wb-title', title);
       await page.fill('#wb-text', 'Eintrag des Mitarbeiters aus dem Browser-Test.');
       await page.click('[data-wa="submit-form"]');
@@ -119,7 +143,7 @@ async function run() {
         data: {
           employeeId: 'e2', siteId: 's2', categoryId: 'cat-vorfall', entryType: 'vorfall',
           title: 'W2 Fremder Eintrag', text: 'Sollte abgelehnt werden.',
-          occurredAt: new Date('2026-12-25T08:00:00+01:00').toISOString(), source: 'web'
+          occurredAt: occurredAt.toISOString(), source: 'web'
         },
         headers: { 'x-csrf-token': await csrf(page) }
       });
@@ -134,11 +158,12 @@ async function run() {
       await openWachbuch(page);
 
       const token = await csrf(page);
+      const occurredAt = await pickOccurredAt(page, 'e1', 's1');
       const bad = await page.request.post(`${BASE_URL}/api/wachbuch/entries`, {
         data: {
           employeeId: 'e1', siteId: 's2', categoryId: 'cat-vorfall', entryType: 'vorfall',
           title: 'W3 Ungültige Zuordnung', text: 'Sollte abgelehnt werden.',
-          occurredAt: new Date('2026-12-25T08:00:00+01:00').toISOString(), source: 'web'
+          occurredAt: occurredAt.toISOString(), source: 'web'
         },
         headers: { 'x-csrf-token': token }
       });
