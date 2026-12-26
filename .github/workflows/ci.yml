@@ -27,7 +27,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      WWP_SECURITY_OWNER_DATABASE_URL: postgres://postgres:***@127.0.0.1:5432/wachtwerk_ci_test
+      WWP_SECURITY_OWNER_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/wachtwerk_ci_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
