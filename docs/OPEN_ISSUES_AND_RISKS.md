@@ -5,6 +5,19 @@ Stand: 25.12.2026 (aktualisiert; ursprünglich 23.12.2026) · Commit `33c07b`
 Alle Punkte mit Nachweis; nicht Nachgewiesenes ist ausdrücklich offen. Eine
 aktuelle Produktionsfreigabe wird durch diese Datei nicht behauptet.
 
+## Stand 26.12.2026 (Qualitaetsrunde nach Gesamtaudit)
+
+Bearbeitet auf Branch `fix/qualitaet-2026-12-26` (Basis `e10865b`, Merge von PR #6).
+Umgesetzt und mit Tests belegt (Details in `docs/WWP-CHANGELOG-FIXES.md` und
+`docs/FEHLERBEHEBUNG-GESAMTBERICHT.md`): TOTP-Replay-Integrationstests + atomarer
+Fehlversuchszahler; `android/README.md` auf den tatsaechlichen ECDSA/Keystore-Stand;
+Offsite-Sicherung (verschluesselt, S3-kompatibel, Status „nicht konfiguriert“ ohne
+Konfiguration, Verifikation per Ruecklesen); Migration 017 (veraltete offene
+Freigaben). Weiterhin offen und hiernach unveraendert gueltig: Mailpit-SMTP-Test,
+Button-Inventur 52/52 fachlich, OWASP-ZAP-Lauf, Lasttest > 25 Sitzungen, 72-h-Hardware-
+und Geraete-Update-Test, vollstaendiger Docker-Wachbuch-Restore-E2E, Dienstplanung
+DP-003/DP-004 (CI-Nachweis, kein lokaler Voll-Lauf). Keine Produktionsfreigabe.
+
 Priorität: **P0** kritisch (Sicherheitslücke, Datenverlust, Systemausfall) · **P1** hoch · **P2** mittel · **P3** niedrig.
 
 ## Behobene Fehler (in dieser Sitzung gefunden und korrigiert)
