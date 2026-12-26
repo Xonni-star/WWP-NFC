@@ -20,7 +20,8 @@ CI-Job) ist umgesetzt, aber nicht grün nachgewiesen: Der CI-Lauf
   Projektverzeichnis `wwp-docker-test` mit eigenem `.env`).
 - Testkonten und Testdaten synthetisch anlegen; keine echten Personendaten.
 - Vor dem Start prüfen: `docker compose config`, freie Ports, volumen
-  verfügbar, `DMS_STORAGE_DIR`/`BACKUP_DIR` auf persistente Pfade zeigen.
+  verfügbar, `DMS_STORAGE_DIR`/`WACHBUKH_STORAGE_DIR`/`BACKUP_DIR` auf persistente Pfade
+  (`/data/dms`, `/data/wachbuch`, `/data/backups`) zeigen.
 - Die Testinstanz darf nicht auf die Produktion zeigen (Health/Config
   kontrollieren).
 

@@ -1,6 +1,6 @@
 # DMS-Berechtigungskonzept
 
-Stand: 23.12.2026 · Grundsatz: **Die Prüfung ist ausschließlich serverseitig verbindlich.** Was in der Oberfläche ausgeblendet wird, ist nur Komfort – kein Schutz.
+Stand: 26.12.2026 · Grundsatz: **Die Prüfung ist ausschließlich serverseitig verbindlich.** Was in der Oberfläche ausgeblendet wird, ist nur Komfort – kein Schutz.
 
 ## 1. Grundmodell
 Ein Zugriff auf ein Dokument ist erlaubt, wenn **alle** Stufen zustimmen:
@@ -54,12 +54,33 @@ Die Objektakten folgen dem vorhandenen Bereich aus `server/state.js` (`scopeFor`
 | `granted_by`, `granted_at` | wer, wann (nachvollziehbar) |
 
 Nur `management` vergibt diese Berechtigungen; jede Vergabe wird protokolliert.
+Verwaltung über die API: `GET /api/dms/permissions` (Liste), `POST /api/dms/permissions`
+(erteilen: `userId` plus optional `employeeId` **oder** `siteId`, Flags `canView`/`canEdit`/`canApprove`),
+`PATCH /api/dms/permissions/:id` (Flags ändern) und `DELETE /api/dms/permissions/:id` (widerrufen).
+Jede Änderung prüft `canAdminister` (nur `management`) serverseitig und schreibt
+einen `dms_audit`-Eintrag (`permission_grant`/`permission_change`/`permission_revoke`).
+In der Oberfläche steht der Tab „Berechtigungen" im DMS für die Geschäftsführung bereit.
 
 ## 5. Vertrauliche Dokumente
 Ein Dokument trägt eine Vertraulichkeitsstufe:
 `normal` → `intern` → `vertraulich` (Personal) → `streng-vertraulich` (Bewerbung, Gesundheitsdaten).
 
-Ab `vertraulich` gilt zusätzlich zu allen Rollenregeln: Es braucht eine `dms_permissions`-Freigabe mit `can_view` für genau diesen Bereich – **auch für Administrator und Geschäftsführung** wird die Einsicht protokolliert.
+Ab `vertraulich` gilt zusätzlich zu allen Rollenregeln: Es braucht eine `dms_permissions`-Freigabe mit `can_view` für genau diesen Bereich – **auch für Administrator und Geschäftsführung** (keine Rollenausnahme). Jede Einsicht wird protokolliert.
+
+## 5a. Ordner (`dms_folders.scope`)
+- `scope = 'allgemein'`: für alle Mitarbeiterrollen sichtbar; anlegen/verwalten nur Vollrollen (`management`, `admin`, `dispatcher`).
+- `scope = <Objekt-ID>`: nur Benutzer mit diesem Objekt im Objektbereich (eigene `site_ids` + aktive Vertretungen) sehen den Ordner; Objektleitung verwaltet nur Ordner des eigenen Objektbereichs.
+- Mitarbeiter sehen keine Ordnerliste. Ordnerzähler (Dokumente/Unterordner) berücksichtigen nur sichtbare Dokumente und sichtbare Unterordner; verborgene Ordner verraten keine IDs oder Zahlen.
+- Dokumente in einen Ordner legen: Objektleitung nur in Ordner des eigenen Objektbereichs; `GET /api/dms/documents?folderId=…` liefert nur Dokumente, die der Benutzer auch sehen darf.
+
+## 5b. Freigabe und Versionen
+- Ein Freigabevorgang (`dms_approvals.version_no`) ist an genau die Version gebunden, die eingereicht wurde.
+- Wird während einer offenen Freigabe eine neue Version hochgeladen, wird der offene Antrag als `veraltet` geschlossen (Audit `approval_stale`); er kann nie die neue Version freigeben.
+- Eine Entscheidung zu einem Antrag, dessen Version nicht mehr die aktuelle ist, antwortet mit **HTTP 409** und schließt den Antrag als `veraltet`.
+- Einreichung und Entscheidung laufen in je einer Transaktion mit Zeilensperre (`FOR UPDATE`); eine Entscheidung gilt genau einmal.
+
+## 5c. Aufbewahrung / endgültige Löschung
+`dms_settings.aufbewahrung_tage` und `canPurge()` (nur Geschäftsführung) sind als Eckpunkte vorhanden; eine automatische oder manuelle Aufbewahrungs-/Löschfunktion ist im Produkt **noch nicht aktiv** und wird nicht als verfügbar dargestellt.
 
 ## 6. Was ausdrücklich verhindert wird
 | Angriff | Gegenmaßnahme |

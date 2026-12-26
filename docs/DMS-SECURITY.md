@@ -29,7 +29,7 @@ Alle schreibenden DMS-Routen verlangen `X-CSRF-Token` und prüfen den Origin (`r
 - Serverseitig in jeder Route; Liste, Suche, Details, Download, Vorschau, Version, Freigabe und Audit nutzen dieselbe Prüffunktion `canAccessDocument`.
 - Abweichende oder fremde IDs ergeben **immer 404** – die Existenz eines Dokuments wird nicht verraten.
 - Suche filtert bereits in SQL nach dem Bereich und prüft danach jedes Ergebnis erneut.
-- Vertrauliche Dokumente: zusätzliche Freigabe in `dms_permissions`, auch für Administratoren.
+- Vertrauliche Dokumente: zusätzliche Freigabe in `dms_permissions` – für alle Rollen inklusive Administrator und Geschäftsführung (keine Rollenausnahme).
 - Eigengenehmigung ausgeschlossen (`submitted_by <> decided_by`).
 
 ## 5. Protokollierung

@@ -239,7 +239,16 @@ function createWachbuchRouter({ pool, requireSession, requireCsrf, requireSameOr
       return res.status(404).json({ error: { code: 'attachment_not_found', message: 'Anhang nicht gefunden' } });
     }
     const storage = require('./storage');
-    await storage.sendAttachment(res, attachment);
+    try {
+      // sendAttachment prueft die Datei gegen die gespeicherte SHA-256-Pruefsumme.
+      await storage.sendAttachment(res, attachment);
+    } catch (error) {
+      if (error.code === 'attachment_integrity') {
+        await appendAuditSafe(pool, { user, action: 'attachment_integrity_failed', entity_type: 'attachment', entity_id: attachment.id, result: 'error', detail: { sha256: attachment.sha256 } });
+        return res.status(500).json({ error: { code: 'attachment_integrity', message: 'Anhang beschädigt – Prüfsumme stimmt nicht' } });
+      }
+      throw error;
+    }
   }));
 
   // --- Audit -------------------------------------------------------------
@@ -268,7 +277,8 @@ function createWachbuchRouter({ pool, requireSession, requireCsrf, requireSameOr
     if (!['management', 'admin'].includes(user.role)) {
       return res.status(403).json({ error: { code: 'forbidden', message: 'Keine Berechtigung für die Integritätsprüfung' } });
     }
-    const result = await verifyAudit(pool, { limit: req.body?.limit || 1000 });
+    // Ohne limit wird die vollstaendige Kette geprueft (Standard).
+    const result = await verifyAudit(pool, { limit: req.body?.limit ?? req.query?.limit ?? null });
     res.json(result);
   }));
 

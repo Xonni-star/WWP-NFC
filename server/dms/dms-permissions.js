@@ -72,10 +72,13 @@ function canAccessDocument(user, document, scope, permissions, kind = 'view') {
     return { ok: false, reason: 'Keine Berechtigung' };
   }
 
-  // Vertrauliche Dokumente: zusaetzlich ausdrueckliche Freigabe.
+  // Vertrauliche Dokumente: zusaetzlich ausdrueckliche Freigabe - fuer ALLE
+  // Rollen, auch fuer Geschaeftsfuehrung/Administration (docs/DMS-PERMISSIONS.md:
+  // "auch fuer Administrator und Geschaeftsfuehrung"). Es gibt keine stille
+  // Rollenausnahme; die Einsicht wird in jedem Fall protokolliert.
   if (confidential && !hasPermission(permissions, user.id, {
     employeeId: document.employee_id, siteId: document.site_id, kind: 'view'
-  }) && user.role !== 'management') {
+  })) {
     return { ok: false, reason: 'Vertrauliches Dokument – keine Freigabe' };
   }
 
@@ -96,5 +99,42 @@ function canAccessDocument(user, document, scope, permissions, kind = 'view') {
   return { ok: true };
 }
 
+// Version wiederherstellen: laut Rollentabelle nur management und admin.
+function canRestoreVersion(role) { return ['management', 'admin'].includes(role); }
+
+// --- Ordnerbereiche (dms_folders.scope) -----------------------------------
+// scope = 'allgemein' (fuer alle Mitarbeiterrollen sichtbar) oder eine
+// Objekt-ID. Vollrollen sehen/verwalten alle Ordner; eine Objektleitung nur
+// Ordner ihres Objektbereichs (plus 'allgemein' lesend). Mitarbeiter sehen
+// keine Ordner.
+function folderScope(folder) { return (folder && folder.scope) || 'allgemein'; }
+
+function canSeeFolder(user, scope, folder) {
+  if (user.role === 'employee') return false;
+  if (scope.full) return true;
+  if (user.role !== 'site_lead') return false;
+  const value = folderScope(folder);
+  return value === 'allgemein' || (scope.siteIds || []).includes(value);
+}
+
+function canManageFolder(user, scope, folder) {
+  if (!canManageDocuments(user.role)) return false;
+  if (scope.full) return true;
+  if (user.role !== 'site_lead') return false;
+  const value = folderScope(folder);
+  return value !== 'allgemein' && (scope.siteIds || []).includes(value);
+}
+
+// Darf ein Dokument in diesen Ordner gelegt werden? Vollrollen: jeder sichtbare
+// Ordner; Objektleitung: nur Ordner des eigenen Objektbereichs.
+function canAssignToFolder(user, scope, folder) {
+  if (!folder) return true;
+  if (scope.full) return true;
+  if (user.role !== 'site_lead') return false;
+  const value = folderScope(folder);
+  return value !== 'allgemein' && (scope.siteIds || []).includes(value);
+}
+
 module.exports = { canManageDocuments, canArchiveOrDelete, canPurge, canAdminister,
-  canSeePersonalFile, canSeeSiteFile, hasPermission, canAccessDocument };
+  canSeePersonalFile, canSeeSiteFile, hasPermission, canAccessDocument,
+  canRestoreVersion, canSeeFolder, canManageFolder, canAssignToFolder, folderScope };

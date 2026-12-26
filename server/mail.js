@@ -115,12 +115,28 @@ function matrixPdf(employee, state, monthKey) {
   return done;
 }
 
+// Empfaenger der Monatsmatrix: Grundzuweisung (e.sites) oder eine befristete
+// Zuweisung, die den Monat beruehrt (from <= Monatsende und to >= Monatsanfang),
+// oder eine Dienstzuweisung in genau diesem Monat am Objekt. Abgelaufene
+// befristete Zuweisungen (to vor dem Monat) begruenden keinen Versand; jede
+// Adresse wird nur einmal angeschrieben (Gross-/Kleinschreibung egal).
 function recipientsFor(state, siteIds, monthKey) {
-  return state.employees.filter(e => e.status !== 'Archiviert' && e.email).filter(e =>
+  const monthStart = `${monthKey}-01`;
+  const [year, month] = String(monthKey).split('-').map(Number);
+  const monthEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  const candidates = state.employees.filter(e => e.status !== 'Archiviert' && e.email).filter(e =>
     (e.sites || []).some(id => siteIds.includes(id)) ||
-    (e.tempAssignments || []).some(t => siteIds.includes(t.siteId)) ||
+    (e.tempAssignments || []).some(t => t && t.siteId && t.from && t.to
+      && siteIds.includes(t.siteId) && t.from <= monthEnd && t.to >= monthStart) ||
     state.shifts.some(s => s.employeeId === e.id && siteIds.includes(s.siteId) && s.date.startsWith(monthKey))
   );
+  const seen = new Set();
+  return candidates.filter(e => {
+    const key = String(e.email).trim().toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 async function sendMatrices(pool, state, options) {

@@ -113,22 +113,80 @@ function verifyEntry(row) {
   return sha256(JSON.stringify(payload)) === row.hash;
 }
 
-async function verifyAudit(pool, { limit = 1000 } = {}) {
-  const max = Math.min(Math.max(Number(limit) || 1000, 1), 5000);
-  const { rows } = await pool.query(
-    `SELECT id, at, actor_id, action, entity_type, entity_id, result, reason, detail,
-           prev_hash, hash, before_hash, after_hash
-     FROM wachbuch_audit ORDER BY id ASC LIMIT $1`,
-    [max]
-  );
-  let previous = EMPTY_HASH;
-  const errors = [];
-  for (const row of rows) {
-    if (row.prev_hash !== previous) errors.push({ id: row.id, reason: 'prev_hash weicht ab' });
-    if (!verifyEntry(row)) errors.push({ id: row.id, reason: 'hash stimmt nicht' });
-    previous = row.hash;
+// Prueft die Hash-Kette des Wachbuch-Audits. Standardmaessig wird die
+// VOLLSTAENDIGE Kette sequenziell in Seiten (Keyset-Pagination ueber id,
+// REPEATABLE-READ-Snapshot) geprueft - unabhaengig von der Gesamtzahl, mit
+// begrenztem Speicher pro Seite. Am Ende wird der gespeicherte letzte Hash in
+// wachbuch_audit_state gegen den tatsaechlich letzten Eintrag geprueft.
+// Ein explizites `limit` prueft nur die ersten N Eintraege; ein solcher
+// Teillauf meldet NIE `ok: true`, sondern `complete: false`/`partial: true`.
+async function verifyAudit(pool, { limit = null, batchSize = 500 } = {}) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const total = Number((await client.query('SELECT count(*)::int AS n FROM wachbuch_audit')).rows[0].n);
+    const hasLimit = limit !== null && limit !== undefined && limit !== '';
+    const cap = hasLimit ? Math.min(Math.max(Number(limit) || 0, 0), total) : total;
+    let previous = EMPTY_HASH;
+    let lastId = 0;
+    let checked = 0;
+    let lastHash = EMPTY_HASH;
+    const errors = [];
+    while (checked < cap) {
+      const pageSize = Math.min(Math.max(Number(batchSize) || 500, 1), cap - checked);
+      const { rows } = await client.query(
+        `SELECT id, at, actor_id, action, entity_type, entity_id, result, reason, detail,
+                prev_hash, hash, before_hash, after_hash
+         FROM wachbuch_audit
+         WHERE id > $1
+         ORDER BY id ASC
+         LIMIT $2`,
+        [lastId, pageSize]
+      );
+      if (!rows.length) break;
+      for (const row of rows) {
+        const prevMismatch = row.prev_hash !== previous;
+        const hashMismatch = !verifyEntry(row);
+        if ((prevMismatch || hashMismatch) && errors.length < 20) {
+          errors.push({ id: row.id, reason: prevMismatch ? 'prev_hash weicht ab' : 'hash stimmt nicht' });
+        }
+        previous = row.hash;
+        lastHash = row.hash;
+        lastId = row.id;
+        checked += 1;
+      }
+    }
+    const complete = checked === total;
+    // Zustandshash: nur eindeutig pruefbar, wenn die ganze Kette geprueft wurde.
+    let stateOk = null;
+    if (complete) {
+      const stateRow = (await client.query('SELECT last_hash FROM wachbuch_audit_state WHERE id = 1')).rows[0];
+      const stored = stateRow?.last_hash || null;
+      const expected = total === 0 ? EMPTY_HASH : lastHash;
+      stateOk = stored === expected;
+      if (!stateOk && errors.length < 20) {
+        errors.push({ id: null, reason: 'wachbuch_audit_state.last_hash stimmt nicht mit dem letzten Eintrag ueberein' });
+      }
+    }
+    await client.query('COMMIT');
+    const ok = complete && errors.length === 0 && stateOk !== false;
+    return {
+      ok,
+      complete,
+      partial: !complete,
+      checked,
+      total,
+      stateHashChecked: stateOk !== null,
+      stateHashOk: stateOk,
+      firstInvalid: errors[0] || null,
+      errors
+    };
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
   }
-  return { ok: errors.length === 0, checked: rows.length, firstInvalid: errors[0] || null, errors: errors.slice(0, 20) };
 }
 
 module.exports = { appendAudit, appendAuditSafe, verifyAudit, stableStringify, sha256, EMPTY_HASH };
