@@ -127,7 +127,13 @@
   `state-save-failure-report` 3/3, `dms-permissions-folder-scope` 12/12,
   `time-tracking-corrections-timezone` 11/11, `wachbuch-audit-integrity` 9/9,
   `backup-gunzip-limit` 2/2 — alle grün.
-- Docker-Integration/Browser-Suite/Android/CI: siehe CI-Lauf (unten ergänzt).
+- CI-Lauf **51997474459** (Pull Request #6, Commit `4019ff2`, Branch
+  `fix/gesamtaudit-2026-12-26`): **9/9 Jobs grün** — Backend tests and syntax,
+  DMS-Audit-Hardening, DMS-Audit P4, Docker-Compose-Integration (Neustart/Persistenz/
+  Restore, mit read-only-Prod-Override), Browser-Tests (Webverwaltung),
+  Backup-/Restore-Integration (DMS-Dateien), Android unit tests and debug build,
+  Android release build, Documentation consistency. Der Backend-Job enthält die
+  12 Wachbuch-Sicherheitstests (Postgres-Service, Owner-URL) und alle neuen Tests.
 - Nicht ausgeführt (Gründe): echte Android-Gerätetests/Emulatorlauf (kein Gerät/Emulator in
   dieser Runde), echter Mailpit-Integrationstest (nur über CI-/Compose-Profil möglich,
   nicht Teil der bestehenden 9 CI-Jobs), manuelle Browserprüfung der neuen DMS-UI
