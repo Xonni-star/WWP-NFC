@@ -551,10 +551,12 @@
 
   async function verifyAudit() {
     try {
-      const verify = await api('POST', '/api/wachbuch/audit/verify', { limit: 1000 });
+      // Vollstaendige Kettenpruefung (kein limit): prueft alle Eintraege und
+      // den gespeicherten Zustandshash.
+      const verify = await api('POST', '/api/wachbuch/audit/verify', {});
       state.audit = { ...(state.audit || {}), verify };
       renderAll();
-      toast(verify.ok ? 'Audit-Kette ist gültig.' : 'Audit-Prüfung findet Fehler.');
+      toast(verify.ok ? 'Audit-Kette ist gültig.' : (verify.partial ? 'Audit-Prüfung unvollständig (Teilbereich).' : 'Audit-Prüfung findet Fehler.'));
     } catch (error) {
       toast(error.message, true);
     }

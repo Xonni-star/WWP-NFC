@@ -87,6 +87,16 @@ async function removeAttachment(storageName) {
 async function sendAttachment(res, row, { inline = null } = {}) {
   const target = targetPath(row.storage_name);
   const stat = await fsp.stat(target);
+  // Integritaetspruefung: die Datei muss exakt zur gespeicherten SHA-256-
+  // Pruefsumme passen. Beschaedigte/veraenderte Dateien werden nicht
+  // ausgeliefert (Fehler mit code attachment_integrity).
+  const buffer = await fsp.readFile(target);
+  const actualSha = sha256(buffer);
+  if (!row.sha256 || actualSha !== row.sha256) {
+    const error = new Error('Anhang beschädigt – Prüfsumme stimmt nicht');
+    error.code = 'attachment_integrity';
+    throw error;
+  }
   const inlineImage = row.mime_type?.startsWith('image/');
   const disposition = inline !== null ? inline : inlineImage;
   const asciiName = row.original_name.replace(/[\r\n"\\]/g, '_').slice(0, 200);
@@ -95,12 +105,7 @@ async function sendAttachment(res, row, { inline = null } = {}) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('Content-Disposition', `${disposition ? 'inline' : 'attachment'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
-  return new Promise((resolve, reject) => {
-    const stream = fs.createReadStream(target);
-    stream.on('error', reject);
-    stream.on('open', resolve);
-    stream.pipe(res);
-  });
+  res.end(buffer);
 }
 
 module.exports = { storageDir, storeAttachment, removeAttachment, sendAttachment, detectMime, targetPath };

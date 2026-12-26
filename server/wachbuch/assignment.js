@@ -203,11 +203,15 @@ async function ensureAssignment(pool, { employeeId, siteId, source, validFrom, v
       superseded = current;
     }
     const id = `wa-${crypto.randomUUID()}`;
+    // Eine bereits abgelaufene Zuweisung (valid_to vor heute) wird sofort als
+    // 'expired' angelegt und erscheint nicht erneut als aktiver Snapshot.
+    // Der Datensatz bleibt historisch erhalten (Status expired, nicht geloescht).
+    const initialStatus = to && to < berlinDate(new Date()) ? 'expired' : 'active';
     await client.query(
       `INSERT INTO wachbuch_object_assignments
         (id, employee_id, site_id, source, valid_from, valid_to, status, reason, created_by, supersedes_id)
-       VALUES ($1,$2,$3,$4,$5,$6,'active',$7,$8,$9)`,
-      [id, employeeId, siteId, source, from, to, reason, actorId, superseded?.id || null]
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [id, employeeId, siteId, source, from, to, initialStatus, reason, actorId, superseded?.id || null]
     );
     await client.query(
       `INSERT INTO wachbuch_assignment_changes
