@@ -40,7 +40,11 @@ let migrationsOk = true;
 for (const name of fs.readdirSync(migrationDir).filter((n) => /^\d+.*\.sql$/.test(n))) {
   const sql = fs.readFileSync(path.join(migrationDir, name), 'utf8');
   if (ALLOWED_DESTRUCTIVE.has(name)) continue;
-  if (/\b(DROP\s+TABLE|DROP\s+COLUMN|TRUNCATE)\b/i.test(sql)) {
+  // Kommentare entfernen und TRUNCATE nur als eigenständige Anweisung
+  // werten: `BEFORE TRUNCATE ON ...` (Schutz-Trigger) und der Trigger-Name
+  // `..._no_truncate` sind keine destruktiven Anweisungen.
+  const sqlNoComments = sql.replace(/--[^\n]*/g, '');
+  if (/\b(DROP\s+TABLE|DROP\s+COLUMN)\b/i.test(sqlNoComments) || /^\s*TRUNCATE\b/im.test(sqlNoComments)) {
     console.log(`- migration ${name} ... FAILED (destructive statement)`);
     migrationsOk = false;
   }
