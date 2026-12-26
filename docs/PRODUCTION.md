@@ -203,3 +203,64 @@ Restore-Test auf einer Kopie/Testinstanz durchführen.
 - Docker-Stack/Container-Integration ist in dieser Runde nicht ausgeführt
   (kein Daemon-/Rechtezugriff); der aktive Betrieb läuft per systemd. Eine
   Produktionsfreigabe wird durch diese Bedienungsanleitung nicht behauptet.
+
+## 9. Datenbankrollen (Least Privilege)
+
+Für den Normalbetrieb sollten zwei getrennte Rollen verwendet werden (Details:
+`docs/DMS-SECURITY.md` §5.1, `docs/DMS-DATABASE.md`):
+
+- **Migrationsrolle** (`MIGRATION_DATABASE_URL`): Eigentümerin von Schema/Tabellen
+  (inkl. `dms_audit`/Sequenz), führt Migrationen aus; kein Anwendungskonto.
+- **Laufzeitrolle** (`DATABASE_URL`): nur DML auf den Fachtabellen und
+  `INSERT`/`SELECT` auf `dms_audit`/`wachbuch_audit`; **kein** `UPDATE`/`DELETE`/
+  `TRUNCATE`/`setval` auf Audit-Tabellen, kein Superuser, keine Mitgliedschaft in
+  einer Superuser-Rolle.
+
+Fehlt `MIGRATION_DATABASE_URL`, startet die App im Ein-Rollen-Modus und meldet im
+Log ausdrücklich „Eine Rolle fuer Migration und Laufzeit konfiguriert –
+Least-Privilege-Trennung nicht aktiv“. Dieser Betrieb ist **nicht** Least-Privilege.
+
+Sichere Umstellung einer bestehenden Ein-Rollen-Installation (ohne Datenverlust):
+
+1. Vollbackup (Admin-Backup inkl. Dateien) erstellen und Restore-Test auf einer Kopie.
+2. Neue Rollen anlegen (Passwörter generieren, nicht in Doku/Commit):
+   ```sql
+   CREATE ROLE wwp_migrate LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+   CREATE ROLE wwp_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+   ALTER DATABASE wachtwerk OWNER TO wwp_migrate;
+   ALTER SCHEMA public OWNER TO wwp_migrate;
+   -- Eigentum vorhandener Objekte an die Migrationsrolle übertragen:
+   REASSIGN OWNED BY <alte_rolle> TO wwp_migrate;
+   GRANT USAGE ON SCHEMA public TO wwp_runtime;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO wwp_runtime;
+   REVOKE UPDATE, DELETE, TRUNCATE ON dms_audit, wachbuch_audit FROM wwp_runtime;
+   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO wwp_runtime;
+   REVOKE UPDATE ON SEQUENCE dms_audit_id_seq FROM wwp_runtime;
+   ```
+   (Für neue Tabellen später `ALTER DEFAULT PRIVILEGES FOR ROLE wwp_migrate IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO wwp_runtime;` setzen.)
+3. `MIGRATION_DATABASE_URL` (Migrationsrolle) und `DATABASE_URL` (Laufzeitrolle)
+   in der Env-Datei setzen, Dienst neu starten.
+4. Startprotokoll prüfen (keine Single-Role-Warnung, Trennung bestätigt),
+   Health-Check, Login, Beispiel-Upload/-Download, Audit-Eintrag vorhanden.
+5. Bei Fehlschlag: alte Env wiederherstellen (Rückrollpunkt ist das Backup).
+
+## 10. Offsite-Zweitkopie (Status: nicht konfiguriert)
+
+Eine räumlich/technisch getrennte zweite Kopie ist **nicht eingerichtet** und wird
+nirgends als erfolgreich gemeldet – es gibt bewusst keine eingebaute
+Übertragungsfunktion mit fest verdrahteten Zugangsdaten. Erforderliche Konfiguration
+beim Betreiber:
+
+- getrenntes Ziel (anderer Server/Provider, Object Storage mit Versionierung oder
+  verschlüsseltes Wechselmedium); Schreibzugriff nur für das Backup-Konto.
+- Verschlüsselung vor der Übertragung, z. B. `restic`/`rclone crypt` oder
+  `gpg --encrypt`; Schlüssel NICHT auf demselben Host wie das Backup.
+- täglicher Lauf nach dem verifizierten Backup (z. B. Cron/systemd-Timer):
+  Vollbackup (DB + `/data/dms` + `/data/wachbuch` + `/data/backups`) zum Ziel
+  kopieren, Prüfsummen dort verifizieren (`sha256sum -c`), Exit-Code != 0 bei
+  jedem Fehler (dann Alarm/Monitoring auslösen), mindestens monatlich ein
+  Restore-Test auf einer Testinstanz.
+- Statusprüfung: der Übertragungslauf schreibt ein Ergebnisprotokoll
+  (Zeitpunkt, Dateiname, SHA-256, Ziel, OK/FEHLER); ein fehlender oder
+  fehlgeschlagener Lauf darf nicht als Erfolg gewertet werden. Bis zur
+  Einrichtung gilt die Offsite-Kopie als **offen** (siehe Risikoliste).

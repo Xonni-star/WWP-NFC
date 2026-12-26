@@ -27,6 +27,29 @@ const crypto = require('crypto');
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(__dirname, '..', 'backups');
 const RETENTION_DAYS = Number(process.env.BACKUP_RETENTION_DAYS || 7);
 const FORMAT = 'wwp-db-backup-v1';
+// Obergrenze fuer die ENTPACKTE Groesse eines Backups (Schutz vor
+// gzip-Bomben: eine kleine komprimierte Datei kann entpackt sehr gross werden).
+// Standard 1024 MB, ueber BACKUP_MAX_UNCOMPRESSED_MB anpassbar; 0/ungueltig
+// faellt auf den Standard zurueck.
+const MAX_UNCOMPRESSED_BYTES = (() => {
+  const mb = Number(process.env.BACKUP_MAX_UNCOMPRESSED_MB || 1024);
+  return (Number.isFinite(mb) && mb > 0 ? mb : 1024) * 1024 * 1024;
+})();
+
+// Entpackt gzip-JSON mit harter Ausgabegrenze. Wirft bei Ueberschreitung einen
+// Fehler mit code 'backup_too_large' - der Aufrufer behandelt ihn kontrolliert.
+function gunzipBackup(buffer) {
+  try {
+    return zlib.gunzipSync(buffer, { maxOutputLength: MAX_UNCOMPRESSED_BYTES });
+  } catch (error) {
+    if (error && (error.code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError)) {
+      const tooLarge = new Error(`Backup ist entpackt zu groß (max. ${Math.round(MAX_UNCOMPRESSED_BYTES / 1024 / 1024)} MB).`);
+      tooLarge.code = 'backup_too_large';
+      throw tooLarge;
+    }
+    throw error;
+  }
+}
 
 // Tabellen, die beim Einspielen NICHT ueberschrieben werden duerfen: die
 // laufende Anmeldung und das Migrationsprotokoll gehoeren zur Installation.
@@ -367,9 +390,10 @@ function readBackup(name) {
   if (!fs.existsSync(file)) return null;
   const buffer = fs.readFileSync(file);
   try {
-    return { buffer, dump: JSON.parse(zlib.gunzipSync(buffer)) };
-  } catch (_) {
-    return null; // kaputte Backup-Datei wird nicht als Backup interpretiert
+    return { buffer, dump: JSON.parse(gunzipBackup(buffer)) };
+  } catch (error) {
+    if (error && error.code === 'backup_too_large') console.error('Backup gelesen:', error.message);
+    return null; // kaputte/uebergrosse Backup-Datei wird nicht als Backup interpretiert
   }
 }
 
@@ -383,8 +407,9 @@ function saveUploadedBackup(buffer) {
   if (buffer.length > 200 * 1024 * 1024) throw new Error('Datei ist zu groß (max. 200 MB).');
   let dump;
   try {
-    dump = JSON.parse(zlib.gunzipSync(buffer));
-  } catch (_) {
+    dump = JSON.parse(gunzipBackup(buffer));
+  } catch (error) {
+    if (error && error.code === 'backup_too_large') throw error;
     throw new Error('Datei ist kein gültiges gzip-JSON-Backup.');
   }
   if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {

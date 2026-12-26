@@ -5,6 +5,16 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### Gesamtaudit: Sicherheit, Berechtigungen, Datenintegrität (26.12.2026)
+- Wachbuch-Ablage in Docker persistent (`WACHBUKH_STORAGE_DIR=/data/wachbuch` auf `wwp_data`, read-only bleibt); Backup nutzt denselben Pfad.
+- Objektbereich (Objektleitung): nur Grundzuweisung oder am Stichtag gültige befristete Zuweisung; historische Dienste/abgelaufene Zuweisungen begründen keinen Zugriff mehr; gemeinsame Logik für DMS (`scopedSiteIdsFor`).
+- `PATCH /api/state`: fehlgeschlagene Zeilen werden nicht mehr verschluckt – Rollback + HTTP 422 mit Details; FK-geschützte Löschungen als Warnung.
+- DMS: Ordner-Sichtbarkeit und `dms_folders.scope` durchgesetzt (inkl. Verschieben), Zähler nur sichtbarer Inhalte, Ordnerfilter; Berechtigungsverwaltung (API + UI-Tab, nur Geschäftsführung, protokolliert); vertrauliche Dokumente ohne Rollenausnahme; Freigaben versionsgebunden und atomar (409/`veraltet`); Versionswiederherstellung nur management/admin; Fristen mit `LEAST(laeuft_ab, vertrag_bis)`; Admin-Audit ohne globale Einträge; Aufbewahrung als „nicht aktiv“ dokumentiert.
+- Zeiterfassung: `POST /corrections` rechnet lokale Zeit in Europe/Berlin DST-sicher nach UTC (422 bei nicht existierender/mehrdeutiger Uhrzeit); Entscheidungen und Zeitkonten transaktional (FOR UPDATE, Doppelbuchung 409); `sync/pending` klar als nicht implementiert dokumentiert (501).
+- Wachbuch: Download prüft SHA-256 und protokolliert Integritätsfehler; `verifyAudit` prüft die vollständige Kette in Seiten und den Zustandshash (Teilprüfung nie `ok:true`); abgelaufene Zuordnungen werden sofort als `expired` angelegt.
+- Backup: Entpackgrenze gegen gzip-Bomben (`BACKUP_MAX_UNCOMPRESSED_MB`, Standard 1024 MB, `backup_too_large`); Offsite-Konfiguration dokumentiert, Status „nicht konfiguriert“.
+- CSV-Export: Formel-Injection-Schutz (führendes Apostroph bei =,+,-,@). Dokumentation: PRODUCTION §9 Rollen/§10 Offsite; Bericht `docs/FEHLERBEHEBUNG-GESAMTBERICHT.md`.
+
 ### CI: Postgres-Testpasswort im Backend-Job (26.12.2026)
 - `46fa55e` richtete im Backend-Job eine Postgres-Service-Datenbank ein, schrieb in `WWP_SECURITY_OWNER_DATABASE_URL` aber einen Platzhalter (`***`) statt des Passworts; der Job scheiterte mit „password authentication failed for user postgres“.
 - `48f24b1` setzt das echte CI-Testpasswort (`postgres`/`postgres`, nur Service-DB im CI). Nachweis: CI-Lauf 51981875890, **9/9 Jobs grün** (Backend, DMS-Audit-Hardening, DMS-Audit P4, Docker-Compose, Browser-Tests, Backup/Restore, Android Unit+Debug, Documentation consistency, Android Release).
