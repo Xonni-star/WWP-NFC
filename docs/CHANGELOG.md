@@ -5,6 +5,11 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### CI: Postgres-Testpasswort im Backend-Job (26.12.2026)
+- `46fa55e` richtete im Backend-Job eine Postgres-Service-Datenbank ein, schrieb in `WWP_SECURITY_OWNER_DATABASE_URL` aber einen Platzhalter (`***`) statt des Passworts; der Job scheiterte mit „password authentication failed for user postgres“.
+- `48f24b1` setzt das echte CI-Testpasswort (`postgres`/`postgres`, nur Service-DB im CI). Nachweis: CI-Lauf 51981875890, **9/9 Jobs grün** (Backend, DMS-Audit-Hardening, DMS-Audit P4, Docker-Compose, Browser-Tests, Backup/Restore, Android Unit+Debug, Documentation consistency, Android Release).
+- Deploy des Stands auf `.de/apleona` und der Demo: `docs/DEPLOY-2026-12-26-GITHUB-UPDATES.md`.
+
 ### Key Attestation: einheitliche Registrierungs-Challenge
 - Der Server speichert die Attestation-Challenge, mit der der Android-Keystore-
   Schlüssel erzeugt wird, und prüft sie bytegenau – keine zweite, abweichende
