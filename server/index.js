@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { readState, filterStateForUser, applyStatePatch, stripSecrets, scopeFor } = require('./state');
+const offsite = require('./backup-offsite');
 const { sendMatrices, sendTestMail, smtpConfig } = require('./mail');
 const { getServerSettings, saveServerSettings } = require('./settings');
 const { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, RETENTION_DAYS, recoverInterruptedRestore } = require('./backup');
@@ -324,7 +325,7 @@ app.get('/api/admin/settings', requireSession(true), async (req, res, next) => {
   try {
     if (!['admin', 'management'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
     const settings = await getServerSettings(pool, false);
-    res.json({ settings: { ...settings, effectivePublicUrl: settings.publicUrl || process.env.PUBLIC_ORIGIN || '', smtpConfigured: Boolean(smtpConfig({ ...settings, smtpPass: '' })) } });
+    res.json({ settings: { ...settings, effectivePublicUrl: settings.publicUrl || process.env.PUBLIC_ORIGIN || '', smtpConfigured: Boolean(smtpConfig({ ...settings, smtpPass: '' })) }, offsite: offsite.configStatus() });
   } catch (err) { next(err); }
 });
 
@@ -462,6 +463,28 @@ app.post('/api/admin/backup/:name/restore', requireSession(true), requireCsrf, r
     await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
       [`restore-${Date.now()}`, JSON.stringify({ kind: 'backup_restored', user: req.session.email, name: req.params.name, rows: result.restored })]);
     res.json({ ok: true, restored: result.restored, safetyBackup: result.safetyBackup });
+  } catch (err) { next(err); }
+});
+
+// --- Externe Offsite-Sicherung (verschluesselter Upload, S3-kompatibel) ---
+app.get('/api/admin/backup/offsite/status', requireSession(true), async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    res.json({ configuration: offsite.configStatus(), runs: await offsite.recentRuns(pool) });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/admin/backup/offsite/run', requireSession(true), requireCsrf, requireSameOrigin, async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    const result = await offsite.createAndUploadOffsiteBackup(pool);
+    if (result.status === 'ok') {
+      await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
+        [`offsite-${Date.now()}`, JSON.stringify({ kind: 'offsite_backup_ok', user: req.session.email, objectKey: result.objectKey, sha256: result.sha256 })]);
+      return res.status(201).json(result);
+    }
+    if (result.status === 'not_configured') return res.status(503).json(result);
+    return res.status(502).json(result);
   } catch (err) { next(err); }
 });
 
