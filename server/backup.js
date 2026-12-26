@@ -49,6 +49,40 @@ function dmsStorageDir() {
   return path.resolve(process.env.DMS_STORAGE_DIR || path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'dms'));
 }
 
+function wachbuchStorageDir() {
+  return path.resolve(process.env.WACHBUKH_STORAGE_DIR || (process.env.NODE_ENV === 'production'
+    ? path.join(process.env.HOME || '/home/xonni', '.local', 'share', 'wachtwerk', 'wachbuch')
+    : '/tmp/wachbuch-test-storage'));
+}
+
+// Zielpfad einer Wachbuch-Anhangsdatei (gleiche UUID-Struktur, anderer Ordner).
+function wachbuchStorageTarget(storageName) {
+  const name = String(storageName);
+  if (!STORAGE_NAME.test(name)) throw new Error('Ungültiger Dateiname');
+  const target = path.resolve(wachbuchStorageDir(), name.slice(0, 2), name);
+  if (!target.startsWith(wachbuchStorageDir() + path.sep)) throw new Error('Zielpfad ausserhalb der Wachbuch-Ablage');
+  return target;
+}
+
+// Liest alle Dateien der Wachbuch-Ablage. Wie bei DMS wird ein Lesefehler
+// abgelehnt, damit kein unvollständiges Backup entsteht.
+function wachbuchStorageSnapshot() {
+  const dir = wachbuchStorageDir();
+  const files = {};
+  if (!fs.existsSync(dir)) return { dir, files, count: 0 };
+  for (const sub of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!sub.isDirectory() || !/^[0-9a-f]{2}$/.test(sub.name)) continue;
+    const subDir = path.join(dir, sub.name);
+    for (const entry of fs.readdirSync(subDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (entry.name.startsWith('.wwp-restore-tmp-')) continue;
+      const buffer = fs.readFileSync(path.join(subDir, entry.name));
+      files[entry.name] = { sha256: sha256(buffer), content: buffer.toString('base64') };
+    }
+  }
+  return { dir, files, count: Object.keys(files).length };
+}
+
 // Zielpfad einer Datei in der Ablage (gleiche Struktur wie dms-storage.js:
 // Unterordner nach den ersten zwei Zeichen).
 function storageTarget(storageName) {
@@ -131,81 +165,103 @@ function parseDmsEntry(name, entry) {
   if (digest !== entry.sha256) {
     throw new Error(`Prüfsumme stimmt nicht (${name.slice(0, 20)}…) – Datei beschädigt oder manipuliert`);
   }
-  return { name, buffer, sha256: entry.sha256 };
-}
-
-// Vorpruefung des kompletten Backups, BEVOR der Sicherheitsbackup oder die
-// Datenbanktransaktion angefasst wird. Prueft Format, Tabellen, DMS-Dateien
-// (Base64/SHA-256), die deklarierte Dateianzahl und - entscheidend - dass
-// ALLE in der Datenbank referenzierten Dateien im Backup enthalten sind.
-function preflightRestore(dump) {
-  if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {
-    return { ok: false, error: 'Unbekanntes Backup-Format.' };
-  }
-  for (const [table, entry] of Object.entries(dump.tables)) {
-    if (!/^[a-z_][a-z0-9_]*$/.test(table)) return { ok: false, error: `Ungültiger Tabellenname: ${table}` };
-    if (!Array.isArray(entry.rows)) return { ok: false, error: `Ungültige Daten in ${table}.` };
+  return { name, buffer, sha256: entry.sha256, kind: 'dms' };
   }
 
-  const files = dump.dmsFiles;
-  if (files !== undefined && (!files || typeof files !== 'object' || Array.isArray(files))) {
-    return { ok: false, error: 'Ungültige Dokumentdateien im Backup.' };
-  }
-  const entries = files ? Object.entries(files) : [];
-  let parsed;
-  try {
-    parsed = entries.map(([name, entry]) => parseDmsEntry(name, entry));
-  } catch (error) {
-    return { ok: false, error: `Backup-Dokumentdateien unvollständig oder beschädigt: ${error.message}. Es wurde nichts geändert.` };
+  function parseWachbuchEntry(name, entry) {
+    const parsed = parseDmsEntry(name, entry);
+    return { ...parsed, kind: 'wachbuch' };
   }
 
-  // Die deklarierte Anzahl muss mit der tatsahelich gespeicherten Menge
-  // uebereinstimmen - eine manipulierte/kaputte Kopfzeile darf den Restore
-  // nicht als vollstaendig aussehen lassen.
-  if (dump.dmsFileCount !== undefined) {
-    if (!Number.isInteger(dump.dmsFileCount) || dump.dmsFileCount < 0) {
-      return { ok: false, error: 'Backup-Dokumentdateianzahl (dmsFileCount) ist ungültig. Es wurde nichts geändert.' };
+  // Vorpruefung des kompletten Backups, BEVOR der Sicherheitsbackup oder die
+  // Datenbanktransaktion angefasst wird. Prueft Format, Tabellen, DMS- und
+  // Wachbuch-Dateien (Base64/SHA-256), die deklarierten Anzahlen und - entscheidend
+  // - dass ALLE in der Datenbank referenzierten Dateien im Backup liegen.
+  function preflightRestore(dump) {
+    if (!dump || dump.format !== FORMAT || typeof dump.tables !== 'object') {
+      return { ok: false, error: 'Unbekanntes Backup-Format.' };
     }
-    if (dump.dmsFileCount !== parsed.length) {
-      return { ok: false, error: `Backup-Dokumentdateianzahl (dmsFileCount=${dump.dmsFileCount}) stimmt nicht mit den ${parsed.length} vorhandenen Dateien überein. Backup ist unvollständig. Es wurde nichts geändert.` };
+    for (const [table, entry] of Object.entries(dump.tables)) {
+      if (!/^[a-z_][a-z0-9_]*$/.test(table)) return { ok: false, error: `Ungültiger Tabellenname: ${table}` };
+      if (!Array.isArray(entry.rows)) return { ok: false, error: `Ungültige Daten in ${table}.` };
     }
-  }
 
-  // Jede in der Datenbank (auch alter Versionen geloeschter Dokumente)
-  // referenzierte Datei muss im Backup liegen. Sonst waere der Restore
-  // erfolgreich, aber Dokumente waeren danach unlesbar.
-  const versions = dump.tables.dms_document_versions && Array.isArray(dump.tables.dms_document_versions.rows)
-    ? dump.tables.dms_document_versions.rows : [];
-  const referenced = [...new Set(versions.map((row) => row.storage_name).filter(Boolean))];
-  if (files === undefined) {
-    if (referenced.length > 0) {
-      return { ok: false, error: `Backup enthält ${referenced.length} Dokumente mit Dateien, aber keine Dokumentdateien (dmsFiles fehlt). Es wurde nichts geändert.` };
+    const dmsFiles = dump.dmsFiles;
+    const wachbuchFiles = dump.wachbuchFiles;
+    if (dmsFiles !== undefined && (!dmsFiles || typeof dmsFiles !== 'object' || Array.isArray(dmsFiles))) {
+      return { ok: false, error: 'Ungültige Dokumentdateien im Backup.' };
     }
-    return { ok: true, entries: [] };
-  }
-  const present = new Set(parsed.map((entry) => entry.name));
-  const missing = referenced.filter((name) => !present.has(name));
-  if (missing.length) {
-    return { ok: false, error: `Backup unvollständig: ${missing.length} in der Datenbank referenzierte Dokumentdatei(en) fehlen (z. B. ${missing.slice(0, 3).join(', ')}). Es wurde nichts geändert.` };
-  }
-  // Jede Datei muss zur in der Datenbank gespeicherten Prüfsumme passen.
-  // Sonst würde ein Backup mit beschädigtem/manipuliertem Dateiinhalt
-  // wiederhergestellt, obwohl die Datenbank eine andere Prüfsumme führt.
-  const versionShaByStorage = new Map();
-  for (const row of versions) {
-    if (row.storage_name && typeof row.sha256 === 'string') {
-      versionShaByStorage.set(row.storage_name, row.sha256);
+    if (wachbuchFiles !== undefined && (!wachbuchFiles || typeof wachbuchFiles !== 'object' || Array.isArray(wachbuchFiles))) {
+      return { ok: false, error: 'Ungültige Wachbuch-Anhänge im Backup.' };
     }
+
+    let dmsEntries = [];
+    let wachbuchEntries = [];
+    try {
+      dmsEntries = dmsFiles ? Object.entries(dmsFiles).map(([name, entry]) => parseDmsEntry(name, entry)) : [];
+      wachbuchEntries = wachbuchFiles ? Object.entries(wachbuchFiles).map(([name, entry]) => parseWachbuchEntry(name, entry)) : [];
+    } catch (error) {
+      return { ok: false, error: `Backup-Dateien unvollständig oder beschädigt: ${error.message}. Es wurde nichts geändert.` };
+    }
+    dmsEntries.forEach((entry) => { entry.target = storageTarget(entry.name); });
+    wachbuchEntries.forEach((entry) => { entry.target = wachbuchStorageTarget(entry.name); });
+
+    if (dump.dmsFileCount !== undefined) {
+      if (!Number.isInteger(dump.dmsFileCount) || dump.dmsFileCount < 0) {
+        return { ok: false, error: 'Backup-Dokumentdateianzahl (dmsFileCount) ist ungültig. Es wurde nichts geändert.' };
+      }
+      if (dump.dmsFileCount !== dmsEntries.length) {
+        return { ok: false, error: `Backup-Dokumentdateianzahl (dmsFileCount=${dump.dmsFileCount}) stimmt nicht mit den ${dmsEntries.length} vorhandenen Dateien überein. Backup ist unvollständig. Es wurde nichts geändert.` };
+      }
+    }
+    if (dump.wachbuchFileCount !== undefined) {
+      if (!Number.isInteger(dump.wachbuchFileCount) || dump.wachbuchFileCount < 0) {
+        return { ok: false, error: 'Backup-Anhängezahl (wachbuchFileCount) ist ungültig. Es wurde nichts geändert.' };
+      }
+      if (dump.wachbuchFileCount !== wachbuchEntries.length) {
+        return { ok: false, error: `Backup-Anhängezahl (wachbuchFileCount=${dump.wachbuchFileCount}) stimmt nicht mit den ${wachbuchEntries.length} vorhandenen Dateien überein. Backup ist unvollständig. Es wurde nichts geändert.` };
+      }
+    }
+
+    const dmsVersions = dump.tables.dms_document_versions && Array.isArray(dump.tables.dms_document_versions.rows)
+      ? dump.tables.dms_document_versions.rows : [];
+    const dmsReferenced = [...new Set(dmsVersions.map((row) => row.storage_name).filter(Boolean))];
+    const dmsShaByStorage = new Map(dmsVersions.map((row) => [row.storage_name, row.sha256]).filter(([name]) => name));
+    const wachbuchAttachments = dump.tables.wachbuch_attachments && Array.isArray(dump.tables.wachbuch_attachments.rows)
+      ? dump.tables.wachbuch_attachments.rows : [];
+    const wachbuchReferenced = [...new Set(wachbuchAttachments.map((row) => row.storage_name).filter(Boolean))];
+    const wachbuchShaByStorage = new Map(wachbuchAttachments.map((row) => [row.storage_name, row.sha256]).filter(([name]) => name));
+
+    if (dmsFiles === undefined && dmsReferenced.length > 0) {
+      return { ok: false, error: `Backup enthält ${dmsReferenced.length} Dokumente mit Dateien, aber keine Dokumentdateien (dmsFiles fehlt). Es wurde nichts geändert.` };
+    }
+    if (wachbuchFiles === undefined && wachbuchReferenced.length > 0) {
+      return { ok: false, error: `Backup enthält ${wachbuchReferenced.length} Wachbuch-Anhänge, aber keine Dateien (wachbuchFiles fehlt). Es wurde nichts geändert.` };
+    }
+
+    const checkStorage = (entries, referenced, shaByStorage, label) => {
+      const present = new Set(entries.map((entry) => entry.name));
+      const missing = referenced.filter((name) => !present.has(name));
+      if (missing.length) {
+        return { ok: false, error: `Backup unvollständig: ${missing.length} in der Datenbank referenzierte ${label} fehlen (z. B. ${missing.slice(0, 3).join(', ')}). Es wurde nichts geändert.` };
+      }
+      const mismatched = entries.filter((entry) => {
+        const expected = shaByStorage.get(entry.name);
+        return expected && expected !== entry.sha256;
+      });
+      if (mismatched.length) {
+        return { ok: false, error: `Backup beschädigt: ${mismatched.length} ${label} haben eine andere Prüfsumme als in der Datenbank (z. B. ${mismatched.slice(0, 3).map((entry) => entry.name).join(', ')}). Es wurde nichts geändert.` };
+      }
+      return { ok: true };
+    };
+
+    const dmsCheck = checkStorage(dmsEntries, dmsReferenced, dmsShaByStorage, 'Dokumentdatei');
+    if (!dmsCheck.ok) return dmsCheck;
+    const wachbuchCheck = checkStorage(wachbuchEntries, wachbuchReferenced, wachbuchShaByStorage, 'Wachbuch-Anhang');
+    if (!wachbuchCheck.ok) return wachbuchCheck;
+
+    return { ok: true, entries: [...dmsEntries, ...wachbuchEntries] };
   }
-  const mismatched = parsed.filter((entry) => {
-    const expected = versionShaByStorage.get(entry.name);
-    return expected && expected !== entry.sha256;
-  });
-  if (mismatched.length) {
-    return { ok: false, error: `Backup beschädigt: ${mismatched.length} Dokumentdatei(en) haben eine andere Prüfsumme als in der Datenbank (z. B. ${mismatched.slice(0, 3).map((entry) => entry.name).join(', ')}). Es wurde nichts geändert.` };
-  }
-  return { ok: true, entries: parsed };
-}
 
 // Erzeugt ein Backup und gibt Metadaten zurueck.
 // Dateien der DMS-Ablage (ausserhalb des Webroots) - sie gehoeren zum Backup.
@@ -247,6 +303,31 @@ async function createBackup(pool) {
     }
     dump.dmsFiles = storage.files;
     dump.dmsFileCount = storage.count; // Anzahl der tatsaechlich gespeicherten Dateien
+
+    // Wachbuch-Anhänge liegen in einer separaten Ablage und muessen mit
+    // backup werden; sonst waeren nach einem Restore Anhänge unlesbar.
+    const wachbuchStorage = wachbuchStorageSnapshot();
+    let wachbuchReferenced = [];
+    try {
+      wachbuchReferenced = (await client.query(
+        'SELECT storage_name, sha256 FROM wachbuch_attachments WHERE storage_name IS NOT NULL'
+      )).rows;
+    } catch (_) {
+      // Tabelle existiert nicht (Datenbank ohne Wachbuch) - keine Anhänge.
+    }
+    const wachbuchMissing = [...new Set(wachbuchReferenced.map((row) => row.storage_name))]
+      .filter((name) => !(name in wachbuchStorage.files));
+    if (wachbuchMissing.length) {
+      throw new Error(`Backup unvollständig: ${wachbuchMissing.length} in der Datenbank referenzierter Wachbuch-Anhang/anhang-fehlt in der Ablage (z. B. ${wachbuchMissing.slice(0, 3).join(', ')}). Es wurde kein Backup erstellt.`);
+    }
+    const wachbuchShaMismatch = wachbuchReferenced.filter((row) => row.storage_name && wachbuchStorage.files[row.storage_name]
+      && wachbuchStorage.files[row.storage_name].sha256 !== row.sha256);
+    if (wachbuchShaMismatch.length) {
+      throw new Error(`Backup beschädigt: ${wachbuchShaMismatch.length} Wachbuch-Anhänge haben eine andere Prüfsumme als in der Datenbank. Es wurde kein Backup erstellt.`);
+    }
+    dump.wachbuchFiles = wachbuchStorage.files;
+    dump.wachbuchFileCount = wachbuchStorage.count;
+
     await client.query('COMMIT');
     fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
     cleanupOldBackups();
@@ -259,6 +340,7 @@ async function createBackup(pool) {
       tables: Object.keys(dump.tables).length,
       rows: Object.values(dump.tables).reduce((sum, t) => sum + t.rows.length, 0),
       dmsFiles: dump.dmsFileCount,
+      wachbuchFiles: dump.wachbuchFileCount,
       createdAt: dump.createdAt,
       sha256: crypto.createHash('sha256').update(body).digest('hex')
     };
@@ -389,7 +471,7 @@ function swapFiles(stagedDir, entries) {
     const source = path.join(stagedDir, String(entry.index));
     let target;
     try {
-      target = storageTarget(entry.name);
+      target = entry.target;
     } catch (error) {
       throw new Error(`Zielpfad für ${entry.name.slice(0, 20)} ungültig: ${error.message}`);
     }
@@ -405,7 +487,8 @@ function swapFiles(stagedDir, entries) {
       // Unterschiedliches Dateisystem (z. B. Ablage auf eigenem Mount):
       // Kopieren in eine Temp-Datei im Ziel und atomar umbenennen.
       const tmp = `${target}.wwp-restore-tmp-${process.pid}-${entry.index}`;
-      fs.copyFileSync(source, tmp, { mode: 0o600 });
+      fs.copyFileSync(source, tmp);
+      fs.chmodSync(tmp, 0o600);
       if (sha256(fs.readFileSync(tmp)) !== entry.sha256) throw new Error(`Prüfsumme nach Kopie (${entry.name.slice(0, 20)})`);
       fs.renameSync(tmp, target);
     }
@@ -426,7 +509,7 @@ function verifyStaged(stagedDir, entries) {
 
 function verifyTargets(entries) {
   for (const entry of entries) {
-    const target = storageTarget(entry.name);
+    const target = entry.target;
     if (!fs.existsSync(target)) throw new Error(`Datei fehlt nach dem Restore (${entry.name.slice(0, 20)})`);
     if (sha256(fs.readFileSync(target)) !== entry.sha256) {
       throw new Error(`Datei nach dem Restore beschädigt (${entry.name.slice(0, 20)})`);
@@ -457,6 +540,28 @@ const RESTORE_STATE_TABLE = 'wwp_restore_state';
 // Der Namespace ist fest; der Marker wwp_restore_state (id=1) ist fuer alle
 // Restores dieselbe Ressource.
 const RESTORE_LOCK_KEYS = [0x7770, 0x5252]; // Namespace "wwp-restore"
+
+// Append-only-Bereich des Wachbuchs. Ein Restore ersetzt den kompletten
+// Datenbankstand; dafür müssen die UPDATE/DELETE/TRUNCATE-Trigger temporär
+// aussehen. Die Änderung erfolgt in der Restore-Transaktion: bei Abbruch
+// rollen sie automatisch zurück, bei Erfolg werden sie vor dem Commit
+// wieder aktiviert.
+const APPEND_ONLY_TABLES = [
+  'wachbuch_audit',
+  'wachbuch_entry_revisions',
+  'wachbuch_attachments',
+  'wachbuch_assignment_changes'
+];
+
+async function setAppendOnlyTriggersEnabled(client, enabled) {
+  for (const table of APPEND_ONLY_TABLES) {
+    const exists = await client.query('SELECT to_regclass($1) AS oid', [`public.${table}`]);
+    if (!exists.rows[0]?.oid) continue;
+    await client.query(
+      `ALTER TABLE public.${table} ${enabled ? 'ENABLE' : 'DISABLE'} TRIGGER USER`
+    );
+  }
+}
 
 async function acquireRestoreLock(client) {
   const result = await client.query(
@@ -518,16 +623,20 @@ async function readRestoreMarker(pool) {
 }
 
 async function recoverInterruptedRestore(pool) {
-  const parent = path.dirname(dmsStorageDir());
-  if (!fs.existsSync(parent)) return { recovered: 0, kept: 0, errors: [], aborted: false };
-  const dirs = fs.readdirSync(parent, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && d.name.startsWith('.wwp-restore-'));
+  const parents = [...new Set([path.dirname(dmsStorageDir()), path.dirname(wachbuchStorageDir())])];
+  const allDirs = [];
+  for (const parent of parents) {
+    if (!fs.existsSync(parent)) continue;
+    for (const d of fs.readdirSync(parent, { withFileTypes: true })) {
+      if (d.isDirectory() && d.name.startsWith('.wwp-restore-')) allDirs.push({ parent, name: d.name });
+    }
+  }
   let recovered = 0;
   let kept = 0;
   let aborted = false;
   const errors = [];
-  for (const d of dirs) {
-    const stagedDir = path.join(parent, d.name);
+  for (const { parent, name } of allDirs) {
+    const stagedDir = path.join(parent, name);
     const journalPath = path.join(stagedDir, 'journal.json');
     if (!fs.existsSync(journalPath)) {
       // Kein Journal: der Swap hatte noch nicht begonnen -> Reste safe entfernen.
@@ -538,7 +647,7 @@ async function recoverInterruptedRestore(pool) {
     try {
       journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
     } catch (error) {
-      errors.push(`${d.name}: Journal nicht lesbar (${error.message})`);
+      errors.push(`${name}: Journal nicht lesbar (${error.message})`);
       continue; // nicht löschen: Beweis/Notfall bleibt erhalten
     }
     let marker;
@@ -548,7 +657,7 @@ async function recoverInterruptedRestore(pool) {
       // Fatal (DB nicht erreichbar / Abfrage oder Schema fehlerhaft): abbrechen
       // und alle Journals behalten - kein stiller Rollback auf einen bereits
       // committeten neuen DB-Stand.
-      errors.push(`${d.name}: ${error.message}`);
+      errors.push(`${name}: ${error.message}`);
       aborted = true;
       break;
     }
@@ -565,7 +674,7 @@ async function recoverInterruptedRestore(pool) {
       } catch (error) {
         // rollbackTargets wirft bei einem unvollständigen Rollback (inkl.
         // Prüfsummen-Verifikation); Journal/Snapshot bleiben erhalten.
-        errors.push(`${d.name}: Rollback fehlgeschlagen (${error.message})`);
+        errors.push(`${name}: Rollback fehlgeschlagen (${error.message})`);
       }
     }
   }
@@ -627,13 +736,15 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
     snapshotDir = path.join(stagedDir, 'snapshot');
     fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
     entries = preflight.entries.map((entry, index) => ({ ...entry, index }));
+    const dmsFileCount = entries.filter((entry) => entry.kind === 'dms').length;
+    const wachbuchFileCount = entries.length - dmsFileCount;
 
     for (const entry of entries) {
       const staged = path.join(stagedDir, String(entry.index));
       fs.writeFileSync(staged, entry.buffer, { mode: 0o600 });
     }
     verifyStaged(stagedDir, entries);
-    snapshot = snapshotTargets(entries.map((entry) => ({ target: storageTarget(entry.name) })), snapshotDir);
+    snapshot = snapshotTargets(entries, snapshotDir);
 
     try {
       // Wie applyStatePatch: die Anwendung verwendet einen anderen Pool als
@@ -641,6 +752,10 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
       // gesetzt, damit die Transaktion sicher committet wird.
       await client.query('BEGIN');
       transactionStarted = true;
+      // Append-only-Trigger nur für die Dauer dieser Transaktion aussetzen;
+      // bei Abbruch rollen sie zurück, bei Erfolg werden sie nach dem TRUNCATE
+      // wieder aktiviert.
+      await setAppendOnlyTriggersEnabled(client, false);
       // Diagnose: jede Anweisung mit Savepoint - der erste Fehler wird gemeldet,
       // statt die ganze Transaktion in einen abgebrochenen Zustand zu bringen.
       const guarded = async (label, sql, params) => {
@@ -693,6 +808,9 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
       if (toClear.length) {
         await guarded('TRUNCATE', `TRUNCATE ${toClear.map((t) => `public."${t}"`).join(', ')} RESTART IDENTITY CASCADE`);
       }
+      // Ab hier sind die Insert-Daten dauerhaft gesetzt; die Append-only-
+      // Trigger werden wieder aktiviert (Verhindern von späterem UPDATE/DELETE).
+      await setAppendOnlyTriggersEnabled(client, true);
       // Reihenfolge nach Fremdschluesseln: eine Tabelle erst einfuegen, wenn die
       // Tabellen, auf die sie verweist, schon gefuellt sind.
       const dependencies = (await client.query(
@@ -795,7 +913,7 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
         throw new Error('__TEST_CRASH_AFTER_COMMIT');
       }
       console.log('[backup] Restore abgeschlossen:', restored, 'Zeilen,', entries.length, 'Dokumentdateien');
-      return { ok: true, restored, safetyBackup, dmsFiles: { restored: entries.length, failed: [] } };
+      return { ok: true, restored, safetyBackup, dmsFiles: { restored: dmsFileCount, failed: [] }, wachbuchFiles: { restored: wachbuchFileCount, failed: [] } };
     } catch (error) {
       // Nur VOR dem Commit zurueckspielen: Nach einem erfolgreichen Commit
       // waere ein Datei-Rollback den neuen DB-Stand mit alten Dateien
@@ -841,6 +959,7 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
       };
     }
     const message = String(error.message || error).slice(0, 300);
+    console.error('[backup] Restore-Fehler:', error.stack || error);
     const isFileProblem = /Dokumentdatei|Datei|Prüfsumme|Base64|Zielpfad/.test(message);
     return {
       ok: false,

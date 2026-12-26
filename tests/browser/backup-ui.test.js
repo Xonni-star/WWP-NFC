@@ -58,11 +58,19 @@ async function run() {
       const badFile = '/tmp/bu-test-bad.json.gz';
       fs.writeFileSync(badFile, zlib.gzipSync(JSON.stringify({ format: 'fremd', tables: {} })));
       const before = await page.locator('[data-action="download-backup"]').count();
+      // Alten Erfolgs-Toast entfernen, sonst kann der Warten die Meldung
+      // vom vorherigen Upload statt der neuen Ablehnung sehen.
+      await page.evaluate(() => { const t = document.querySelector('#toast-root'); if (t) t.innerHTML=''; });
       await page.setInputFiles('#backup-file', badFile);
       await page.click('[data-action="upload-backup"]');
-      await page.waitForTimeout(1500);
+      // Warten auf die konkrete Ablehnung (nicht auf das allgemeine Wort
+      // „Backup“, das auch der Erfolgs-Toast enthält) bis zu 10 s.
+      await page.waitForFunction(() => {
+        const text = document.querySelector('#toast-root')?.textContent || '';
+        return /Format|ungültig|abgelehnt/i.test(text);
+      }, null, { timeout: 10000 }).catch(() => {});
       const toastText = await page.textContent('#toast-root').catch(() => '');
-      assert.match(toastText, /Format|Backup/i, `Meldung: ${toastText}`);
+      assert.match(toastText || '', /Format|ungültig|abgelehnt/i, `Meldung: ${toastText || ''}`);
       assert.equal(await page.locator('[data-action="download-backup"]').count(), before, 'Liste hat sich veraendert');
       fs.unlinkSync(badFile);
     });

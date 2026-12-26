@@ -12,8 +12,9 @@
       <div class="workspace-label">UNTERNEHMEN</div><div class="company"><span class="company-icon">◈</span><span><b>Unternehmen</b><small>Disposition</small></span><span class="chevron">⌄</span></div>
       <nav class="nav" aria-label="Hauptnavigation">
         <div class="nav-caption">ARBEITSBEREICH</div>
-        <button class="nav-item nav-staff-only active" data-view="dashboard"><span>▦</span> Überblick</button>
-        <button class="nav-item nav-staff-only" data-view="schedule"><span>▤</span> Dienstplanung <i class="nav-badge" id="open-count">0</i></button>
+        <button class="nav-item nav-staff-only" data-view="dashboard"><span>▦</span> Überblick</button>
+                <button class="nav-item" data-view="wachbuch"><span>▤</span> Online-Wachbuch</button>
+                <button class="nav-item nav-staff-only" data-view="schedule"><span>▤</span> Dienstplanung <i class="nav-badge" id="open-count">0</i></button>
         <div class="nav-caption">MEIN BEREICH</div>
         <button class="nav-item nav-employee-only" data-view="me"><span>♙</span> Mein Dienstplan</button>
         <button class="nav-item nav-employee-only" data-view="time-tracking"><span>◷</span> Meine Zeiterfassung</button>
@@ -46,6 +47,7 @@
   </div>
   <div id="modal-root"></div><div id="toast-root" aria-live="polite"></div>
   <script src="legal-content.js?v=6"></script>
-  <script src="main-app.js?v=12"></script>
+  <script src="wachbuch-app.js?v=2"></script>
+  <script src="main-app.js?v=13"></script>
 </body>
 </html>

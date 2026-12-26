@@ -118,6 +118,18 @@ async function run() {
         || await dbOne("SELECT id, security_status FROM time_tracking_devices ORDER BY created_at DESC LIMIT 1");
       assert.ok(device);
       const csrf = await page.evaluate(async () => (await (await fetch('/api/auth/me')).json()).csrfToken);
+      // Nach einem Restore/Neustart kann das Gerät noch gesperrt sein; für
+      // den Test der Sperre/Entsperre zuerst in den Ausgangszustand bringen.
+      if (device.security_status !== 'active') {
+        const resetStatus = await page.evaluate(async ({ id, token }) => {
+          const r = await fetch(`/api/time-tracking/devices/${id}/action`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token },
+            body: JSON.stringify({ action: 'activate', siteId: 's-mxu9ooqz-t6z1' })
+          });
+          return r.status;
+        }, { id: device.id, token: csrf });
+        assert.ok([200, 201].includes(resetStatus), `activate (Ausgangszustand): ${resetStatus}`);
+      }
       for (const [action, expected] of [['suspend', 'blocked'], ['activate', 'active']]) {
         const status = await page.evaluate(async ({ id, act, token }) => {
           const r = await fetch(`/api/time-tracking/devices/${id}/action`, {

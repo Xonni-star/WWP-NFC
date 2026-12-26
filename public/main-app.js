@@ -767,10 +767,10 @@
     </section>`;
   }
 
-  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,dms,'time-tracking':timeTracking};
-  const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan','sites':'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung',dms:'Dokumente'};
+  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,dms,wachbuch:window.wachbuchView||dashboard,'time-tracking':timeTracking};
+    const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan',sites:'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung',dms:'Dokumente',wachbuch:'Online-Wachbuch'};
   function render(){
-    if(isEmployee()&&view!=='me'&&view!=='legal')view='me';
+    if(isEmployee()&&view!=='me'&&view!=='legal'&&view!=='wachbuch')view='me';
     if(!isEmployee()&&view==='me')view='dashboard';
     if(!canManageUsers()&&view==='users')view='dashboard';
     if(!canManageCompany()&&view==='settings')view='dashboard';
@@ -809,7 +809,7 @@
     page.focus({preventScroll:true});
   }
   function navigate(v){
-    if(view!=='dms')dmsFilters.__loadedFor=null;if(!views[v])return;if(isEmployee()&&v!=='me'&&v!=='legal')v='me';if(!canManageUsers()&&v==='users')v='dashboard';if(!canManageCompany()&&v==='settings')v='dashboard';view=v;search='';document.querySelector('#sidebar').classList.remove('open');render();}
+    if(view!=='dms')dmsFilters.__loadedFor=null;if(!views[v])return;if(isEmployee()&&v!=='me'&&v!=='legal'&&v!=='wachbuch')v='me';if(!canManageUsers()&&v==='users')v='dashboard';if(!canManageCompany()&&v==='settings')v='dashboard';view=v;search='';document.querySelector('#sidebar').classList.remove('open');render();}
   const formField=(label,name,val='',type='text',extra='')=>`<div class="form-field"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="${type}" value="${safe(val)}" ${extra}></div>`;
   function showModal(title,body,submitLabel='Speichern',data={},extraClass=''){modalMode=data;modalRoot.innerHTML=`<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${extraClass}" role="dialog" aria-modal="true"><div class="modal-head"><h2>${title}</h2><button class="modal-close" data-action="close-modal" aria-label="Schließen">×</button></div><form id="entity-form"><div class="modal-body">${body}</div><div class="modal-footer"><button type="button" class="btn" data-action="close-modal">Abbrechen</button><button type="submit" class="btn btn-primary">${submitLabel}</button></div></form></div></div>`;const first=modalRoot.querySelector('input,select');if(first)first.focus();}
   function closeModal(){modalRoot.innerHTML='';modalMode=null;}

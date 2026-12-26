@@ -18,6 +18,12 @@
 | `007_device_identity_security.sql` | Geräteidentität, Sicherheitsstatus, Auth-Challenges |
 | `008_nfc_tag_discoveries.sql` | Scan-Log für NFC-UIDs |
 | `009_terminal_geofence.sql` | Radius-Spalte (Standortprüfung wurde zurückgenommen, Spalte bleibt harmlos) |
+| `010_break_auto_checkout.sql` | Automatisches Ausbuchen nach zu langer Pause |
+| `011_admin_nfc_access.sql` | Admin-NFC-Zugriff/Challenge-Zweck |
+| `012_attestation_challenge_purpose.sql` | Zweck bei Attestation-Challenges |
+| `013_dms.sql` | DMS-Dokumente, Versionen, Freigaben, Audit |
+| `014_wachbuch_core.sql` | Online-Wachbuch: Kategorien, Objektzuordnungen, Einträge, Revisionen, Anhänge, Append-only-Audit mit Hash-Kette; Trigger gegen UPDATE/DELETE/TRUNCATE |
+| `015_wachbuch_audit_hash_columns.sql` | `before_hash`/`after_hash` im Audit für die Zeilenprüfsumme der Kette |
 
 ## Objekte und Mitarbeiter
 

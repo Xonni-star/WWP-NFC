@@ -15,6 +15,7 @@ const { productionConfigError } = require('./time-tracking/production-config');
 const QRCode = require('qrcode');
 const { generateTotpSecret, verifyTotp } = require('./totp');
 const { createTimeTrackingRouter } = require('./time-tracking/time-tracking-router');
+const { createWachbuchRouter } = require('./wachbuch/wachbuch-router');
 const { roleFromConnectionString, separateAuditRoles } = require('./dms/dms-roles');
 
 const PORT = Number(process.env.PORT || 8080);
@@ -448,7 +449,7 @@ app.post('/api/admin/backup/:name/restore', requireSession(true), requireCsrf, r
     }
     const backup = readBackup(String(req.params.name));
     if (!backup) return res.status(404).json({ error: 'Backup nicht gefunden' });
-    const result = await restoreBackup(pool, backup.dump);
+    const result = await restoreBackup(migrationPool, backup.dump);
     // Auch ein Teilergebnis (Datenbank ok, Dateien fehlen) ist KEIN Erfolg -
     // die Oberflaeche darf keinen gruenen Haken zeigen.
     if (!result.ok) return res.status(422).json({ error: result.error, safetyBackup: result.safetyBackup,
@@ -632,6 +633,13 @@ app.use('/api/time-tracking', createTimeTrackingRouter({
   requireCsrf,
   requireSameOrigin,
   settingsSecret: process.env.SETTINGS_SECRET
+}));
+
+app.use('/api/wachbuch', createWachbuchRouter({
+  pool,
+  requireSession,
+  requireCsrf,
+  requireSameOrigin
 }));
 
 app.use(express.static(PUBLIC_DIR, { dotfiles: 'deny', index: 'index.html', maxAge: 0, etag: true, setHeaders: (res, filePath) => { if (/\.(html|js|css)$/.test(filePath)) res.setHeader('Cache-Control', 'no-store'); } }));

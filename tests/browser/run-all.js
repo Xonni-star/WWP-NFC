@@ -29,6 +29,7 @@ const groups = [
   ['xss', require('./xss.test')],
   ['exports', require('./exports.test')],
   ['backup-ui', require('./backup-ui.test')],
+  ['wachbuch-ui', require('./wachbuch-ui.test')],
   // DMS: API, Freigaben, Personalakten, Ordner, Berechtigungen, Oberfläche
   ['dms-api', require('./dms-api.test')],
   ['dms-approvals', require('./dms-approvals.test')],

@@ -15,6 +15,13 @@ umgesetzt und geprüft wurden.
 ### Unreleased
 - DMS/Oberfläche: `main-app.js` von v11 auf v12 erhöht, um eine im Browser gecachte/alte JS-Version zu ersetzen. Die aktuelle Datei spricht `/apleona/api/...` an; der Server antwortet auf `/apleona/api/dms/documents` mit 200. Nach dem Laden neu laden (Strg+F5 / Cmd+Shift+R), damit die neue Version verwendet wird.
 
+### Online-Wachbuch (Phase 2)
+- Migrationen `014`/`015`: Kategorien, effektive Objektzuordnungen, Wachbucheinträge, append-only Revisionen, Anhänge und eine Hash-Kette im Audit; Trigger verhindern UPDATE/DELETE/TRUNCATE auf den Historietabellen. Der App-Start wendet die additive Migrationen sortiert an.
+- Backend `server/wachbuch`: serverseitige Objektauflösung aus Basisdaten, Vertretung, Schicht, Coverage und manueller Zuordnung; Einträge, Nachtragen/Stornieren mit Pflicht-Grund, Anhänge, Audit-Listen und Kettenverifikation; Scope- und Rollenprüfungen (Mitarbeiter nur eigene Einträge, 24-Stunden-Fenster, Objekt-/Rollenscope).
+- UI: Navpunkt „Online-Wachbuch“ mit Liste, Suche/Filtern, Detail, Formular (inkl. Zuordnungsvorwarnung), Nachtragen/Stornieren und Anhang-Upload; Mitarbeiter sehen nur eigene Daten, Admin/Objektleitung den zugewiesenen Scope.
+- Backup/Restore: Wachbuch-Anhänge werden in `wachbuchFiles`/`wachbuchFileCount` erfasst und vor dem Restore gegen die Datenbank-Referenzen und SHA-256 geprüft; ein unterbrochener Restore wird beim Start über das Journal korrigiert (Pfadfix in `recoverInterruptedRestore`).
+- Behoben: Der Mitarbeiter-Liste wurde ein doppelter Parameter übergeben (Postgres-Fehler „could not determine data type“); die Site-Filterung hatte dasselbe Muster. Die Browser-Testgruppe `wachbuch-ui` (W1–W3) prüft UI-CRUD, Anhang, Employee-Sperren, unzulässige Zuordnung (422) und Audit-Kette.
+
 ### Zeiterfassung
 - Manuelle Nachbuchungen wählen die Schicht jetzt über den Zeitpunkt statt
   über den Kalendertag. Nachtschichten ab 02:00 werden der richtigen Schicht
