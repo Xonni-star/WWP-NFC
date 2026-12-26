@@ -35,10 +35,12 @@ Klartext-Secrets, Pflicht-Auswahl am Terminal, Entity-Filter im Server).
   keine Hardwaretests ausgeführt; Emulator-Instrumentation für die neuen
   Offline-Tests ist gelaufen (8/8 und 4/4 grün, siehe oben). Ein
   72-Stunden-Hardwaretest ist nicht ausgeführt (ausstehend).
-- Web: Browser-Suite lokal **229/229** (26.12.2026, alle 28 Gruppen, frische
-  Testdatenbank wie in der CI – Seed + `scripts/ci-browser-fixtures.js` –
-  Testinstanz auf Port 8100), davon `wachbuch-ui` **3/3** (W1–W3). CI-Lauf
-  `51934572430` rot (**224/227**): Ursache war kein Wachbuch-Fehler, sondern
+- Web: CI-Lauf `51940044903` (Commit `28c8f4e`) **grün: alle 10 Jobs grün,
+  Browser-Suite 229/229** (`wachbuch-ui` W1–W3 bestanden). Lokal ebenfalls
+  **229/229** (26.12.2026, alle 28 Gruppen, frische Testdatenbank wie in der
+  CI – Seed + `scripts/ci-browser-fixtures.js` – Testinstanz auf Port 8100).
+  Der vorherige CI-Lauf
+  `51934572430` war rot (**224/227**): Ursache war kein Wachbuch-Fehler, sondern
   ein Datenverlust in `PATCH /api/state` – der Teil-PATCH des Browser-Tests
   `scheduling` (nur `{ shifts }`) löschte alle nicht per Fremdschlüssel
   geschützten Mitarbeiter (die Seed-Mitarbeiter e1–e6), Kunden und Objekte,
