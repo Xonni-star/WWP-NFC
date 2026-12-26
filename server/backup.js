@@ -986,4 +986,4 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
   }
 }
 
-module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, storageTarget, BACKUP_DIR, RETENTION_DAYS, recoverInterruptedRestore, RESTORE_LOCK_KEYS };
+module.exports = { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, storageTarget, wachbuchStorageDir, BACKUP_DIR, RETENTION_DAYS, recoverInterruptedRestore, RESTORE_LOCK_KEYS };

@@ -130,9 +130,13 @@ die Datenbank. DMS-Dokumentdateien unter `/data/dms` und App-Backups unter
 ### 5.2 Vollständiges Backup inkl. DMS-Dateien
 Für einen vollständigen Betriebsbackup verwendest du das Admin-Backup der
 App (`/api/admin/backup`, Oberfläche/API mit Admin-/Management-Berechtigung).
-Es enthält Datenbank und DMS-Dateien mit Prüfsummen/Dateianzahl und ist der
-Weg für Restore inklusive Dateien. Alternativ kannst du die persistenten
-Bereiche `/data/dms` und `/data/backups` separat sichern (z. B. per
+Die App-Backups enthalten Datenbank, DMS-Dateien (`/data/dms`), Wachbuch-Anhänge
+(`/data/wachbuch`) und Backup-Dateien (`/data/backups`) mit Prüfsummen/Dateianzahl
+und sind der Weg für Restore inklusive Dateien. Alle drei Ordner liegen auf dem
+Volume `wwp_data`; es muss dem App-Benutzer `node` (UID/GID 1000) gehören
+(`docker run --rm -v <projekt>_wwp_data:/data alpine:3.20 chown -R 1000:1000 /data`),
+sonst schlägt der erste Upload mit 500 fehl. Alternativ kannst du die persistenten
+Bereiche `/data/dms`, `/data/wachbuch` und `/data/backups` separat sichern (z. B. per
 `docker run --rm -v wwp_data:/data ... tar` oder dem Host-/Backup-Tool).
 Empfohlen: täglicher Cronjob für das Vollbackup, Aufbewahrung 14 Tage,
 zusätzlich verschlüsselte Offsite-Kopie. Der DB-Dump aus 5.1 ist als

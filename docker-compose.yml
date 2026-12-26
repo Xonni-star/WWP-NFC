@@ -43,6 +43,11 @@ services:
       # sonst gehen hochgeladene Dokumente bei einem Container-Neubau verloren.
       DMS_STORAGE_DIR: /data/dms
       BACKUP_DIR: /data/backups
+      # Wachbuch-Anhaenge: eigener Ordner auf demselben dauerhaften Volume.
+      # Ohne diesen Wert wuerde der Dienst den Standard unter $HOME bzw. /tmp
+      # verwenden - im read-only-Produktionscontainer nicht beschreibbar und
+      # nach einem Container-Neubau verloren.
+      WACHBUKH_STORAGE_DIR: /data/wachbuch
     depends_on:
       db:
         condition: service_healthy
