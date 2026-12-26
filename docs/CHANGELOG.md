@@ -12,6 +12,12 @@ umgesetzt und geprüft wurden.
 - Besitznachweis über normalisierte Metadaten; Fail-closed bei „verified".
 - Details: `docs/KEY_ATTESTATION_IMPLEMENTATION_REPORT.md`.
 
+### Online-Wachbuch: Berechtigungen korrigiert (26.12.2026)
+- Befund: Die Eintragsliste der Objektleitung filterte nur nach Objekt, nicht nach Mitarbeiter; der explizite `employeeId`-Filter war im Bereich wirkungslos. `/api/wachbuch/meta` lieferte fremde Mitarbeiter/Schichten, `/object-assignment` und `/object-assignment-issues` waren nicht vollständig scoped, Objektleitung konnte auf fremde Objekte schreiben, und Anhänge fremder/Nicht-Entität-Einträge waren über den Wachbuch-Anhäng-Endpunkt abrufbar. Unbekannte Einträge lieferten `[]` statt 404.
+- Korrektur: `server/wachbuch/entries.js` (Scope-Mitarbeiter + Objekt, expliziter Mitarbeiterfilter, `ANY($n::text[])`, 404/Entity-Guard bei Anhängen, Schreibscope in `createEntry`), `server/wachbuch/wachbuch-router.js` (`/meta`, `/object-assignment`, `/object-assignment-issues`), `server/index.js` (`/app` root-relativ), plus neue Tests `test/wachbuch-security.test.js` und `test/wachbuch-security-helpers.js`.
+- Nachweis: 12/12 neue Sicherheitstests grün; `npm test` 318 Tests, 314 bestanden, 4 optionale Skips, 0 fehlgeschlagen; DMS-Hardening 3/3 und P4 indirekte Rechte 6/6 mit separaten Rollen/DBs; Browser-Suite nach Fix **229/229 bestanden** (inkl. API-008); Docker-Integration **29/29 Checks OK**, alle Flow-Phasen BESTANDEN, Exit 0; Android **44/44 Tests** mit Debug-APK.
+- Restrisiken: Voll-Lauf der Browser-Suite nach Fix **229/229 bestanden**; Android **44/44** mit Debug-APK; Docker-Integration **29/29 Checks OK**, alle Flow-Phasen BESTANDEN, Exit 0. Instrumentierte Android-Tests brauchen ein Gerät/Emulator; der 72-Stunden-Hardware-/Offline-Test bleibt ausstehend; TOTP-Lockout/Replay nicht als eigener E2E-Test; CI-Setup für PostgreSQL 14 auf `GRANT` + `ALTER ROLE ... NOINHERIT` korrigiert.
+
 ### Unreleased
 - DMS/Oberfläche: `main-app.js` von v11 auf v12 erhöht, um eine im Browser gecachte/alte JS-Version zu ersetzen. Die aktuelle Datei spricht `/apleona/api/...` an; der Server antwortet auf `/apleona/api/dms/documents` mit 200. Nach dem Laden neu laden (Strg+F5 / Cmd+Shift+R), damit die neue Version verwendet wird.
 

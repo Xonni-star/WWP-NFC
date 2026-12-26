@@ -11,12 +11,16 @@
     "settings"
   ],
   "exercised": [
-    "activate-time-device",
     "assign-time-tag",
     "clear-highlights",
     "clear-smtp-pass",
+    "create-backup",
+    "delete-backup",
     "delete-time-tag",
     "details-time-device",
+    "download-backup",
+    "edit-absence",
+    "edit-customer",
     "edit-employee",
     "edit-shift",
     "edit-site",
@@ -56,13 +60,15 @@
     "remove-logo",
     "remove-qualification",
     "rename-time-device",
+    "restore-backup",
     "show-sites-tab",
     "suspend-time-device",
     "test-server-mail",
     "this-month",
     "time-settings",
     "toggle-change-highlight",
-    "toggle-time-tag"
+    "toggle-time-tag",
+    "upload-backup"
   ],
   "notReachable": [
     "disable-time-device"
@@ -97,10 +103,14 @@
     "profile-menu"
   ],
   "clickedOnly": [
-    "activate-time-device",
     "clear-smtp-pass",
+    "create-backup",
+    "delete-backup",
     "delete-time-tag",
     "details-time-device",
+    "download-backup",
+    "edit-absence",
+    "edit-customer",
     "edit-shift",
     "edit-site",
     "employee-evaluation",
@@ -118,20 +128,24 @@
     "remove-logo",
     "remove-qualification",
     "rename-time-device",
+    "restore-backup",
     "show-sites-tab",
     "suspend-time-device",
     "test-server-mail",
     "this-month",
     "time-settings",
     "toggle-change-highlight",
-    "toggle-time-tag"
+    "toggle-time-tag",
+    "upload-backup"
   ],
   "dialogs": [
-    "Für Kooperative Leitstelle der Feuerwehr Berlin sollen 62 Stammdienste im Monat ",
+    "Für Logistikzentrum West sollen 38 Stammdienste im Monat angelegt werden?\n\nMitar",
     "Alle gelben Markierungen im Dienstplan entfernen? Das Änderungsprotokoll bleibt ",
-    "NFC-Ausweis 0483E3154C0289 wirklich löschen?",
+    "NFC-Ausweis CITESTTAG0001 wirklich löschen?",
     "Neue Qualifikation (Bezeichnung):",
     "Qualifikation \"§34a Sachkunde\" aus dem Katalog entfernen?",
-    "Gespeichertes SMTP-Passwort wirklich löschen?"
+    "Gespeichertes SMTP-Passwort wirklich löschen?",
+    "ACHTUNG: Alle aktuellen Daten werden durch das Backup ersetzt.\nVorher wird autom",
+    "Backup wachtwerk-backup-2026-12-26T13-30-30-390Z.json.gz wirklich löschen?"
   ]
 }

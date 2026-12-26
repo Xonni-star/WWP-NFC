@@ -72,9 +72,12 @@ async function main() {
   // Eigentümer- und Superuser-Mitgliedschaft. Die reine Laufzeitrolle
   // wwp_p4_app ist bewusst nicht Mitglied davon.
   await admin.query(`GRANT wwp_p4_group TO wwp_p4_app_group_inherit`);
-  await admin.query(`GRANT wwp_p4_group TO wwp_p4_app_group_setrole WITH INHERIT FALSE`);
-  await admin.query(`GRANT wwp_p4_migrator TO wwp_p4_app_owner_member WITH INHERIT FALSE`);
-  await admin.query(`GRANT wwp_p4_super TO wwp_p4_app_super_member WITH INHERIT FALSE`);
+  // PostgreSQL 14 kennt "GRANT ... WITH INHERIT FALSE" nicht. Die Rolle auf
+  // NOINHERIT zu setzen erzeugt denselben SET-ROLE-Fall und ist dort kompatibel.
+  await admin.query(`GRANT wwp_p4_group TO wwp_p4_app_group_setrole`);
+  await admin.query(`ALTER ROLE wwp_p4_app_group_setrole NOINHERIT`);
+  await admin.query(`GRANT wwp_p4_migrator TO wwp_p4_app_owner_member`);
+  await admin.query(`GRANT wwp_p4_super TO wwp_p4_app_super_member`);
 
   await admin.end();
 

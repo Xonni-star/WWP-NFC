@@ -69,7 +69,7 @@ function createWachbuchRouter({ pool, requireSession, requireCsrf, requireSameOr
         ? pool.query(`SELECT id, employee_id, site_id, data->>'date' AS date, data->>'start' AS start, data->>'end' AS end, data->>'label' AS label FROM shifts WHERE employee_id = $1 ORDER BY date DESC, start_time DESC LIMIT 500`, [user.employeeId])
         : isFull(scope)
           ? pool.query(`SELECT id, employee_id, site_id, data->>'date' AS date, data->>'start' AS start, data->>'end' AS end, data->>'label' AS label FROM shifts ORDER BY date DESC, start_time DESC LIMIT 500`)
-          : pool.query(`SELECT id, employee_id, site_id, data->>'date' AS date, data->>'start' AS start, data->>'end' AS end, data->>'label' AS label FROM shifts WHERE site_id = ANY($1) ORDER BY date DESC, start_time DESC LIMIT 500`, [scope.siteIds])
+          : pool.query(`SELECT id, employee_id, site_id, data->>'date' AS date, data->>'start' AS start, data->>'end' AS end, data->>'label' AS label FROM shifts WHERE site_id = ANY($1) AND employee_id = ANY($2) ORDER BY date DESC, start_time DESC LIMIT 500`, [scope.siteIds, scope.employeeIds])
     ]);
     res.json({ employeeId: user.employeeId, role: user.role, categories, sites, employees, shifts, scope: { full: scope.full, siteIds: scope.siteIds, employeeIds: scope.employeeIds } });
   }));
@@ -91,17 +91,46 @@ function createWachbuchRouter({ pool, requireSession, requireCsrf, requireSameOr
     const at = req.query.from ? new Date(String(req.query.from).length === 10 ? `${req.query.from}T12:00:00Z` : req.query.from) : new Date();
     const allowed = await allowedSitesForEmployee(pool, employeeId, at);
     const requested = req.query.siteId ? String(req.query.siteId) : null;
-    const resolved = await resolveAssignment(pool, employeeId, at, requested);
+    let active = allowed.active;
+    let expired = allowed.expired;
+    let resolved;
+    if (isFull(scope) || user.role === 'employee') {
+      resolved = await resolveAssignment(pool, employeeId, at, requested);
+    } else {
+      // Objektleitung: nur Objekte im eigenen Bereich zurückgeben. Ein
+      // angefragtes Objekt außerhalb des Bereichs wird abgelehnt, nicht
+      // übergangen; ohne Objekt werden nur in-scope Aktivitäten aufgelöst.
+      const scopedSites = new Set(scope.siteIds || []);
+      if (requested && !scopedSites.has(requested)) {
+        return res.status(403).json({ error: { code: 'site_not_in_scope', message: 'Objekt nicht im Berechtigungsbereich' } });
+      }
+      active = allowed.active.filter((a) => scopedSites.has(a.siteId));
+      expired = allowed.expired.filter((a) => scopedSites.has(a.siteId));
+      if (requested) {
+        const chosen = active.find((a) => a.siteId === requested);
+        if (!chosen) {
+          return res.status(403).json({ error: { code: 'site_not_in_scope', message: 'Objekt nicht im Berechtigungsbereich' } });
+        }
+        resolved = { ok: true, employeeId, siteId: chosen.siteId, assignment: chosen, multiple: active.length > 1 };
+      } else if (active.length === 1) {
+        resolved = { ok: true, employeeId, siteId: active[0].siteId, assignment: active[0], multiple: false };
+      } else if (active.length > 1) {
+        resolved = { ok: false, code: 'multiple_sites', employeeId, sites: active, reason: 'Mehrere Objektzuweisungen möglich – Objekt auswählen' };
+      } else {
+        resolved = { ok: false, code: 'no_assignment', employeeId, sites: [], reason: 'Kein Objekt im Berechtigungsbereich' };
+      }
+    }
     const employee = (await pool.query('SELECT data FROM employees WHERE id=$1', [employeeId])).rows[0]?.data || {};
+    const scopedEmpty = active.length === 0 && expired.length === 0;
     res.json({
       employeeId,
       employeeName: `${employee.first || ''} ${employee.last || ''}`.trim() || employeeId,
       at: at.toISOString(),
-      active: allowed.active,
-      expired: allowed.expired,
-      missing: allowed.missing,
-      reason: allowed.reason,
-      multiple: allowed.active.length > 1,
+      active,
+      expired,
+      missing: scopedEmpty,
+      reason: scopedEmpty ? 'Kein Objekt im Berechtigungsbereich' : allowed.reason,
+      multiple: active.length > 1,
       resolved: resolved.ok ? { siteId: resolved.siteId, assignment: resolved.assignment, multiple: resolved.multiple } : resolved
     });
   }));
@@ -109,7 +138,19 @@ function createWachbuchRouter({ pool, requireSession, requireCsrf, requireSameOr
   router.get('/object-assignment-issues', authed, asyncRoute(async (req, res) => {
     const user = userReq(req);
     const scope = await getScope(pool, user);
-    const issues = await assignmentIssues(pool, scope, new Date());
+    let issues = await assignmentIssues(pool, scope, new Date());
+    if (!isFull(scope) && user.role !== 'employee') {
+      const employeeIds = new Set(scope.employeeIds || []);
+      const siteIds = new Set(scope.siteIds || []);
+      issues = issues
+        .filter((i) => employeeIds.has(i.employeeId))
+        .map((i) => ({
+          ...i,
+          sites: (i.sites || []).filter((s) => siteIds.has(s.siteId)),
+          expiredSites: (i.expiredSites || []).filter((s) => siteIds.has(s.siteId))
+        }))
+        .filter((i) => i.sites.length > 0 || i.expiredSites.length > 0);
+    }
     res.json({ at: new Date().toISOString(), count: issues.length, issues });
   }));
 

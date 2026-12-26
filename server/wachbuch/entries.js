@@ -31,8 +31,12 @@ function isFull(scope) { return Boolean(scope.full); }
 function entryScopeAllowed(user, scope, entry) {
   if (isFull(scope)) return true;
   if (user.role === 'employee') return entry.employee_id === user.employeeId;
+  const employeeIds = scope.employeeIds || [];
+  // Objektleitung: Objekt- UND Mitarbeiterbereich müssen zutreffen. Ein
+  // leerer Mitarbeiterbereich ist kein "alle", sondern keine Berechtigung.
+  if (employeeIds.length === 0) return false;
   return (scope.siteIds || []).includes(entry.site_id)
-    && ((scope.employeeIds || []).length === 0 || (scope.employeeIds || []).includes(entry.employee_id));
+    && employeeIds.includes(entry.employee_id);
 }
 
 function parseDate(value, field = 'occurredAt') {
@@ -98,7 +102,14 @@ const ENTRY_SELECT = `
 
 function serializeEntry(entry, user, scope, now = new Date()) {
   if (!entry) return null;
-  const own = user.role === 'employee' ? entry.employee_id === user.employeeId : entryScopeAllowed(user, scope, entry);
+  // Fail-closed: ein Eintrag wird nicht aus einer vorherigen Abfrage
+  // heraus ausgeliefert, nur weil er dort enthalten war. Die
+  // Berechtigungsprüfung ist hier die verbindliche Zugriffskontrolle;
+  // permissions.canView ist nur Anzeigehinweis für die Oberfläche.
+  if (!entryScopeAllowed(user, scope, entry)) {
+    fail(404, 'entry_not_found', 'Eintrag nicht gefunden');
+  }
+  const own = true; // durch die Prüfung oben erzwungen
   const within24h = (now.getTime() - new Date(entry.occurred_at).getTime()) <= 24 * 60 * 60 * 1000;
   const editable = Boolean(own) && entry.status !== 'cancelled';
   return {
@@ -133,37 +144,54 @@ async function listEntries(pool, user, scope, query = {}) {
   const where = [];
   const push = (value) => { params.push(value); return `$${params.length}`; };
 
-  if (!isFull(scope) && user.role !== 'employee') {
-    params.push(scope.siteIds);
-    where.push(`e.site_id = ANY(${push(scope.siteIds)})`);
-  }
-  if (user.role === 'employee') {
+  if (isFull(scope)) {
+    if (query.employeeId) where.push(`e.employee_id = ${push(String(query.employeeId))}`);
+  } else if (user.role === 'employee') {
     where.push(`e.employee_id = ${push(user.employeeId)}`);
-  } else if (query.employeeId) {
-    const employeeId = String(query.employeeId);
-    where.push(`e.employee_id = ${push(employeeId)}`);
+    if (query.employeeId && String(query.employeeId) !== user.employeeId) {
+      // Ein Mitarbeiter kann nicht auf fremde Mitarbeiter filtern.
+      where.push(`e.id = NULL`);
+    }
+  } else {
+    // Objekt- UND Mitarbeiterbereich sind beide verbindlich. Leere
+    // Bereiche erzeugen ANY('{}') == false und damit eine leere
+    // Ergebnismenge – es gibt keinen Rückfall auf unbegrenzten Zugriff.
+    params.push(scope.siteIds || []);
+    where.push(`e.site_id = ANY($${params.length}::text[])`);
+    params.push(scope.employeeIds || []);
+    where.push(`e.employee_id = ANY($${params.length}::text[])`);
+    if (query.employeeId) {
+      const employeeId = String(query.employeeId);
+      if (!(scope.employeeIds || []).includes(employeeId)) {
+        // Explizit außerhalb des Mitarbeiterbereichs: leere Ergebnismenge,
+        // keine Daten, kein 500er-Fehler.
+        where.push(`e.id = NULL`);
+      } else {
+        // Der explizite Filter muss zwingend auch dann greifen, wenn der
+        // Mitarbeiter im Bereich liegt (sonst würde er ignoriert).
+        where.push(`e.employee_id = ${push(employeeId)}`);
+      }
+    }
   }
 
   if (query.siteId) {
     const siteId = String(query.siteId);
     where.push(`e.site_id = ${push(siteId)}`);
   }
-  if (query.categoryId) { params.push(String(query.categoryId)); where.push(`e.category_id = ${push(query.categoryId)}`); }
-  if (query.status) { params.push(String(query.status)); where.push(`e.status = ${push(query.status)}`); }
-  if (query.entryType) { params.push(String(query.entryType)); where.push(`e.entry_type = ${push(query.entryType)}`); }
+  if (query.categoryId) where.push(`e.category_id = ${push(String(query.categoryId))}`);
+  if (query.status) where.push(`e.status = ${push(String(query.status))}`);
+  if (query.entryType) where.push(`e.entry_type = ${push(String(query.entryType))}`);
   if (query.from) {
     const from = parseIsoDate(query.from, 'from');
-    params.push(from.toISOString());
     where.push(`e.occurred_at >= ${push(from.toISOString())}`);
   }
   if (query.to) {
     const to = parseIsoDate(query.to, 'to');
-    params.push(new Date(to.getTime() + 24 * 60 * 60 * 1000).toISOString());
-    where.push(`e.occurred_at < ${push(new Date(to.getTime() + 24 * 60 * 60 * 1000).toISOString())}`);
+    const toExclusive = new Date(to.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    where.push(`e.occurred_at < ${push(toExclusive)}`);
   }
   if (query.q) {
     const term = `%${String(query.q).trim()}%`;
-    params.push(term);
     where.push(`(e.title ILIKE ${push(term)} OR e."text" ILIKE ${push(term)} OR e.entry_no ILIKE ${push(term)})`);
   }
 
@@ -232,6 +260,12 @@ async function createEntry(pool, user, scope, body = {}) {
 
   const site = await resolveAssignment(pool, employeeId, occurredAt, body.siteId ? String(body.siteId) : null);
   if (!site.ok) fail(422, site.code, site.reason, { sites: site.sites || [], expiredSites: site.expiredSites || [] });
+  // Objektleitung: das Zielobjekt muss im Objektbereich liegen. Der
+  // Mitarbeiterbereich allein reicht nicht – ein Mitarbeiter kann mehreren
+  // Objekten zugeordnet sein.
+  if (!isFull(scope) && user.role !== 'employee' && !(scope.siteIds || []).includes(site.siteId)) {
+    fail(403, 'site_not_in_scope', 'Objekt nicht im Objektberechtigungsbereich');
+  }
 
   let shiftId = body.shiftId ? String(body.shiftId) : null;
   if (shiftId) {
@@ -574,7 +608,7 @@ async function addAttachment(pool, user, scope, entryId, { buffer, originalName,
 
 async function listAttachments(pool, user, scope, entryId) {
   const entry = await loadEntryScoped(pool, user, scope, entryId);
-  if (!entry) return [];
+  if (!entry) fail(404, 'entry_not_found', 'Eintrag nicht gefunden');
   const { rows } = await pool.query(
     `SELECT id, entity_type, entity_id, storage_name, original_name, mime_type, size_bytes, sha256, kind, uploaded_by, created_at::text
      FROM wachbuch_attachments WHERE entity_type = 'entry' AND entity_id = $1 ORDER BY created_at DESC`,
@@ -595,6 +629,10 @@ async function getAttachment(pool, user, scope, attachmentId) {
   );
   const row = rows[0];
   if (!row) return null;
+  // Das Wachbuch-Endpunkt liefert ausschließlich Anhänge von Einträgen.
+  // Anhänge anderer Entity-Typen (z. B. Zeit-/Patrolobjekte) sind nicht
+  // über diesen Endpunkt abrufbar, auch nicht über bekannte IDs.
+  if (row.entity_type !== 'entry') return null;
   if (row.entity_type === 'entry') {
     const entry = await loadEntryScoped(pool, user, scope, row.entity_id);
     if (!entry) return null;

@@ -387,3 +387,81 @@ sind durch `89176f7`/`82786c3` überwunden.
   Kontrollierter Feldtest: nicht durchgeführt. Produktiver Einsatz mit
   echten Daten: derzeit nicht empfohlen, bis die oben genannten Nachweise
   vorliegen. Der CI-Lauf allein ersetzt keine Feld-/Hardware-/Sicherheitsprüfung.
+
+## G. Runde 26.12.2026 – Online-Wachbuch: Berechtigungen und IDOR
+
+Basis: Testclone `main` (`d29f33b`), lokale Änderungen noch nicht committet.
+Neue Tests: `test/wachbuch-security.test.js` (12 Szenarien) mit
+`test/wachbuch-security-helpers.js` (frische Testdatenbank, Serverinstanz,
+Testclient, synthetische Fixture: e3 außerhalb des Mitarbeiterbereichs, e1
+an fremdem Objekt s2, Nicht-Entität-Anhang, leerer Objektbereich).
+
+### G.1 Gefundene Fehler und Ursache
+1. **Mitarbeiterbereich fehlt in der Liste:** `listEntries()` filterte bei
+   Objektleitung nur `e.site_id`; `employee_id` wurde nicht eingeschränkt.
+   `total` und Pagination spiegelten das. Ursache: Scope wurde nur teilweise
+   in die WHERE-Klausel übernommen.
+2. **Expliziter Mitarbeiterfilter ignoriert:** Der Code prüfte nur, ob der
+   Filter im Bereich lag, sondern setzte keinen Gleichheitsfilter; e2/e4
+   erschienen zusätzlich bei `employeeId=e1`.
+3. **Metadaten-Leak:** `/api/wachbuch/meta` lieferte Mitarbeiter/Schichten
+   ohne Scope-Filter (e3 auf s1, e5/e6).
+4. **Zuordnungen/Issues:** `/object-assignment` löste Objekte außerhalb des
+   Bereichs auf bzw. lehnte fremde Mitarbeiter nicht konsistent;
+   `/object-assignment-issues` enthielt s2/e3-Einträge.
+5. **Schreibscope:** Objektleitung konnte auf fremde Objekte schreiben;
+   fremde Einträge waren nicht durchgängig für Nachtragen/Stornieren gesperrt.
+6. **Anhang-IDOR:** Anhänge fremder Einträge und Nicht-Entität-Anhänge
+   (`entity_type != 'entry'`) waren über `/api/wachbuch/attachments/...`
+   abrufbar; unbekannte Einträge lieferten `[]` statt 404.
+7. **`/app`-Route:** absolutes `res.sendFile` lieferte lokal 500/ENOENT; die
+   UI war nicht erreichbar.
+
+### G.2 Korrekturen
+- `entries.js`: Scope-Mitarbeiter **und** -Objekt in der WHERE-Klausel;
+  expliziter `employeeId`-Filter auch im Bereich; `ANY($n::text[])` statt
+  Positional-Cast; 404 bei unbekanntem Eintrag; `entity_type='entry'`-Guard
+  bei Anhängen; `createEntry` verweigert Ziele außerhalb des Objektbereichs
+  der Objektleitung (`403 site_not_in_scope`).
+- `wachbuch-router.js`: `/meta` filtert Mitarbeiter/Schichten nach Scope;
+  `/object-assignment` respektiert den Objektbereich (403
+  `site_not_in_scope`, `resolved` nur im Bereich); `/object-assignment-issues`
+  bereinigt Stammdaten nach Scope.
+- `server/index.js`: `/app` root-relativ ausgeliefert; der SPA-Catch-all
+  ebenfalls root-relativ (`sendFile('index.html', { root: PUBLIC_DIR })`),
+  damit `/api/state` und unbekannte SPA-Routen 200 statt 500 liefern.
+- Keine Schemaänderung; Migrationen 014/015 bleiben unverändert.
+
+### G.3 Nachweise
+- Neue Wachbuch-Sicherheitstests: **12/12 bestanden** (positive und negative
+  Fälle, Filter/Pagination, Metadaten, Zuordnungen/Issues, Anhang-IDOR,
+  leerer Bereich, Sitzungsänderung, Nebenläufigkeit, SQL-Injection,
+  Nicht-Entität-Anhang).
+- `npm test`: **318 Tests, 314 bestanden, 4 optionale Skips, 0
+  fehlgeschlagen** (inkl. der neuen 12).
+- DMS-Hardening mit separater Migrations-/Laufzeitrolle und frischer DB:
+  **3/3 bestanden**.
+- DMS P4 indirekte Berechtigungen (Gruppe/INHERIT TRUE, SET ROLE/INHERIT
+  FALSE, Eigentümer-, Superuser-Mitgliedschaft, erlaubte INSERT/SELECT):
+  **6/6 bestanden**.
+- `scripts/ci-dms-audit-setup.js`: PostgreSQL-14-kompatibel (kein
+  `GRANT ... WITH INHERIT FALSE`; `GRANT` + `ALTER ROLE ... NOINHERIT`).
+- Browser-Suite nach Fix: **229/229 bestanden** (inkl. API-008); die
+  `permissions-api`-Gruppe 9/9. Der Fehler lag im SPA-Catch-all (absolutes
+  `sendFile` → 500 für `/api/state`/unbekannte Routen); Fix in
+  `server/index.js` (root-relativ).
+
+### G.4 Restrisiken / Bewertung
+- Browser-Voll-Lauf **229/229**; Android `:app:testDebugUnitTest
+  :app:assembleDebug` bestanden (**44 Tests, 0 Fehler/Skips**, Debug-APK
+  8,1 MB). Docker-Integration bestanden: **29/29 Checks OK**, alle Flow-Phasen
+  BESTANDEN, Exit 0; Log `/tmp/docker-integration.log`, Evidenz
+  `/tmp/docker-evidence.json` (result BESTANDEN). Instrumentierte
+  Android-Tests bräuchten ein Gerät/Emulator. Die früheren Dokument-Nachweise
+  (42/42, CI-Backup 30/30) bleiben historisch, sind aber kein Neunachweis
+  dieser Korrektur.
+- TOTP-Lockout/Replay wurde serverseitig gelesen, aber nicht als eigener
+  End-to-End-Test nachgehalten.
+- Die Korrektur ist auf den geprüften Teststand begrenzt; kein vollständiger
+  Penetrationstest, keine Produktion mit echten Daten. Keine unbelegten
+  Aussagen über vollständige Sicherheit oder Produktionsreife.

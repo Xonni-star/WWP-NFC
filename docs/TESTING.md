@@ -54,6 +54,42 @@ Klartext-Secrets, Pflicht-Auswahl am Terminal, Entity-Filter im Server).
   den Wachbuch-Tests (`120d07b`). Die Produktions-URL ist keine Testumgebung;
   die CI nutzt eine isolierte Testinstanz/Testdatenbank.
 
+## Online-Wachbuch-Sicherheitstests (26.12.2026)
+
+Neue Tests: `test/wachbuch-security.test.js` (12 Szenarien) und
+`test/wachbuch-security-helpers.js` (frische Testdatenbank, Serverinstanz,
+Testclient, Fixture für e3 außerhalb des Mitarbeiterbereichs, e1 an fremdem
+Objekt s2, Nicht-Entität-Anhang, leerer Objektbereich). Ausführung mit einer
+Owner-Testdatenbank, z. B.:
+`WWP_SECURITY_OWNER_DATABASE_URL=postgres://.../wachtwerk_sec_test node --test test/wachbuch-security.test.js`.
+
+- Neue Wachbuch-Sicherheitstests: **12/12 bestanden**.
+- `npm test` (mit Testdatenbank): **318 Tests, 314 bestanden, 4 optionale
+  Skips, 0 fehlgeschlagen**; die neuen 12 Tests sind enthalten.
+- `test/dms-audit-hardening.test.js` mit separater Migrations-/Laufzeitrolle
+  und frischer Datenbank: **3/3 bestanden**.
+- `test/dms-audit-indirect-privileges.test.js` (P4: Gruppe/INHERIT TRUE,
+  SET ROLE/INHERIT FALSE, Eigentümer-/Superuser-Mitgliedschaft, erlaubte
+  INSERT/SELECT): **6/6 bestanden**.
+- `scripts/ci-dms-audit-setup.js` ist auf PostgreSQL 14 korrigiert
+  (`GRANT` + `ALTER ROLE ... NOINHERIT` statt `WITH INHERIT FALSE`).
+- Browser-Suite nach Fix: **229/229 bestanden** (inkl. API-008); die
+  `permissions-api`-Gruppe 9/9. Der Fehler lag im SPA-Catch-all (absolutes
+  `sendFile` → 500 für `/api/state`/unbekannte Routen); Fix in
+  `server/index.js` (root-relativ).
+- Android: `:app:testDebugUnitTest :app:assembleDebug` bestanden – **44 Tests,
+  0 Fehler, 0 Skips**; Debug-APK
+  `android/app/build/outputs/apk/debug/app-debug.apk` (8,1 MB), Build 1m20s.
+  Instrumentierte Tests (`androidTest`) bräuchten ein Gerät/Emulator und
+  wurden nicht ausgeführt.
+- Docker: `scripts/docker-integration-test.sh` bestanden – **29/29 Checks OK**,
+  alle Flow-Phasen im Log BESTANDEN, Exit 0; Log
+  `/tmp/docker-integration.log`, Evidenz `/tmp/docker-evidence.json`
+  (result BESTANDEN, Commit `d29f33bc…`); Testcontainer/Volumes mit
+  `down -v` entfernt. Die Evidenz enthält zusätzlich State-/Last-Dateien
+  ohne Flow-Evidenz (Skript-Spur); die 29 Checks und der Log sind die
+  belastbare Bestätigung.
+
 ## Nicht nachgewiesen
 
 - Kein vollständiger Ende-zu-Ende-Test einer echten Kommen-/Gehen-Buchung auf

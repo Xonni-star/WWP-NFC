@@ -464,7 +464,7 @@ app.get('/app', async (req, res, next) => {
   try {
     const session = await loadSession(req);
     if (!session || !session.totp_ok) return res.redirect('/');
-    res.sendFile(path.join(__dirname, 'views', 'app.html'));
+    res.sendFile('app.html', { root: path.join(__dirname, 'views') });
   } catch (err) { next(err); }
 });
 
@@ -643,7 +643,7 @@ app.use('/api/wachbuch', createWachbuchRouter({
 }));
 
 app.use(express.static(PUBLIC_DIR, { dotfiles: 'deny', index: 'index.html', maxAge: 0, etag: true, setHeaders: (res, filePath) => { if (/\.(html|js|css)$/.test(filePath)) res.setHeader('Cache-Control', 'no-store'); } }));
-app.get(/.*/, (_req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
+app.get(/.*/, (_req, res) => res.sendFile('index.html', { root: PUBLIC_DIR }));
 app.use((err, _req, res, _next) => {
   console.error(err);
   res.status(500).json({ error: 'Interner Fehler' });
