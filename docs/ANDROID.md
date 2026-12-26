@@ -11,7 +11,7 @@ Eine `MainActivity` (XML-Layout, Material 3) mit Unterstützung durch:
 | `auth/DeviceIdentity.kt` | Keystore-Schlüssel, Attestation-Kette, Metadaten |
 | `auth/AuthSession.kt` | Verschlüsselte lokale Speicherung (EncryptedSharedPreferences) |
 | `offline/*` | Offline-Warteschlange (Room), Sync-Worker, Scheduler |
-| `nfc/*` | Tag-UID und HMAC-Proof für sichere Tags |
+| `nfc/*` | Tag-UID; Proof für sichere Tags (ECDSA mit Keystore-Schlüssel, Legacy-Geräte HMAC) |
 
 ## Geräteidentität
 

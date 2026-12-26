@@ -278,12 +278,17 @@ app.post('/api/auth/totp/verify', requireSession(false), requireCsrf, async (req
   }
   const result = verifyTotp(user.totp_secret, req.body?.code);
   if (!result || !result.valid) {
-    const attempts = Number(user.totp_failed_attempts || 0) + 1;
-    if (attempts >= 5) {
-      await pool.query('UPDATE users SET totp_failed_attempts=$1, totp_locked_until=now()+interval \'15 minutes\' WHERE id=$2', [attempts, req.session.user_id]);
-    } else {
-      await pool.query('UPDATE users SET totp_failed_attempts=$1, totp_locked_until=NULL WHERE id=$2', [attempts, req.session.user_id]);
-    }
+    // Atomar hochzaehlen (auch bei parallelen Fehlversuchen): Sperre greift,
+    // sobald der Zaehler 5 erreicht; danach 15 Minuten gesperrt.
+    await pool.query(
+      `UPDATE users
+          SET totp_failed_attempts = totp_failed_attempts + 1,
+              totp_locked_until = CASE WHEN totp_failed_attempts + 1 >= 5
+                                       THEN now() + interval '15 minutes'
+                                       ELSE NULL END
+        WHERE id = $1`,
+      [req.session.user_id]
+    );
     return res.status(401).json({ error: 'Code ungültig' });
   }
   if (user.totp_last_counter !== null && BigInt(result.counter) <= BigInt(user.totp_last_counter)) {
