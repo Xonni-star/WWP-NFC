@@ -229,6 +229,59 @@ function zonedTimeParts(value, timeZone = TIMEZONE) {
   return zonedParts(value, timeZone);
 }
 
+
+// Offset (ms) der Zeitzone zum UTC-Zeitpunkt utcMs (positiv oestlich von UTC).
+function zoneOffsetMs(utcMs, timeZone = TIMEZONE) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  }).formatToParts(new Date(utcMs));
+  const get = (type) => Number(parts.find((part) => part.type === type)?.value);
+  let hour = get('hour');
+  if (hour === 24) hour = 0;
+  return Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second')) - utcMs;
+}
+
+// Parst eine Zeitangabe zu einem UTC-Zeitpunkt, unabhaengig von der
+// Systemzeitzone des Servers:
+//  - Mit explizitem Offset/Z ('2026-12-26T08:00:00Z', '+01:00') direkt.
+//  - Lokale Angabe ohne Zone ('YYYY-MM-DDTHH:MM[:SS]', z. B. datetime-local)
+//    gilt in der Firmenzeitzone (Europe/Berlin).
+// Rueckgabe { iso } oder { error: 'format' | 'nonexistent' | 'ambiguous' }.
+// Bei der Zeitumstellung: nicht existierende Uhrzeiten (Sommerzeitbeginn) und
+// mehrdeutige Uhrzeiten (Winterzeitbeginn, kommen zweimal vor) werden NICHT
+// stillschweigend falsch gespeichert, sondern abgelehnt.
+function parseLocalDateTimeToUtc(value, timeZone = TIMEZONE) {
+  const text = String(value ?? '').trim();
+  if (!text) return { error: 'format' };
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    const direct = new Date(text);
+    if (!Number.isFinite(direct.getTime())) return { error: 'format' };
+    return { iso: direct.toISOString() };
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
+  if (!match) return { error: 'format' };
+  const [, ys, mos, ds, hs, mis, ss] = match;
+  const year = Number(ys), month = Number(mos), day = Number(ds);
+  const hour = Number(hs), minute = Number(mis), second = Number(ss || 0);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return { error: 'format' };
+  const guess = Date.UTC(year, month - 1, day, hour, minute, second);
+  // Pruefen, ob das Datum ueberhaupt existiert (z. B. 31.02. wird abgelehnt).
+  const check = new Date(guess);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return { error: 'format' };
+  const offsets = [...new Set([
+    zoneOffsetMs(guess - 86400000, timeZone),
+    zoneOffsetMs(guess, timeZone),
+    zoneOffsetMs(guess + 86400000, timeZone)
+  ])];
+  const candidates = [...new Set(offsets
+    .map((offset) => guess - offset)
+    .filter((utcMs) => zoneOffsetMs(utcMs, timeZone) === guess - utcMs))];
+  if (candidates.length === 0) return { error: 'nonexistent' };
+  if (candidates.length > 1) return { error: 'ambiguous' };
+  return { iso: new Date(candidates[0]).toISOString() };
+}
+
 function publicDevice(row) {
   if (!row) return row;
   const { registration_secret_enc, public_key_pem, attestation_json, ...device } = row;
@@ -2910,9 +2963,21 @@ function createTimeTrackingRouter(options) {
   router.post('/corrections', authedMutation, async (req, res, next) => {
     try {
       const eventId = safeText(req.body?.eventId, 100);
-      const requestedTime = zonedTimeParts(req.body?.requestedTime, TIMEZONE);
       const reason = safeText(req.body?.reason, 2000);
-      if (!eventId || !requestedTime || !reason) return res.status(400).json({ error: 'Event, neue Zeit und Grund sind erforderlich' });
+      if (!eventId || !reason) return res.status(400).json({ error: 'Event, neue Zeit und Grund sind erforderlich' });
+      // Lokale Zeitangaben (datetime-local, ohne Zeitzone) gelten in
+      // Europe/Berlin und werden DST-sicher nach UTC umgerechnet - unabhaengig
+      // von der Systemzeitzone des Servers. Kein new Date(localTime), das auf
+      // einem UTC-Server eine Stunde daneben liegen wuerde.
+      const parsedTime = parseLocalDateTimeToUtc(req.body?.requestedTime, TIMEZONE);
+      if (parsedTime.error === 'nonexistent') {
+        return res.status(422).json({ error: 'Diese Uhrzeit existiert am gewählten Tag nicht (Zeitumstellung).', code: 'local_time_nonexistent' });
+      }
+      if (parsedTime.error === 'ambiguous') {
+        return res.status(422).json({ error: 'Diese Uhrzeit kommt am gewählten Tag zweimal vor (Zeitumstellung). Bitte die Zeit mit Zeitzone angeben.', code: 'local_time_ambiguous' });
+      }
+      if (parsedTime.error || !parsedTime.iso) return res.status(400).json({ error: 'Event, neue Zeit und Grund sind erforderlich' });
+      const requestedIso = parsedTime.iso;
       const eventRes = await pool.query('SELECT * FROM time_tracking_events WHERE id=$1', [eventId]);
       if (!eventRes.rows.length) return res.status(404).json({ error: 'Ereignis nicht gefunden' });
       const event = eventRes.rows[0];
@@ -2923,17 +2988,27 @@ function createTimeTrackingRouter(options) {
         if (!scope.siteIds.includes(event.site_id)) return res.status(403).json({ error: 'Ereignis liegt außerhalb des Objektbereichs' });
       }
       const id = crypto.randomUUID();
-      await pool.query(
-        `INSERT INTO time_tracking_event_corrections
-           (id,event_id,requested_time,reason,requested_by,status,created_at,updated_at)
-         VALUES ($1,$2,$3,$4,$5,'pending',now(),now())`,
-        [id, eventId, new Date(req.body.requestedTime).toISOString(), reason, req.session.user_id]
-      );
-      await pool.query(
-        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
-        [req.session.user_id, 'time_tracking_correction_requested', { correctionId: id, eventId, requestedTime: req.body.requestedTime, reason }]
-      );
-      res.status(201).json({ ok: true, correctionId: id, status: 'pending' });
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO time_tracking_event_corrections
+             (id,event_id,requested_time,reason,requested_by,status,created_at,updated_at)
+           VALUES ($1,$2,$3,$4,$5,'pending',now(),now())`,
+          [id, eventId, requestedIso, reason, req.session.user_id]
+        );
+        await client.query(
+          'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+          [req.session.user_id, 'time_tracking_correction_requested', { correctionId: id, eventId, requestedTime: requestedIso, requestedInput: String(req.body?.requestedTime || '').slice(0, 60), timezone: TIMEZONE, reason }]
+        );
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+      res.status(201).json({ ok: true, correctionId: id, status: 'pending', requestedTime: requestedIso });
     } catch (error) {
       next(error);
     }
@@ -2945,57 +3020,90 @@ function createTimeTrackingRouter(options) {
       const decision = req.body?.decision;
       if (!['approved', 'rejected'].includes(decision)) return res.status(400).json({ error: 'Ungültige Entscheidung' });
       const id = safeText(req.params.id, 100);
-      const correction = await pool.query(
-        `SELECT c.*,e.employee_id,e.site_id
-           FROM time_tracking_event_corrections c
-           JOIN time_tracking_events e ON e.id=c.event_id
-          WHERE c.id=$1`,
-        [id]
-      );
-      if (!correction.rows.length) return res.status(404).json({ error: 'Korrektur nicht gefunden' });
-      if (req.session.role === 'site_lead') {
-        const full = await readState(pool);
-        const scope = scopedSiteAndEmployeeIds(full, req.session);
-        if (!scope.siteIds.includes(correction.rows[0].site_id)) return res.status(403).json({ error: 'Korrektur liegt außerhalb des Objektbereichs' });
-      }
-      if (correction.rows[0].status !== 'pending') return res.status(409).json({ error: 'Korrektur wurde bereits bearbeitet' });
-      const correctionRow = correction.rows[0];
-      let shiftId = null;
-      if (decision === 'approved') {
-        const shiftResult = await pool.query(
-          `SELECT id,employee_id,site_id,date,start_time,end_time
-             FROM shifts
-            WHERE employee_id=$1 AND site_id=$2`,
-          [correctionRow.employee_id, correctionRow.site_id]
+      // Sperre auf der Korrekturzeile + Statuspruefung + Event-Aenderung +
+      // Audit in EINER Transaktion: eine Entscheidung gilt genau einmal,
+      // parallele Entscheidungen koennen sich nicht widersprechen, und ein
+      // Fehler in einem Schritt rollt alles zurueck.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const correction = await client.query(
+          `SELECT c.*,e.employee_id,e.site_id
+             FROM time_tracking_event_corrections c
+             JOIN time_tracking_events e ON e.id=c.event_id
+            WHERE c.id=$1
+            FOR UPDATE OF c`,
+          [id]
         );
-        shiftId = resolveShiftForTime(
-          shiftResult.rows,
-          correctionRow.employee_id,
-          correctionRow.site_id,
-          correctionRow.requested_time,
-          TIMEZONE
-        );
-        if (shiftId === 'ambiguous') {
-          return res.status(422).json({ error: 'Der neue Zeitpunkt liegt in mehreren Schichten; bitte die Schicht vor der Freigabe prüfen' });
+        if (!correction.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'Korrektur nicht gefunden' });
         }
-      }
-      await pool.query(
-        `UPDATE time_tracking_event_corrections
-           SET status=$2,decided_by=$3,decided_at=now(),updated_at=now()
-         WHERE id=$1`,
-        [id, decision, req.session.user_id]
-      );
-      if (decision === 'approved') {
-        await pool.query(
-          'UPDATE time_tracking_events SET effective_time=$2,shift_id=$3 WHERE id=$1',
-          [correctionRow.event_id, correctionRow.requested_time, shiftId]
+        const correctionRow = correction.rows[0];
+        if (req.session.role === 'site_lead') {
+          const full = await readState(pool);
+          const scope = scopedSiteAndEmployeeIds(full, req.session);
+          if (!scope.siteIds.includes(correctionRow.site_id)) {
+            await client.query('ROLLBACK');
+            return res.status(403).json({ error: 'Korrektur liegt außerhalb des Objektbereichs' });
+          }
+        }
+        if (correctionRow.status !== 'pending') {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'Korrektur wurde bereits bearbeitet' });
+        }
+        let shiftId = null;
+        if (decision === 'approved') {
+          const shiftResult = await client.query(
+            `SELECT id,employee_id,site_id,date,start_time,end_time
+               FROM shifts
+              WHERE employee_id=$1 AND site_id=$2`,
+            [correctionRow.employee_id, correctionRow.site_id]
+          );
+          shiftId = resolveShiftForTime(
+            shiftResult.rows,
+            correctionRow.employee_id,
+            correctionRow.site_id,
+            correctionRow.requested_time,
+            TIMEZONE
+          );
+          if (shiftId === 'ambiguous') {
+            await client.query('ROLLBACK');
+            return res.status(422).json({ error: 'Der neue Zeitpunkt liegt in mehreren Schichten; bitte die Schicht vor der Freigabe prüfen' });
+          }
+        }
+        const updatedCorrection = await client.query(
+          `UPDATE time_tracking_event_corrections
+             SET status=$2,decided_by=$3,decided_at=now(),updated_at=now()
+           WHERE id=$1 AND status='pending'`,
+          [id, decision, req.session.user_id]
         );
+        if (!updatedCorrection.rowCount) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'Korrektur wurde bereits bearbeitet' });
+        }
+        if (decision === 'approved') {
+          const updatedEvent = await client.query(
+            'UPDATE time_tracking_events SET effective_time=$2,shift_id=$3 WHERE id=$1',
+            [correctionRow.event_id, correctionRow.requested_time, shiftId]
+          );
+          if (!updatedEvent.rowCount) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Ereignis nicht gefunden' });
+          }
+        }
+        await client.query(
+          'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+          [req.session.user_id, 'time_tracking_correction_decided', { correctionId: id, eventId: correctionRow.event_id, decision, shiftId }]
+        );
+        await client.query('COMMIT');
+        res.json({ ok: true, status: decision });
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
       }
-      await pool.query(
-        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
-        [req.session.user_id, 'time_tracking_correction_decided', { correctionId: id, eventId: correction.rows[0].event_id, decision }]
-      );
-      res.json({ ok: true, status: decision });
     } catch (error) {
       next(error);
     }
@@ -3125,23 +3233,35 @@ function createTimeTrackingRouter(options) {
       if (!Number.isFinite(leaveBalanceDays) || leaveBalanceDays < 0) return res.status(400).json({ error: 'Urlaubssaldo ist ungültig' });
       const asOfDate = req.body?.asOfDate ? safeText(req.body.asOfDate, 10) : null;
       if (asOfDate && !/^\d{4}-\d{2}-\d{2}$/.test(asOfDate)) return res.status(400).json({ error: 'Ungültiges Stichtagsdatum' });
-      await pool.query(
-        `INSERT INTO time_tracking_time_accounts
-           (employee_id,contract_monthly_minutes,overtime_balance_minutes,leave_balance_days,as_of_date,updated_by,created_at,updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,now(),now())
-         ON CONFLICT (employee_id) DO UPDATE
-           SET contract_monthly_minutes=EXCLUDED.contract_monthly_minutes,
-               overtime_balance_minutes=EXCLUDED.overtime_balance_minutes,
-               leave_balance_days=EXCLUDED.leave_balance_days,
-               as_of_date=EXCLUDED.as_of_date,
-               updated_by=EXCLUDED.updated_by,
-               updated_at=now()`,
-        [employeeId, contractMonthlyMinutes, overtimeBalanceMinutes, leaveBalanceDays, asOfDate, req.session.user_id]
-      );
-      await pool.query(
-        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
-        [req.session.user_id, 'time_tracking_time_account_updated', { employeeId, contractMonthlyMinutes, overtimeBalanceMinutes, leaveBalanceDays, asOfDate }]
-      );
+      // Kontostand und Audit gemeinsam in einer Transaktion (kein halb
+      // gespeicherter Stand, wenn der Audit-Eintrag scheitert).
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO time_tracking_time_accounts
+             (employee_id,contract_monthly_minutes,overtime_balance_minutes,leave_balance_days,as_of_date,updated_by,created_at,updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,now(),now())
+           ON CONFLICT (employee_id) DO UPDATE
+             SET contract_monthly_minutes=EXCLUDED.contract_monthly_minutes,
+                 overtime_balance_minutes=EXCLUDED.overtime_balance_minutes,
+                 leave_balance_days=EXCLUDED.leave_balance_days,
+                 as_of_date=EXCLUDED.as_of_date,
+                 updated_by=EXCLUDED.updated_by,
+                 updated_at=now()`,
+          [employeeId, contractMonthlyMinutes, overtimeBalanceMinutes, leaveBalanceDays, asOfDate, req.session.user_id]
+        );
+        await client.query(
+          'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+          [req.session.user_id, 'time_tracking_time_account_updated', { employeeId, contractMonthlyMinutes, overtimeBalanceMinutes, leaveBalanceDays, asOfDate }]
+        );
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
       res.json({ ok: true, employeeId });
     } catch (error) {
       next(error);
@@ -3162,34 +3282,64 @@ function createTimeTrackingRouter(options) {
       const employee = await pool.query('SELECT id FROM employees WHERE id=$1', [employeeId]);
       if (!employee.rows.length) return res.status(404).json({ error: 'Mitarbeiter nicht gefunden' });
       const balanceDeltaMinutes = workedMinutes - plannedMinutes + adjustmentMinutes;
+      const entryReason = safeText(req.body?.reason, 2000);
       const id = crypto.randomUUID();
-      await pool.query(
-        `INSERT INTO time_tracking_time_accounts
-           (employee_id,contract_monthly_minutes,overtime_balance_minutes,leave_balance_days,as_of_date,updated_by,created_at,updated_at)
-         VALUES ($1,0,0,0,NULL,$2,now(),now())
-         ON CONFLICT (employee_id) DO NOTHING`,
-        [employeeId, req.session.user_id]
-      );
-      await pool.query(
-        `INSERT INTO time_tracking_time_account_entries
-           (id,employee_id,period_from,period_to,planned_minutes,worked_minutes,adjustment_minutes,balance_delta_minutes,reason,created_by,created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
-        [id, employeeId, periodFrom, periodTo, plannedMinutes, workedMinutes, adjustmentMinutes, balanceDeltaMinutes,
-         safeText(req.body?.reason, 2000), req.session.user_id]
-      );
-      await pool.query(
-        `UPDATE time_tracking_time_accounts
-           SET overtime_balance_minutes=overtime_balance_minutes+$2,
-               updated_by=$3,
-               updated_at=now()
-         WHERE employee_id=$1`,
-        [employeeId, balanceDeltaMinutes, req.session.user_id]
-      );
-      await pool.query(
-        'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
-        [req.session.user_id, 'time_tracking_time_account_entry_created', { entryId: id, employeeId, periodFrom, periodTo, balanceDeltaMinutes }]
-      );
-      res.status(201).json({ ok: true, entryId: id, balanceDeltaMinutes });
+      // Kontostand sperren (FOR UPDATE), Buchung einfuegen, Saldo fortschreiben
+      // und Audit schreiben - in EINER Transaktion. Gleiche Buchung (identischer
+      // Zeitraum/Werte/Grund) wird nicht doppelt gebucht (409).
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO time_tracking_time_accounts
+             (employee_id,contract_monthly_minutes,overtime_balance_minutes,leave_balance_days,as_of_date,updated_by,created_at,updated_at)
+           VALUES ($1,0,0,0,NULL,$2,now(),now())
+           ON CONFLICT (employee_id) DO NOTHING`,
+          [employeeId, req.session.user_id]
+        );
+        const account = await client.query(
+          'SELECT overtime_balance_minutes FROM time_tracking_time_accounts WHERE employee_id=$1 FOR UPDATE',
+          [employeeId]
+        );
+        const duplicate = await client.query(
+          `SELECT id FROM time_tracking_time_account_entries
+            WHERE employee_id=$1 AND period_from=$2::date AND period_to=$3::date
+              AND planned_minutes=$4 AND worked_minutes=$5 AND adjustment_minutes=$6
+              AND COALESCE(reason,'')=$7
+            LIMIT 1`,
+          [employeeId, periodFrom, periodTo, plannedMinutes, workedMinutes, adjustmentMinutes, entryReason]
+        );
+        if (duplicate.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({ error: 'Diese Zeitkontobuchung existiert bereits.', entryId: duplicate.rows[0].id });
+        }
+        await client.query(
+          `INSERT INTO time_tracking_time_account_entries
+             (id,employee_id,period_from,period_to,planned_minutes,worked_minutes,adjustment_minutes,balance_delta_minutes,reason,created_by,created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now())`,
+          [id, employeeId, periodFrom, periodTo, plannedMinutes, workedMinutes, adjustmentMinutes, balanceDeltaMinutes, entryReason, req.session.user_id]
+        );
+        const newBalance = Number(account.rows[0]?.overtime_balance_minutes || 0) + balanceDeltaMinutes;
+        await client.query(
+          `UPDATE time_tracking_time_accounts
+             SET overtime_balance_minutes=$2,
+                 updated_by=$3,
+                 updated_at=now()
+           WHERE employee_id=$1`,
+          [employeeId, newBalance, req.session.user_id]
+        );
+        await client.query(
+          'INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3)',
+          [req.session.user_id, 'time_tracking_time_account_entry_created', { entryId: id, employeeId, periodFrom, periodTo, balanceDeltaMinutes, overtimeBalanceMinutes: newBalance }]
+        );
+        await client.query('COMMIT');
+        res.status(201).json({ ok: true, entryId: id, balanceDeltaMinutes });
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
     } catch (error) {
       next(error);
     }
@@ -3386,7 +3536,14 @@ function createTimeTrackingRouter(options) {
           summary.status
         ])
       ];
-      const escape = value => `"${String(value ?? '').replace(/"/g,'""')}"`;
+      // CSV-Formel-Injection verhindern: Zellen, die mit = + - @ (oder Tab/CR)
+      // beginnen, bekommen ein fuehrendes Apostroph, damit Excel/LibreOffice den
+      // Inhalt als Text und nicht als Formel ausfuehrt. Escaping bleibt erhalten.
+      const escape = value => {
+        const raw = String(value ?? '');
+        const guarded = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+        return `"${guarded.replace(/"/g,'""')}"`;
+      };
       const csv = csvRows.map(row => row.map(escape).join(';')).join('\r\n');
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="zeiterfassung-${from}-${to}.csv"`);
@@ -3510,6 +3667,7 @@ module.exports = {
   timeRangeMinutes,
   zonedParts,
   zonedTimeParts,
+  parseLocalDateTimeToUtc,
   lockEmployee,
   verifyDeviceToken,
   encryptSecret,

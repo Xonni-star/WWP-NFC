@@ -184,6 +184,13 @@ GET /api/time-tracking/reports/export.pdf
 GET /api/time-tracking/sync/pending/:clientId
 ```
 
+> **Hinweis (Stand 26.12.2026):** `GET /api/time-tracking/sync/pending/:clientId` ist
+> bewusst **nicht implementiert**. Es gibt serverseitig keine Client-Identität; der
+> Pending-Status der Offline-Buchungen lebt auf dem Terminal (lokale Warteschlange,
+> `/sync/batch` ist idempotent über `operationId`). Der Endpunkt antwortet deshalb
+> mit **HTTP 501** (`code: not_implemented`) statt einem stillen leeren Ergebnis und
+> wird in der Oberfläche nicht als verfügbar dargestellt.
+
 Alle mutierenden Endpunkte verwenden:
 
 - bestehende TOTP-Session
