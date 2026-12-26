@@ -659,6 +659,7 @@
   let dmsDeadlines = [];
   let dmsApprovals = [];
   let dmsFolders = [];
+  let dmsPermissions = [];
   async function loadDms(){
     try{
       const [list, overview] = await Promise.all([
@@ -676,6 +677,7 @@
       const dl=await fetch('/api/dms/deadlines?days=60');dmsDeadlines=dl.ok?(await dl.json()).deadlines||[]:[];
       const ap=await fetch('/api/dms/approvals');dmsApprovals=ap.ok?(await ap.json()).approvals||[]:[];
       const fo=await fetch('/api/dms/folders');dmsFolders=fo.ok?(await fo.json()).folders||[]:[];
+      if(overview.canAdminister){const pm=await fetch('/api/dms/permissions');dmsPermissions=pm.ok?(await pm.json()).permissions||[]:[];}
     }catch(err){ toast(err.message || 'DMS konnte nicht geladen werden', true); }
   }
   function dmsBadge(status){
@@ -691,6 +693,29 @@
         <td><button class="btn btn-sm" data-action="dms-rename-folder" data-id="${safe(f.id)}" data-name="${safe(f.name)}">Umbenennen</button>
         <button class="btn btn-sm" data-action="dms-delete-folder" data-id="${safe(f.id)}">Löschen</button></td></tr>`).join('') || '<tr><td colspan="4">Noch keine Ordner.</td></tr>'}
       </tbody></table></div></section>`;
+  }
+  function dmsPermissionsPanel(){
+    const users=(state.users||[]).filter(u=>u.status!=='Gesperrt');
+    const empName=id=>{const e=(state.employees||[]).find(x=>x.id===id);return e?`${e.first||''} ${e.last||''}`.trim()||id:id;};
+    const siteName=id=>siteLabel(id);
+    const rows=dmsPermissions.map(pm=>{
+      const scopeLabel=pm.employee_id?`Personalakte: ${empName(pm.employee_id)}`:(pm.site_id?`Objekt: ${siteName(pm.site_id)}`:'Alle Bereiche');
+      const toggle=(flag,label,on)=>`<button class="btn btn-sm ${on?'btn-primary':''}" data-action="dms-permission-toggle" data-id="${safe(pm.id)}" data-flag="${flag}" data-value="${on?'0':'1'}">${label}</button>`;
+      return `<tr><td><b>${safe(pm.user_email||pm.user_id)}</b></td><td>${safe(scopeLabel)}</td><td>${toggle('canView','Ansehen',pm.can_view)} ${toggle('canEdit','Bearbeiten',pm.can_edit)} ${toggle('canApprove','Freigeben',pm.can_approve)}</td>
+        <td><button class="btn btn-sm btn-danger" data-action="dms-permission-revoke" data-id="${safe(pm.id)}">Widerrufen</button></td></tr>`;
+    }).join('') || '<tr><td colspan="4">Keine ausdrücklichen Freigaben.</td></tr>';
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Berechtigungen</h2><p>Ausdrückliche Freigaben für Personalakten, Objekte und vertrauliche Dokumente. Nur die Geschäftsführung kann sie vergeben oder widerrufen; jede Änderung wird protokolliert.</p></div></div>
+      <div class="data-table-wrap"><table><thead><tr><th>BENUTZER</th><th>BEREICH</th><th>RECHTE</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="row-gap8-center mt-15">
+        <select id="perm-user" class="mt-0">${users.map(u=>`<option value="${safe(u.id)}">${safe(u.email||u.name)} (${safe(u.role)})</option>`).join('')}</select>
+        <select id="perm-scope-type" class="mt-0"><option value="all">Alle Bereiche</option><option value="site">Objekt</option><option value="employee">Personalakte</option></select>
+        <select id="perm-site" class="mt-0">${(state.sites||[]).map(st=>`<option value="${safe(st.id)}">${safe(st.name)}</option>`).join('')}</select>
+        <select id="perm-employee" class="mt-0">${(state.employees||[]).map(e=>`<option value="${safe(e.id)}">${safe(`${e.first||''} ${e.last||''}`.trim()||e.id)}</option>`).join('')}</select>
+        <label><input type="checkbox" id="perm-can-view" checked> Ansehen</label>
+        <label><input type="checkbox" id="perm-can-edit"> Bearbeiten</label>
+        <label><input type="checkbox" id="perm-can-approve"> Freigeben</label>
+        <button class="btn btn-primary" data-action="dms-permission-save">Freigabe erteilen</button>
+      </div></section>`;
   }
   function dmsApprovalsPanel(){
     return `<section class="panel mt-22"><div class="panel-head"><div><h2>Freigaben</h2><p>Eingereichte Dokumente warten auf eine unabhängige Entscheidung. Der Einreicher kann nicht selbst entscheiden.</p></div></div>
@@ -748,12 +773,13 @@
       <div class="role-card"><h3>${o.expiring || 0}</h3><p>laufen bald ab</p></div>
     </div>
     <div class="button-row my-10-14">
-      ${[['documents','Dokumente'],['folders','Ordner'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['approvals','Freigaben'],['archive','Archiv']].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
+      ${[...[['documents','Dokumente'],['folders','Ordner'],['personal','Personalakten'],['sites','Objektakten'],['customers','Kunden & Verträge'],['approvals','Freigaben'],['archive','Archiv']],...(o.canAdminister?[['permissions','Berechtigungen']]:[])].map(([key,label])=>`<button class="btn ${dmsTab===key?'btn-primary':''}" data-action="dms-tab" data-tab="${key}">${label}</button>`).join('')}
     </div>
     ${dmsTab==='customers' ? dmsCustomersPanel() : ''}
     ${dmsTab==='personal' ? dmsPersonalPanel() : ''}
     ${dmsTab==='approvals' ? dmsApprovalsPanel() : ''}
     ${dmsTab==='folders' ? dmsFoldersPanel() : ''}
+    ${dmsTab==='permissions' ? dmsPermissionsPanel() : ''}
     ${dmsTab==='sites' ? dmsSiteFilesPanel() : ''}
     ${dmsDeadlinesPanel()}
     <section class="panel table-panel mt-22"><div class="panel-head"><div><h2>${dmsTab==='archive' ? 'Archiv' : 'Dokumente'}</h2><p>Nur Dokumente, für die Sie Berechtigung haben.</p></div></div>
@@ -1372,6 +1398,45 @@
           toast(`Backup hochgeladen: ${data.rows} Datensätze aus ${data.tables} Tabellen.`);
           await loadBackupList();
         }catch(err){toast(err.message||'Hochladen fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'dms-permission-save':{
+      (async()=>{
+        try{
+          const scopeType=document.querySelector('#perm-scope-type')?.value||'all';
+          const body={userId:document.querySelector('#perm-user')?.value||'',canView:!!document.querySelector('#perm-can-view')?.checked,canEdit:!!document.querySelector('#perm-can-edit')?.checked,canApprove:!!document.querySelector('#perm-can-approve')?.checked};
+          if(scopeType==='site')body.siteId=document.querySelector('#perm-site')?.value||'';
+          if(scopeType==='employee')body.employeeId=document.querySelector('#perm-employee')?.value||'';
+          const res=await fetch('/api/dms/permissions',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify(body)});
+          const data=await readJson(res);
+          if(!res.ok)throw new Error(data.error||'Freigabe fehlgeschlagen');
+          toast('Freigabe erteilt.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-permission-toggle':{
+      (async()=>{
+        try{
+          const flag=el.dataset.flag,value=el.dataset.value==='1';
+          const res=await fetch(`/api/dms/permissions/${encodeURIComponent(idv)}`,{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({[flag]:value})});
+          const data=await readJson(res);
+          if(!res.ok)throw new Error(data.error||'Änderung fehlgeschlagen');
+          toast('Freigabe geändert.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'dms-permission-revoke':{
+      if(!confirm('Diese Freigabe wirklich widerrufen?'))break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/dms/permissions/${encodeURIComponent(idv)}`,{method:'DELETE',headers:{'X-CSRF-Token':csrfToken}});
+          const data=await readJson(res);
+          if(!res.ok)throw new Error(data.error||'Widerruf fehlgeschlagen');
+          toast('Freigabe widerrufen.');await loadDms();render();
+        }catch(err){toast(err.message,true);}
       })();
       break;
     }

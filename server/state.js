@@ -62,6 +62,21 @@ function activeCoverages(state, userId, today = isoDate(new Date())) {
   return (state.coverages || []).filter(c => c.userId === userId && c.from <= today && today <= c.to);
 }
 
+// Gemeinsame Objektbereichslogik fuer Hauptsystem, DMS und Wachbuch:
+// Vollrollen sehen alles, Objektleitung die eigenen site_ids plus am Stichtag
+// aktive Vertretungen (coverages). Andere Rollen haben keinen Objektbereich.
+function scopedSiteIdsFor(user, coverages = [], today = isoDate(new Date())) {
+  if (['management', 'admin', 'dispatcher'].includes(user.role)) return { full: true, siteIds: null };
+  if (user.role !== 'site_lead') return { full: false, siteIds: [] };
+  return {
+    full: false,
+    siteIds: [...new Set([
+      ...(user.siteIds || []),
+      ...(coverages || []).filter(c => c && c.userId === user.id && c.from && c.to && c.from <= today && today <= c.to).map(c => c.siteId)
+    ])]
+  };
+}
+
 function scopeFor(state, user, today = isoDate(new Date())) {
   const full = ['management', 'admin', 'dispatcher'].includes(user.role);
   if (full) return { full: true, siteIds: null, employeeIds: null };
@@ -69,11 +84,17 @@ function scopeFor(state, user, today = isoDate(new Date())) {
     const own = state.employees.find(e => e.id === user.employeeId);
     return { full: false, siteIds: [], employeeIds: own ? [own.id] : [] };
   }
-  const siteIds = [...new Set([...(user.siteIds || []), ...activeCoverages(state, user.id, today).map(c => c.siteId)])];
+  const siteIds = scopedSiteIdsFor(user, state.coverages || [], today).siteIds;
+  // Aktueller Mitarbeiterbereich: Grundzuweisung (e.sites) oder eine am
+  // Stichtag gueltige befristete Zuweisung. Abgelaufene/kuenftige befristete
+  // Zuweisungen und historische Dienste begruenden KEINE aktuelle Sichtbarkeit
+  // von Personal-/Abwesenheitsdaten (die Dienste selbst bleiben objektbezogen
+  // sichtbar). Massgeblich ist dasselbe Datumsformat (YYYY-MM-DD) wie in
+  // employees.tempAssignments.
   const employeeIds = (state.employees || []).filter(e =>
     (e.sites || []).some(id => siteIds.includes(id)) ||
-    (e.tempAssignments || []).some(t => siteIds.includes(t.siteId)) ||
-    (state.shifts || []).some(s => s.employeeId === e.id && siteIds.includes(s.siteId))
+    (e.tempAssignments || []).some(t => t && t.siteId && t.from && t.to
+      && siteIds.includes(t.siteId) && t.from <= today && today <= t.to)
   ).map(e => e.id);
   return { full: false, siteIds, employeeIds };
 }
@@ -126,9 +147,11 @@ async function replaceTable(client, table, rows, mapper, protectedIds = []) {
 // Rows referenced by time tracking (terminals, badges, events, accounts) use
 // ON DELETE RESTRICT. Upsert incoming rows and delete only ids that are gone
 // from the incoming state and no longer referenced.
-async function syncReferencedTable(client, table, rows, mapper) {
-  // Jede Zeile einzeln mit SAVEPOINT: ein fehlerhafter Datensatz darf die
-  // gesamte Transaktion (und damit das ganze Speichern) nicht abbrechen.
+async function syncReferencedTable(client, table, rows, mapper, failures = [], skippedDeletes = []) {
+  // Jede Zeile einzeln mit SAVEPOINT, damit ein fehlerhafter Datensatz die
+  // Transaktion nicht in einen abgebrochenen Zustand bringt. Der Fehler wird
+  // aber NICHT verschluckt: er landet in `failures`, und der Aufrufer rollt
+  // die gesamte Speicherung zurueck und meldet ihn an den Client.
   let index = 0;
   for (const row of rows) {
     const savepoint = `sync_${table}_${index++}`;
@@ -138,7 +161,8 @@ async function syncReferencedTable(client, table, rows, mapper) {
       await client.query(`RELEASE SAVEPOINT ${savepoint}`);
     } catch (error) {
       await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`).catch(() => {});
-      console.error(`syncReferencedTable(${table}): Zeile uebersprungen -`, error.message);
+      console.error(`syncReferencedTable(${table}): Zeile ${row?.id} nicht gespeichert -`, error.message);
+      failures.push({ table, id: row?.id ?? null, code: error.code || null, message: String(error.message || error).slice(0, 300) });
     }
   }
   const ids = rows.map((row) => row.id);
@@ -155,6 +179,9 @@ async function syncReferencedTable(client, table, rows, mapper) {
       } catch (error) {
         await client.query('ROLLBACK TO SAVEPOINT sync_delete').catch(() => {});
         if (error.code !== '23503') throw error;
+        // Fremd referenziert (z. B. Zeiterfassung): Datensatz bleibt erhalten
+        // und wird als Warnung zurueckgemeldet statt still uebersprungen.
+        skippedDeletes.push({ table, id, code: error.code, message: String(error.message || error).slice(0, 300) });
       }
     }
   }
@@ -162,6 +189,8 @@ async function syncReferencedTable(client, table, rows, mapper) {
 
 async function applyStatePatch(pool, user, incoming, baseVersion) {
   const client = await pool.connect();
+  const failures = [];
+  const skippedDeletes = [];
   try {
     await client.query('BEGIN');
     const metaRes = await client.query('SELECT version FROM meta WHERE id = 1 FOR UPDATE');
@@ -287,7 +316,8 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
         // with ON DELETE RESTRICT: upsert in place, never delete referenced rows.
         await syncReferencedTable(
           client, 'employees', incomingState.employees,
-          { sql: 'INSERT INTO employees (id, number, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET number=EXCLUDED.number, data=EXCLUDED.data', params: employee => [employee.id, employee.number || '', employee] }
+          { sql: 'INSERT INTO employees (id, number, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET number=EXCLUDED.number, data=EXCLUDED.data', params: employee => [employee.id, employee.number || '', employee] },
+          failures, skippedDeletes
         );
       }
       if (Array.isArray(incomingState.customers)) {
@@ -296,11 +326,12 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
       if (Array.isArray(incomingState.sites)) {
         await syncReferencedTable(
           client, 'sites', incomingState.sites,
-          { sql: 'INSERT INTO sites (id, customer_id, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET customer_id=EXCLUDED.customer_id, data=EXCLUDED.data', params: site => [site.id, site.customerId || null, site] }
+          { sql: 'INSERT INTO sites (id, customer_id, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET customer_id=EXCLUDED.customer_id, data=EXCLUDED.data', params: site => [site.id, site.customerId || null, site] },
+          failures, skippedDeletes
         );
       }
       if (Array.isArray(incomingState.shifts)) {
-        await syncReferencedTable(client, 'shifts', incomingState.shifts, { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO UPDATE SET site_id=EXCLUDED.site_id, date=EXCLUDED.date, start_time=EXCLUDED.start_time, end_time=EXCLUDED.end_time, employee_id=EXCLUDED.employee_id, data=EXCLUDED.data', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] });
+        await syncReferencedTable(client, 'shifts', incomingState.shifts, { sql: 'INSERT INTO shifts (id, site_id, date, start_time, end_time, employee_id, data) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO UPDATE SET site_id=EXCLUDED.site_id, date=EXCLUDED.date, start_time=EXCLUDED.start_time, end_time=EXCLUDED.end_time, employee_id=EXCLUDED.employee_id, data=EXCLUDED.data', params: s => [s.id, s.siteId, s.date, s.start, s.end, s.employeeId || null, s] }, failures, skippedDeletes);
       }
       if (Array.isArray(incomingState.absences)) {
         await replaceTable(client, 'absences', incomingState.absences, { sql: 'INSERT INTO absences (id, employee_id, date, data) VALUES ($1,$2,$3,$4)', params: a => [a.id, a.employeeId, a.date, a] });
@@ -377,9 +408,19 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
       }
     }
 
+    if (failures.length) {
+      // Keine stillschweigend uebersprungenen Daten: nichts wird gespeichert,
+      // der Client bekommt die betroffenen Datensaetze und Gruende zurueck.
+      await client.query('ROLLBACK');
+      return { failed: failures.slice(0, 20), failedCount: failures.length, skippedDeletes: [] };
+    }
+
     const updated = await client.query('UPDATE meta SET version = version + 1 WHERE id = 1 RETURNING version');
     await client.query('COMMIT');
-    return { version: updated.rows[0].version };
+    if (skippedDeletes.length) {
+      console.warn(`PATCH /api/state: ${skippedDeletes.length} referenzierte Datensaetze nicht geloescht`, JSON.stringify(skippedDeletes.slice(0, 5)));
+    }
+    return { version: updated.rows[0].version, skippedDeletes };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
@@ -388,4 +429,4 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
   }
 }
 
-module.exports = { readState, filterStateForUser, applyStatePatch, scopeFor, stripSecrets, nowIso };
+module.exports = { readState, filterStateForUser, applyStatePatch, scopeFor, scopedSiteIdsFor, stripSecrets, nowIso };

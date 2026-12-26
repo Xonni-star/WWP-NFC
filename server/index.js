@@ -494,7 +494,13 @@ app.patch('/api/state', requireSession(true), requireCsrf, requireSameOrigin, as
     if (result.conflict) return res.status(409).json({ error: 'Konflikt: Der Stand wurde zwischenzeitlich geändert.', version: result.version });
     if (result.forbidden) return res.status(403).json({ error: 'Keine Berechtigung' });
     if (result.validation) return res.status(400).json({ error: result.validation });
-    res.json({ ok: true, version: result.version });
+    if (result.failed) {
+      return res.status(422).json({
+        error: `Speichern abgebrochen: ${result.failedCount} Datensatz/Datensätze konnten nicht gespeichert werden – es wurden keine Änderungen übernommen.`,
+        failed: result.failed
+      });
+    }
+    res.json({ ok: true, version: result.version, warnings: result.skippedDeletes?.length ? result.skippedDeletes : undefined });
   } catch (err) { next(err); }
 });
 

@@ -10,6 +10,7 @@ const express = require('express');
 const crypto = require('crypto');
 const storage = require('./dms-storage');
 const permissions = require('./dms-permissions');
+const { scopedSiteIdsFor } = require('../state');
 const { writeAudit, writeAuditSafe, withAuditTransaction, listAudit } = require('./dms-audit');
 
 function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin }) {
@@ -18,14 +19,40 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   const mutation = [authed, requireCsrf, requireSameOrigin];
   const id = (prefix) => `${prefix}-${crypto.randomUUID()}`;
 
-  // Bereich des Benutzers (Objektakten folgen dem bestehenden Objektbereich).
+  // Bereich des Benutzers: dieselbe gemeinsame Logik wie das Hauptsystem
+  // (state.scopedSiteIdsFor) - eigene site_ids plus am Stichtag aktive
+  // Vertretungen. Abgelaufene Vertretungen erzeugen keinen Zugriff.
   async function userScope(req) {
-    // scopeFor braucht den vollen Zustand; wir lesen nur die noetigen Teile.
     const { rows: sites } = await pool.query('SELECT id FROM sites');
     const user = { id: req.session.user_id, role: req.session.role, siteIds: req.session.site_ids || [], employeeId: req.session.employee_id };
     if (['management', 'admin', 'dispatcher'].includes(user.role)) return { full: true, siteIds: sites.map((s) => s.id) };
-    if (user.role === 'site_lead') return { full: false, siteIds: user.siteIds };
-    return { full: false, siteIds: [] };
+    let coverages = [];
+    if (user.role === 'site_lead') {
+      const { rows } = await pool.query('SELECT data FROM coverages WHERE user_id=$1', [user.id]);
+      coverages = rows.map((r) => r.data || {});
+    }
+    const scoped = scopedSiteIdsFor(user, coverages);
+    return { full: false, siteIds: scoped.siteIds };
+  }
+  async function loadFolder(folderId) {
+    if (!folderId) return null;
+    return (await pool.query('SELECT id, name, parent_id, scope FROM dms_folders WHERE id=$1', [folderId])).rows[0] || null;
+  }
+  // Ordnername/Eltern pruefen: kein Zyklus, Zielordner muss existieren.
+  async function folderMoveError(folderId, parentId) {
+    if (!parentId) return null;
+    if (parentId === folderId) return 'Ein Ordner kann nicht in sich selbst verschoben werden.';
+    let cursor = parentId;
+    const seen = new Set();
+    while (cursor) {
+      if (cursor === folderId) return 'Ein Ordner kann nicht in einen eigenen Unterordner verschoben werden.';
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
+      const row = (await pool.query('SELECT parent_id FROM dms_folders WHERE id=$1', [cursor])).rows[0];
+      if (!row) return 'Übergeordneter Ordner existiert nicht';
+      cursor = row.parent_id;
+    }
+    return null;
   }
   async function userPermissions(userId) {
     const { rows } = await pool.query('SELECT * FROM dms_permissions WHERE user_id=$1', [userId]);
@@ -93,7 +120,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         "SELECT a.id, a.document_id FROM dms_approvals a JOIN dms_documents d ON d.id=a.document_id WHERE a.status='offen' AND d.deleted_at IS NULL")).rows;
       const pendingApprovals = openApprovals.filter((a) => visibleIds.has(a.document_id)).length;
       const expiring = (await pool.query(
-        "SELECT id FROM dms_documents WHERE laeuft_ab IS NOT NULL AND laeuft_ab <= current_date + interval '60 days' AND deleted_at IS NULL")).rows
+        "SELECT id FROM dms_documents WHERE deleted_at IS NULL AND LEAST(laeuft_ab, vertrag_bis) IS NOT NULL AND LEAST(laeuft_ab, vertrag_bis) <= current_date + interval '60 days'")).rows
         .filter((d) => visibleIds.has(d.id)).length;
       res.json({ counts, categories, pendingApprovals, expiring,
         role: user.role, canManage: permissions.canManageDocuments(user.role),
@@ -129,6 +156,13 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (category) { params.push(category); where.push(`d.category_id = $${params.length}`); }
       if (employeeId) { params.push(employeeId); where.push(`d.employee_id = $${params.length}`); }
       if (siteId) { params.push(siteId); where.push(`d.site_id = $${params.length}`); }
+      const folderId = String(req.query.folderId || '').trim();
+      if (folderId) {
+        const folder = await loadFolder(folderId);
+        if (!folder || !permissions.canSeeFolder(user, scope, folder)) return res.json({ documents: [], total: 0 });
+        params.push(folderId);
+        where.push(`d.folder_id = $${params.length}`);
+      }
       // Objektbereich: Nicht-Volleinsicht sieht nur ihre Objekte.
       if (!scope.full && user.role !== 'employee') {
         params.push(scope.siteIds);
@@ -151,7 +185,7 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
          FROM dms_documents d LEFT JOIN dms_categories c ON c.id=d.category_id
          LEFT JOIN dms_folders f ON f.id=d.folder_id
          WHERE ${where.join(' AND ')} ORDER BY ${
-           String(req.query.sort || '') === 'ablauf' ? 'd.laeuft_ab NULLS LAST, d.titel'
+           String(req.query.sort || '') === 'ablauf' ? 'LEAST(d.laeuft_ab, d.vertrag_bis) NULLS LAST, d.titel'
            : String(req.query.sort || '') === 'titel' ? 'd.titel'
            : 'd.updated_at DESC'} LIMIT 500`, params);
 
@@ -323,18 +357,32 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const type = storage.detectType(originalName, buffer);
       if (!type) return res.status(415).json({ error: 'Dateityp nicht erlaubt' });
 
-      const nextNo = (await pool.query('SELECT COALESCE(MAX(version_no),0)+1 AS n FROM dms_document_versions WHERE document_id=$1', [req.params.id])).rows[0].n;
       const storageName = storage.newStorageName();
       const sha = storage.sha256(buffer);
       storage.saveFile(buffer, storageName);
+      let nextNo = null;
       try {
-        await withTransaction(async (tx) => {
+        nextNo = await withTransaction(async (tx) => {
+          // Zeilensperre: parallele Versionen erhalten eindeutige, aufsteigende
+          // Nummern; eine laufende Freigabe bezieht sich auf die alte Version.
+          const docRow = (await tx.query('SELECT current_version FROM dms_documents WHERE id=$1 FOR UPDATE', [req.params.id])).rows[0];
+          if (!docRow) { const err = new Error('Dokument nicht gefunden'); err.status = 404; throw err; }
+          const versionNo = Number((await tx.query('SELECT COALESCE(MAX(version_no),0)+1 AS n FROM dms_document_versions WHERE document_id=$1', [req.params.id])).rows[0].n);
           await tx.query(
             `INSERT INTO dms_document_versions (id, document_id, version_no, original_name, storage_name, mime_type, size_bytes, sha256, change_note, created_by)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-            [id('ver'), req.params.id, nextNo, originalName, storageName, type.mime, buffer.length, sha, String(req.query.note || '').slice(0, 500), auth.user.id]);
-          await tx.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, nextNo, auth.user.id]);
-          await writeAudit(tx, { user: auth.user, action: 'new_version', documentId: req.params.id, detail: { version: nextNo } });
+            [id('ver'), req.params.id, versionNo, originalName, storageName, type.mime, buffer.length, sha, String(req.query.note || '').slice(0, 500), auth.user.id]);
+          await tx.query('UPDATE dms_documents SET current_version=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, versionNo, auth.user.id]);
+          // Laufende Freigaben beziehen sich auf die vorherige Version und
+          // werden als veraltet geschlossen - sie duerfen nie die neue Version freigeben.
+          const stale = await tx.query(
+            "UPDATE dms_approvals SET status='veraltet', decided_by=$2, decided_at=now(), reason=$3 WHERE document_id=$1 AND status='offen' RETURNING id, version_no",
+            [req.params.id, auth.user.id, `Durch neue Version ${versionNo} abgelöst`]);
+          for (const row of stale.rows) {
+            await writeAudit(tx, { user: auth.user, action: 'approval_stale', documentId: req.params.id, detail: { approvalId: row.id, approvedVersion: row.version_no, newVersion: versionNo } });
+          }
+          await writeAudit(tx, { user: auth.user, action: 'new_version', documentId: req.params.id, detail: { version: versionNo } });
+          return versionNo;
         });
       } catch (error) {
         storage.deleteFile(storageName);
@@ -347,7 +395,14 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   // --- Version wieder zur aktuellen machen -------------------------------
   router.post('/documents/:id/versions/:version/restore', ...mutation, async (req, res, next) => {
     try {
-      // can_edit-Freigabe entscheidet (Geschaeftsfuehrung immer, Admin nur mit Freigabe).
+      // docs/DMS-PERMISSIONS.md: Version wiederherstellen nur management/admin
+      // (eine allgemeine Bearbeiten-Freigabe genuegt dafuer nicht).
+      const user0 = currentUser(req);
+      if (!permissions.canRestoreVersion(user0.role)) {
+        await writeAuditSafe(pool, { user: user0, action: 'restore_version_denied', documentId: req.params.id, result: 'denied', detail: { reason: 'role' } });
+        return res.status(403).json({ error: 'Keine Berechtigung für die Versionswiederherstellung' });
+      }
+      // can_edit-Freigabe entscheidet zusaetzlich (Geschaeftsfuehrung immer, Admin nur mit Freigabe).
       const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
       const version = (await pool.query('SELECT version_no FROM dms_document_versions WHERE document_id=$1 AND version_no=$2', [req.params.id, Number(req.params.version)])).rows[0];
@@ -408,12 +463,44 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
   // Loeschen ist nur moeglich, wenn weder Unterordner noch Dokumente darin sind.
   router.get('/folders', authed, async (req, res, next) => {
     try {
-      const { rows } = await pool.query(
-        `SELECT f.id, f.name, f.parent_id, f.scope,
-                (SELECT count(*)::int FROM dms_folders c WHERE c.parent_id=f.id) AS children,
-                (SELECT count(*)::int FROM dms_documents d WHERE d.folder_id=f.id AND d.deleted_at IS NULL) AS documents
-         FROM dms_folders f ORDER BY f.name`);
-      res.json({ folders: rows });
+      const user = currentUser(req);
+      // Mitarbeiter sehen keine Ordner (nur ausdruecklich freigegebene eigene Dokumente).
+      if (user.role === 'employee') return res.json({ folders: [] });
+      const scope = await userScope(req);
+      const perms = await userPermissions(user.id);
+      const allFolders = (await pool.query('SELECT id, name, parent_id, scope FROM dms_folders ORDER BY name')).rows;
+      // Dokumente, die der Benutzer wirklich sehen darf - nur sie zaehlen.
+      const docs = (await pool.query('SELECT id, folder_id, status, vertraulichkeit, employee_id, site_id FROM dms_documents WHERE deleted_at IS NULL')).rows
+        .filter((d) => permissions.canAccessDocument(user, { ...d, deleted_at: null }, scope, perms).ok);
+      // Sichtbar ist ein Ordner nur, wenn sein scope passt UND seine Kette bis
+      // zur Wurzel sichtbar ist. Verborgene Ordner verraten weder Eltern- noch
+      // Kinder-IDs und keine Zaehler.
+      const visible = new Set();
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const folder of allFolders) {
+          if (visible.has(folder.id) || !permissions.canSeeFolder(user, scope, folder)) continue;
+          if (!folder.parent_id || visible.has(folder.parent_id)) { visible.add(folder.id); changed = true; }
+        }
+      }
+      const docCount = new Map();
+      for (const doc of docs) {
+        if (doc.folder_id && visible.has(doc.folder_id)) docCount.set(doc.folder_id, (docCount.get(doc.folder_id) || 0) + 1);
+      }
+      const childCount = new Map();
+      for (const folder of allFolders) {
+        if (visible.has(folder.id) && folder.parent_id && visible.has(folder.parent_id)) {
+          childCount.set(folder.parent_id, (childCount.get(folder.parent_id) || 0) + 1);
+        }
+      }
+      const folders = allFolders.filter((f) => visible.has(f.id)).map((f) => ({
+        ...f,
+        children: childCount.get(f.id) || 0,
+        documents: docCount.get(f.id) || 0,
+        canManage: permissions.canManageFolder(user, scope, f)
+      }));
+      res.json({ folders });
     } catch (err) { next(err); }
   });
 
@@ -423,17 +510,38 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       if (!permissions.canManageDocuments(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
       const name = String(req.body?.name || '').trim().slice(0, 100);
       if (!name) return res.status(400).json({ error: 'Name fehlt' });
+      const scope = await userScope(req);
       const parentId = req.body?.parentId || null;
-      if (parentId && !(await pool.query('SELECT 1 FROM dms_folders WHERE id=$1', [parentId])).rows.length) {
-        return res.status(400).json({ error: 'Übergeordneter Ordner existiert nicht' });
+      if (parentId) {
+        const parent = await loadFolder(parentId);
+        if (!parent) return res.status(400).json({ error: 'Übergeordneter Ordner existiert nicht' });
+        if (!permissions.canManageFolder(user, scope, parent)) {
+          return res.status(403).json({ error: 'Übergeordneter Ordner liegt außerhalb des eigenen Bereichs' });
+        }
+      }
+      // Ordnerbereich: 'allgemein' (alle Mitarbeiterrollen) oder ein Objekt aus
+      // dem eigenen Bereich. Objektleitung legt nur Ordner im eigenen Objekt an.
+      let folderScopeValue = String(req.body?.scope || '').trim().slice(0, 60);
+      if (!folderScopeValue) {
+        if (scope.full) folderScopeValue = 'allgemein';
+        else if (scope.siteIds.length === 1) folderScopeValue = scope.siteIds[0];
+        else return res.status(400).json({ error: 'Bitte ein Objekt für den Ordner angeben' });
+      }
+      if (folderScopeValue === 'allgemein') {
+        if (!scope.full) return res.status(403).json({ error: 'Nur Vollrollen dürfen allgemeine Ordner anlegen' });
+      } else if (!scope.full && !scope.siteIds.includes(folderScopeValue)) {
+        return res.status(403).json({ error: 'Ordnerbereich liegt außerhalb des eigenen Objektbereichs' });
+      } else {
+        const site = (await pool.query('SELECT 1 FROM sites WHERE id=$1', [folderScopeValue])).rows.length;
+        if (!site) return res.status(400).json({ error: 'Objekt für den Ordner existiert nicht' });
       }
       const folderId = id('folder');
       await withAuditTransaction(pool, async (tx) => {
         await tx.query('INSERT INTO dms_folders (id, name, parent_id, scope, created_by) VALUES ($1,$2,$3,$4,$5)',
-          [folderId, name, parentId, String(req.body?.scope || 'allgemein').slice(0, 30), user.id]);
-        await writeAudit(tx, { user, action: 'folder_create', detail: { folderId, name } });
+          [folderId, name, parentId, folderScopeValue, user.id]);
+        await writeAudit(tx, { user, action: 'folder_create', detail: { folderId, name, scope: folderScopeValue } });
       });
-      res.status(201).json({ id: folderId, name });
+      res.status(201).json({ id: folderId, name, scope: folderScopeValue });
     } catch (err) { next(err); }
   });
 
@@ -441,12 +549,35 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       const user = currentUser(req);
       if (!permissions.canManageDocuments(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
-      const name = String(req.body?.name || '').trim().slice(0, 100);
+      const folder = await loadFolder(req.params.id);
+      if (!folder) return res.status(404).json({ error: 'Ordner nicht gefunden' });
+      const scope = await userScope(req);
+      if (!permissions.canManageFolder(user, scope, folder)) return res.status(403).json({ error: 'Ordner liegt außerhalb des eigenen Bereichs' });
+      const hasName = req.body?.name !== undefined;
+      const hasParent = req.body?.parentId !== undefined;
+      if (!hasName && !hasParent) return res.status(400).json({ error: 'Keine Änderungen übermittelt' });
+      const name = hasName ? String(req.body?.name || '').trim().slice(0, 100) : folder.name;
       if (!name) return res.status(400).json({ error: 'Name fehlt' });
+      const parentId = hasParent ? (req.body?.parentId || null) : folder.parent_id;
+      if (hasParent) {
+        const moveError = await folderMoveError(folder.id, parentId);
+        if (moveError) return res.status(400).json({ error: moveError });
+        if (parentId) {
+          const parent = await loadFolder(parentId);
+          if (!parent || !permissions.canManageFolder(user, scope, parent)) {
+            return res.status(403).json({ error: 'Zielordner liegt außerhalb des eigenen Bereichs' });
+          }
+        }
+      }
       const changed = await withAuditTransaction(pool, async (tx) => {
-        const result = await tx.query('UPDATE dms_folders SET name=$2 WHERE id=$1', [req.params.id, name]);
+        const result = await tx.query('UPDATE dms_folders SET name=$2, parent_id=$3 WHERE id=$1', [req.params.id, name, parentId]);
         if (!result.rowCount) return false;
-        await writeAudit(tx, { user, action: 'folder_rename', detail: { folderId: req.params.id, name } });
+        if (hasName && name !== folder.name) {
+          await writeAudit(tx, { user, action: 'folder_rename', detail: { folderId: req.params.id, name } });
+        }
+        if (hasParent && parentId !== folder.parent_id) {
+          await writeAudit(tx, { user, action: 'folder_move', detail: { folderId: req.params.id, fromParent: folder.parent_id, toParent: parentId } });
+        }
         return true;
       });
       if (!changed) return res.status(404).json({ error: 'Ordner nicht gefunden' });
@@ -458,6 +589,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       const user = currentUser(req);
       if (!permissions.canManageDocuments(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const folder = await loadFolder(req.params.id);
+      if (!folder) return res.status(404).json({ error: 'Ordner nicht gefunden' });
+      const scope = await userScope(req);
+      if (!permissions.canManageFolder(user, scope, folder)) return res.status(403).json({ error: 'Ordner liegt außerhalb des eigenen Bereichs' });
       const children = (await pool.query('SELECT count(*)::int n FROM dms_folders WHERE parent_id=$1', [req.params.id])).rows[0].n;
       const documents = (await pool.query('SELECT count(*)::int n FROM dms_documents WHERE folder_id=$1', [req.params.id])).rows[0].n;
       if (children || documents) {
@@ -481,8 +616,12 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
       const folderId = req.body?.folderId || null;
-      if (folderId && !(await pool.query('SELECT 1 FROM dms_folders WHERE id=$1', [folderId])).rows.length) {
-        return res.status(400).json({ error: 'Ordner existiert nicht' });
+      if (folderId) {
+        const folder = await loadFolder(folderId);
+        if (!folder) return res.status(400).json({ error: 'Ordner existiert nicht' });
+        if (!permissions.canAssignToFolder(auth.user, auth.scope, folder)) {
+          return res.status(403).json({ error: 'Ordner liegt außerhalb des eigenen Objektbereichs' });
+        }
       }
       await withAuditTransaction(pool, async (tx) => {
         await tx.query('UPDATE dms_documents SET folder_id=$2, updated_at=now(), updated_by=$3 WHERE id=$1', [req.params.id, folderId, auth.user.id]);
@@ -528,16 +667,23 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     try {
       const auth = await authorize(req, res, req.params.id, 'edit');
       if (!auth) return;
-      if (auth.document.status === 'archiviert') return res.status(409).json({ error: 'Archivierte Dokumente können nicht eingereicht werden.' });
-      const open = (await pool.query("SELECT id FROM dms_approvals WHERE document_id=$1 AND status='offen'", [req.params.id])).rows[0];
-      if (open) return res.status(409).json({ error: 'Es läuft bereits ein Freigabevorgang.' });
       const approvalId = id('appr');
-      await withTransaction(async (tx) => {
+      // Zeilensperre auf dem Dokument: parallele Einreichungen koennen so
+      // nicht beide eine offene Freigabe anlegen. Die Freigabe wird an die
+      // konkrete Version gebunden, die gerade aktuell ist.
+      const outcome = await withTransaction(async (tx) => {
+        const doc = (await tx.query('SELECT id, status, current_version FROM dms_documents WHERE id=$1 FOR UPDATE', [req.params.id])).rows[0];
+        if (!doc) return { status: 404, error: 'Dokument nicht gefunden' };
+        if (doc.status === 'archiviert') return { status: 409, error: 'Archivierte Dokumente können nicht eingereicht werden.' };
+        const open = (await tx.query("SELECT id, version_no FROM dms_approvals WHERE document_id=$1 AND status='offen'", [req.params.id])).rows[0];
+        if (open) return { status: 409, error: `Es läuft bereits ein Freigabevorgang (Version ${open.version_no}).` };
         await tx.query("INSERT INTO dms_approvals (id, document_id, version_no, status, submitted_by) VALUES ($1,$2,$3,'offen',$4)",
-          [approvalId, req.params.id, auth.document.current_version, auth.user.id]);
+          [approvalId, req.params.id, doc.current_version, auth.user.id]);
         await tx.query("UPDATE dms_documents SET status='pruefung', updated_at=now(), updated_by=$2 WHERE id=$1", [req.params.id, auth.user.id]);
-        await writeAudit(tx, { user: auth.user, action: 'submit', documentId: req.params.id, detail: { approvalId } });
+        await writeAudit(tx, { user: auth.user, action: 'submit', documentId: req.params.id, detail: { approvalId, version: doc.current_version } });
+        return { status: 201 };
       });
+      if (outcome.status !== 201) return res.status(outcome.status).json({ error: outcome.error });
       res.status(201).json({ ok: true, approvalId });
     } catch (err) { next(err); }
   });
@@ -568,13 +714,31 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         await writeAuditSafe(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied', detail: { reason: 'self' } });
         return res.status(403).json({ error: 'Sie dürfen Ihren eigenen Freigabevorgang nicht entscheiden.' });
       }
-      await withTransaction(async (tx) => {
+      // Statuspruefung, Versionsbindung, Statusaenderung, Audit und die
+      // Entscheidung selbst laufen in EINER Transaktion mit Zeilensperren:
+      // eine Entscheidung gilt genau einmal und nur fuer die gepruefte Version.
+      const outcome = await withTransaction(async (tx) => {
+        const locked = (await tx.query('SELECT * FROM dms_approvals WHERE id=$1 FOR UPDATE', [req.params.id])).rows[0];
+        if (!locked) return { status: 404, error: 'Freigabevorgang nicht gefunden' };
+        if (locked.status !== 'offen') return { status: 409, error: 'Der Vorgang ist bereits entschieden.' };
+        const doc = (await tx.query('SELECT id, current_version, status FROM dms_documents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [locked.document_id])).rows[0];
+        if (!doc) return { status: 404, error: 'Dokument nicht gefunden' };
+        if (Number(doc.current_version) !== Number(locked.version_no)) {
+          // Es gibt eine neuere Version: die alte Freigabe darf nicht die
+          // aktuelle Version freigeben. Antrag als veraltet abschliessen.
+          await tx.query("UPDATE dms_approvals SET status='veraltet', decided_by=$2, decided_at=now(), reason=$3 WHERE id=$1",
+            [locked.id, user.id, `Version ${locked.version_no} ist nicht mehr aktuell (aktuell Version ${doc.current_version})`]);
+          await writeAudit(tx, { user, action: 'approval_stale', documentId: doc.id, detail: { approvalId: locked.id, approvedVersion: locked.version_no, currentVersion: doc.current_version } });
+          return { status: 409, error: `Der Freigabevorgang bezieht sich auf Version ${locked.version_no}, aktuell ist Version ${doc.current_version}. Bitte neu zur Freigabe einreichen.`, conflict: true };
+        }
         await tx.query('UPDATE dms_approvals SET status=$2, decided_by=$3, decided_at=now(), reason=$4 WHERE id=$1',
-          [req.params.id, decision, user.id, reason || null]);
+          [locked.id, decision, user.id, reason || null]);
         await tx.query('UPDATE dms_documents SET status=$2, updated_at=now(), updated_by=$3 WHERE id=$1',
-          [approval.document_id, decision === 'genehmigt' ? 'freigegeben' : 'abgelehnt', user.id]);
-        await writeAudit(tx, { user, action: decision === 'genehmigt' ? 'approve' : 'reject', documentId: approval.document_id, detail: { reason } });
+          [locked.document_id, decision === 'genehmigt' ? 'freigegeben' : 'abgelehnt', user.id]);
+        await writeAudit(tx, { user, action: decision === 'genehmigt' ? 'approve' : 'reject', documentId: locked.document_id, detail: { reason, version: locked.version_no } });
+        return { status: 200 };
       });
+      if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, conflict: outcome.conflict || undefined });
       res.json({ ok: true, status: decision });
     } catch (err) { next(err); }
   });
@@ -658,15 +822,20 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const perms = await userPermissions(user.id);
       const days = Math.min(Math.max(Number(req.query.days) || 60, 1), 365);
       const docs = (await pool.query(
+        // Massgeblich ist die FRUEHERE der beiden Fristen (laufende Laufzeit
+        // laeuft_ab und Vertragsende vertrag_bis). COALESCE nahm immer
+        // laeuft_ab, auch wenn vertrag_bis frueher lag; LEAST ignoriert in
+        // PostgreSQL NULL-Werte, ein fehlendes Datum stoert also nicht.
         `SELECT d.id, d.titel, d.employee_id, d.site_id, d.status, d.vertraulichkeit,
                 d.gueltig_ab::text, d.laeuft_ab::text, d.vertrag_bis::text,
-                GREATEST(COALESCE(d.laeuft_ab, d.vertrag_bis) - current_date, 0) AS tage
+                LEAST(d.laeuft_ab, d.vertrag_bis)::text AS faellig_am,
+                GREATEST(LEAST(d.laeuft_ab, d.vertrag_bis) - current_date, 0) AS tage
          FROM dms_documents d
          WHERE d.deleted_at IS NULL AND (d.laeuft_ab IS NOT NULL OR d.vertrag_bis IS NOT NULL)
-           AND LEAST(COALESCE(d.laeuft_ab, d.vertrag_bis)) <= current_date + ($1 || ' days')::interval
-           ORDER BY COALESCE(d.laeuft_ab, d.vertrag_bis)`, [days])).rows;
+           AND LEAST(d.laeuft_ab, d.vertrag_bis) <= current_date + ($1 || ' days')::interval
+           ORDER BY LEAST(d.laeuft_ab, d.vertrag_bis)`, [days])).rows;
       const visible = docs.filter((doc) => permissions.canAccessDocument(user, { ...doc, deleted_at: null }, scope, perms).ok)
-        .map((doc) => ({ ...doc, tage: Number(doc.tage), abgelaufen: Number(doc.tage) === 0 && String(doc.laeuft_ab || doc.vertrag_bis) < new Date().toISOString().slice(0, 10) }));
+        .map((doc) => ({ ...doc, tage: Number(doc.tage), abgelaufen: doc.faellig_am < new Date().toISOString().slice(0, 10) }));
       res.json({ days, deadlines: visible });
     } catch (err) { next(err); }
   });
@@ -703,6 +872,125 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
     } catch (err) { next(err); }
   });
 
+  // --- Ausdrueckliche DMS-Berechtigungen (nur Geschaeftsfuehrung) ---------
+  // docs/DMS-PERMISSIONS.md Abschnitt 4: nur management vergibt/widerruft
+  // dms_permissions; jede Aenderung wird protokolliert. Die Pruefung passiert
+  // ausschliesslich serverseitig.
+  function permissionPayload(body) {
+    const employeeId = body?.employeeId ? String(body.employeeId).trim().slice(0, 100) : null;
+    const siteId = body?.siteId ? String(body.siteId).trim().slice(0, 100) : null;
+    if (employeeId && siteId) return { error: 'Bitte entweder Personalakte oder Objekt angeben, nicht beides.' };
+    const canView = Boolean(body?.canView);
+    const canEdit = Boolean(body?.canEdit);
+    const canApprove = Boolean(body?.canApprove);
+    if (!canView && !canEdit && !canApprove) return { error: 'Mindestens eine Berechtigung (Ansehen/Bearbeiten/Freigeben) ist nötig.' };
+    return { employeeId, siteId, canView, canEdit, canApprove };
+  }
+  async function permissionRow(permissionId) {
+    return (await pool.query('SELECT * FROM dms_permissions WHERE id=$1', [permissionId])).rows[0] || null;
+  }
+  function permissionAuditDetail(row) {
+    return { permissionId: row.id, userId: row.user_id, employeeId: row.employee_id, siteId: row.site_id,
+      canView: row.can_view, canEdit: row.can_edit, canApprove: row.can_approve };
+  }
+
+  router.get('/permissions', authed, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canAdminister(user.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
+      const rows = (await pool.query(
+        `SELECT p.id, p.user_id, p.employee_id, p.site_id, p.can_view, p.can_edit, p.can_approve,
+                p.granted_by, p.granted_at::text,
+                u.email AS user_email, u.name AS user_name, u.role AS user_role,
+                s.data->>'name' AS site_name,
+                e.data->>'first' AS employee_first, e.data->>'last' AS employee_last
+         FROM dms_permissions p
+         LEFT JOIN users u ON u.id=p.user_id
+         LEFT JOIN sites s ON s.id=p.site_id
+         LEFT JOIN employees e ON e.id=p.employee_id
+         ORDER BY u.email NULLS LAST, p.granted_at DESC`)).rows;
+      res.json({ permissions: rows });
+    } catch (err) { next(err); }
+  });
+
+  router.post('/permissions', ...mutation, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canAdminister(user.role)) {
+        await writeAuditSafe(pool, { user, action: 'permission_denied', result: 'denied' });
+        return res.status(403).json({ error: 'Nur die Geschäftsführung verwaltet DMS-Berechtigungen' });
+      }
+      const userId = String(req.body?.userId || '').trim().slice(0, 100);
+      if (!userId) return res.status(400).json({ error: 'Benutzer fehlt' });
+      const parsed = permissionPayload(req.body);
+      if (parsed.error) return res.status(400).json({ error: parsed.error });
+      const target = (await pool.query('SELECT id FROM users WHERE id=$1', [userId])).rows[0];
+      if (!target) return res.status(400).json({ error: 'Benutzer existiert nicht' });
+      if (parsed.employeeId && !(await pool.query('SELECT 1 FROM employees WHERE id=$1', [parsed.employeeId])).rows.length) {
+        return res.status(400).json({ error: 'Mitarbeiter existiert nicht' });
+      }
+      if (parsed.siteId && !(await pool.query('SELECT 1 FROM sites WHERE id=$1', [parsed.siteId])).rows.length) {
+        return res.status(400).json({ error: 'Objekt existiert nicht' });
+      }
+      const permissionId = id('perm');
+      const outcome = await withAuditTransaction(pool, async (tx) => {
+        // Doppelte identische Freigabe verhindern (NULL-Werte vergleichen).
+        const duplicate = (await tx.query(
+          `SELECT id FROM dms_permissions
+            WHERE user_id=$1 AND employee_id IS NOT DISTINCT FROM $2 AND site_id IS NOT DISTINCT FROM $3`,
+          [userId, parsed.employeeId, parsed.siteId])).rows[0];
+        if (duplicate) return { duplicate: duplicate.id };
+        await tx.query(
+          `INSERT INTO dms_permissions (id, user_id, employee_id, site_id, can_view, can_edit, can_approve, granted_by, granted_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now())`,
+          [permissionId, userId, parsed.employeeId, parsed.siteId, parsed.canView, parsed.canEdit, parsed.canApprove, user.id]);
+        await writeAudit(tx, { user, action: 'permission_grant', detail: permissionAuditDetail({
+          id: permissionId, user_id: userId, employee_id: parsed.employeeId, site_id: parsed.siteId,
+          can_view: parsed.canView, can_edit: parsed.canEdit, can_approve: parsed.canApprove
+        }) });
+        return { ok: true };
+      });
+      if (outcome.duplicate) return res.status(409).json({ error: 'Für diesen Bereich besteht bereits eine Freigabe – bitte ändern.', permissionId: outcome.duplicate });
+      res.status(201).json({ ok: true, id: permissionId });
+    } catch (err) { next(err); }
+  });
+
+  router.patch('/permissions/:id', ...mutation, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canAdminister(user.role)) return res.status(403).json({ error: 'Nur die Geschäftsführung verwaltet DMS-Berechtigungen' });
+      const before = await permissionRow(req.params.id);
+      if (!before) return res.status(404).json({ error: 'Freigabe nicht gefunden' });
+      const canView = req.body?.canView === undefined ? before.can_view : Boolean(req.body.canView);
+      const canEdit = req.body?.canEdit === undefined ? before.can_edit : Boolean(req.body.canEdit);
+      const canApprove = req.body?.canApprove === undefined ? before.can_approve : Boolean(req.body.canApprove);
+      if (!canView && !canEdit && !canApprove) return res.status(400).json({ error: 'Mindestens eine Berechtigung ist nötig – zum Entziehen bitte widerrufen.' });
+      await withAuditTransaction(pool, async (tx) => {
+        await tx.query('UPDATE dms_permissions SET can_view=$2, can_edit=$3, can_approve=$4 WHERE id=$1',
+          [req.params.id, canView, canEdit, canApprove]);
+        await writeAudit(tx, { user, action: 'permission_change', detail: {
+          ...permissionAuditDetail({ ...before, can_view: canView, can_edit: canEdit, can_approve: canApprove }),
+          before: { canView: before.can_view, canEdit: before.can_edit, canApprove: before.can_approve }
+        } });
+      });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
+  router.delete('/permissions/:id', ...mutation, async (req, res, next) => {
+    try {
+      const user = currentUser(req);
+      if (!permissions.canAdminister(user.role)) return res.status(403).json({ error: 'Nur die Geschäftsführung verwaltet DMS-Berechtigungen' });
+      const before = await permissionRow(req.params.id);
+      if (!before) return res.status(404).json({ error: 'Freigabe nicht gefunden' });
+      await withAuditTransaction(pool, async (tx) => {
+        await tx.query('DELETE FROM dms_permissions WHERE id=$1', [req.params.id]);
+        await writeAudit(tx, { user, action: 'permission_revoke', detail: permissionAuditDetail(before) });
+      });
+      res.json({ ok: true });
+    } catch (err) { next(err); }
+  });
+
   // --- Audit ------------------------------------------------------------
   router.get('/audit', authed, async (req, res, next) => {
     try {
@@ -720,7 +1008,10 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         const doc = await loadDocument(docId);
         if (doc && permissions.canAccessDocument(user, doc, scope, perms).ok) allowed.add(docId);
       }
-      res.json({ entries: entries.filter((e) => !e.document_id || allowed.has(e.document_id)) });
+      // Administrator sieht nur Eintraege zu Dokumenten seines Bereichs.
+      // Globale Eintraege ohne Dokument-ID (Berechtigungen/Einstellungen)
+      // bleiben der Geschaeftsfuehrung vorbehalten.
+      res.json({ entries: entries.filter((e) => e.document_id && allowed.has(e.document_id)) });
     } catch (err) { next(err); }
   });
 
