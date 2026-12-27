@@ -23,7 +23,8 @@ data class SyncResultItem(
 data class SyncRejectedOperation(
     val operation: PendingOperation,
     val code: String?,
-    val serverResponse: String
+    val serverResponse: String,
+    val message: String? = null
 )
 
 /**
@@ -135,6 +136,10 @@ class SyncBatchProcessor {
                     status = "conflict",
                     serverStatus = "device_rejected",
                     errorCode = "device_not_authorized",
+                    conflictReason = item.error?.takeIf { it.isNotBlank() }
+                        ?: item.code?.takeIf { it.isNotBlank() }
+                        ?: "device_not_authorized (HTTP ${item.httpStatus})",
+                    serverResponse = item.raw,
                     lastAttemptAt = now
                 )
                 continue
@@ -167,7 +172,7 @@ class SyncBatchProcessor {
                 // Deterministische Ablehnung: auditierbar speichern, nicht
                 // loeschen und nicht erneut senden.
                 lastError = item.error?.takeIf { it.isNotBlank() } ?: code
-                rejected += SyncRejectedOperation(operation, code, item.raw)
+                rejected += SyncRejectedOperation(operation, code, item.raw, item.error?.takeIf { it.isNotBlank() })
             }
         }
 

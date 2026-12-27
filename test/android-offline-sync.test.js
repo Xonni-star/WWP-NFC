@@ -8,6 +8,7 @@ const activity = fs.readFileSync(path.join(root, 'MainActivity.kt'), 'utf8');
 const worker = fs.readFileSync(path.join(root, 'offline', 'SyncWorker.kt'), 'utf8');
 const queue = fs.readFileSync(path.join(root, 'offline', 'SyncQueue.kt'), 'utf8');
 const dao = fs.readFileSync(path.join(root, 'offline', 'OfflineDatabase.kt'), 'utf8');
+const engine = fs.readFileSync(path.join(root, 'offline', 'OfflineSyncEngine.kt'), 'utf8');
 
 // The booking catch block starts at the receipt handling and ends before the
 // last closing braces of handleTag.
@@ -19,7 +20,12 @@ const catchBlock = activity.slice(
 test('a booking is queued on any server/network failure, not only on HTTP 5xx', () => {
   assert.match(catchBlock, /httpStatus >= 500/);
   // The general catch queues IOExceptions (no connection, timeout, DNS).
-  assert.match(catchBlock, /catch \(error: Exception\)[\s\S]*SyncQueue\.enqueue/);
+  // Seit P1 laeuft das ueber queueOfflineBooking -> SyncQueue.enqueue (mit Speicher-/
+  // Nachweis-Pruefung; Erfolgsmeldung nur wenn tatsaechlich gespeichert).
+  assert.match(catchBlock, /catch \(error: Exception\)[\s\S]*queueOfflineBooking\(/);
+  assert.match(activity, /SyncQueue\.enqueue\(this@MainActivity, operationId, payload, auth\.deviceId\(\)\)/);
+  assert.match(activity, /EnqueueResult\.StorageCritical/);
+  assert.match(activity, /EnqueueResult\.Failed/);
 });
 
 test('queued operations carry an incrementing sequence number and keep their order', () => {
@@ -37,7 +43,10 @@ test('a device revocation during an offline period does not silently accept queu
 });
 
 test('rejected operations stay auditable instead of being deleted', () => {
-  assert.match(worker, /dao\.reject/);
+  // Die Engine wendet den Plan an: Ablehnung wird mit Code/Serverantwort/Grund
+  // archiviert (store.reject -> dao.reject), nichts geloescht.
+  assert.match(engine, /store\.reject\(/);
   assert.match(dao, /serverResponse/);
   assert.match(dao, /status = 'rejected'/);
+  assert.match(dao, /conflictReason = :conflictReason/);
 });

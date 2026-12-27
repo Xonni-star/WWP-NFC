@@ -2,16 +2,18 @@
 
 ## Lokale Speicherung (Android, Room)
 
-Tabelle `pending_operations` (`OfflineDatabase.kt`, Schema-Version 3):
+Tabelle `pending_operations` (`OfflineDatabase.kt`, Schema-Version 4):
 
 | Feld | Zweck |
 |---|---|
 | `operationId` | unveränderliche ID je Scan |
 | `sequenceNo` | fortlaufende Nummer in Scan-Reihenfolge |
 | `payloadJson` | ursprüngliche Anfrage (Ausweis, Zeit, Aktion …) |
-| `status` | `pending`, `confirmed` (wird nach Sync entfernt), `rejected` (kurz aufbewahrt), `conflict` (Gerätesperre/Prüffall) |
-| `errorCode`, `serverResponse` | Ablehnungsgrund und Serverantwort |
+| `status` | `pending`, `confirmed` (nur mit Serverreceipt, wird dann entfernt), `conflict` (zurückgehalten, nie automatisch gesendet), `rejected` (deterministisch abgelehnt, bleibt erhalten) |
+| `errorCode`, `serverResponse`, `conflictReason` | Fehlercode, vollständige Serverantwort, Konflikt-/Ablehnungsgrund |
 | `createdAt`, `lastAttemptAt`, `receiptId` | Nachvollziehbarkeit |
+| `deviceId` | Geräte-ID zum Zeitpunkt der Buchung |
+| `resolvedAt`, `resolvedBy`, `resolutionNote` | dokumentierte manuelle Prüfung (Änderung des Status findet dabei nicht statt) |
 
 Die Datenbank liegt im privaten App-Speicher; sie ist über `allowBackup=false`
 von Geräte-Backups ausgeschlossen.
@@ -26,23 +28,34 @@ von Geräte-Backups ausgeschlossen.
   Operation-ID und Sync-Receipts.
 - Antworten werden über `operationId` eindeutig der Operation zugeordnet.
 
+## Aufbewahrungsregeln (P1: kein stillschweigender Datenverlust)
+
+- **Es gibt KEINE zeitbasierte Löschung** von `pending`, `conflict` oder `rejected`
+  (früher wurden Konflikte und Ablehnungen nach 7 Tagen gelöscht – entfernt).
+- Aus der Warteschlange entfernt werden nur `confirmed`-Zeilen mit
+  `serverStatus = accepted`, gesetztem `receiptId` und nichtleerem Receipt
+  (`deleteConfirmed()`, einziger DELETE-Befehl; `OfflineRetention.isRemovable`).
+- `conflict` und `rejected` werden nie automatisch gesendet (`OfflineRetention.isAutoTransmittable`
+  gilt nur für `pending`) – auch nicht nach späterer Gerätefreigabe.
+- `SyncWorker` ruft nur noch `OfflineSyncEngine.runOnce` auf; eine Einzel-Löschung
+  (`delete(operationId)`) existiert im DAO nicht mehr.
+
 ## Konfliktmanagement
 
 Die Bewertung liegt in `SyncBatchProcessor.plan` (rein, ohne Android/Room/OkHttp)
-und ist unit-getestet. Verbunden wird sie mit dem Transport über
-`SyncBatchTransport`; in der Produktion `DefaultSyncBatchTransport` →
-`TimeTrackingApi.syncTerminalBatch`.
+und ist unit-getestet; der Ablauf (Engine) in `OfflineSyncEngine.runOnce`
+(`QueueStore`-Abstraktion, Produktion: `RoomQueueStore(dao)`).
 
 | Ergebnis | Verhalten |
 |---|---|
-| 2xx mit `status=accepted` oder `duplicate` **und** Receipt (`eventId`) | wird als `confirmed` markiert (Receipt wird gespeichert) und nach Anwendung aus der offenen Warteschlange entfernt |
+| 2xx mit `status=accepted` oder `duplicate` **und** Receipt (`eventId`) | wird als `confirmed` markiert (Receipt gespeichert) und danach aus der Warteschlange entfernt |
 | 2xx mit `accepted`/`duplicate`, aber **ohne** Receipt | **keine** Bestätigung: bleibt `pending` (`missing_receipt`) und wird erneut gesendet; der nächste Versuch soll Dublett + Receipt liefern |
 | wiederholte Ergebniszeile für dieselbe Operation-ID | nur die erste Zeile wird bewertet (Dedupe); keine zweite Bestätigung |
 | unbekannte Operation-ID | wird ignoriert: bestätigt nichts und zählt nicht als bearbeitet; fehlt eine bekannte Operation, wird der Batch wiederholt |
 | 202/204 oder anderes 2xx ohne Bestätigungsstatus (z. B. `queued`) | **ambig**: bleibt `pending` (`ambiguous_status`), wird erneut gesendet – nie als Ablehnung oder Erfolg |
 | 408/429/5xx (500/502/503/504) | transient: bleibt `pending` (`server_error`), Retry mit Backoff, gleiche Operation-ID |
-| 400/404/409/422 | deterministisch abgelehnt: wird als `rejected` mit Code/Serverantwort aufbewahrt (7 Tage), nicht gelöscht, nicht erneut gesendet |
-| 401/403 (Gerät gesperrt/widerrufen) | alle betroffenen Operationen werden als `conflict` (`device_not_authorized`) zurückgehalten, kein stilles Löschen, keine Erfolgsmeldung; Sync stoppt |
+| 400/404/409/422 | deterministisch abgelehnt: `rejected` mit `errorCode`, `conflictReason` (Servermeldung/Code), vollständiger Serverantwort und unverändertem `payloadJson`; bleibt dauerhaft erhalten, kein automatischer Neuversuch |
+| 401/403 (Gerät gesperrt/widerrufen) | alle betroffenen Operationen werden als `conflict` mit `device_not_authorized`, Grund (`device_blocked: …`, `device_revoked: …`), Serverantwort und Zeitpunkt zurückgehalten; Sync stoppt (`failure`), nichts wird gelöscht oder erneut gesendet; auch nach erneuter Freigabe bleiben sie Konflikt (kein automatisches Verbuchen) |
 | leere Ergebnismenge / Antwort nach Server-Commit vor Antwort | Batch bleibt unvollständig → Retry; ein späteres Dublett mit Receipt bestätigt genau einmal und erzeugt keine zweite Buchung |
 
 Der Batch gilt nur dann als abgeschlossen, wenn jede lokale Operation eine
@@ -51,11 +64,98 @@ abgelehnt ist. Fehlende Zeilen oder Retry-Vorschläge führen zu `shouldRetry`.
 
 ## Gerätewiderruf während Offline-Zeit
 
-Der Server prüft bei jeder Synchronisierung die Gerätefreigabe. Ein widerrufenes
-Gerät erhält 401/403 – pro Operation oder als HTTP-Fehler. In beiden Fällen
-werden die betroffenen (bei HTTP-Fehler: alle) Operationen als Konflikt
-zurückgehalten statt gelöscht; der Worker endet mit `failure` (keine stille
-Erfolgsmeldung). Die Buchungen bleiben für die Prüfung nachvollziehbar.
+Der Server prüft bei jeder Synchronisierung die Gerätefreigabe. Ein gesperrtes
+oder widerrufenes Gerät erhält 401/403 – pro Operation oder als HTTP-Fehler. In
+beiden Fällen werden die betroffenen (bei HTTP-Fehler: alle offenen) Operationen
+als `conflict` zurückgehalten statt gelöscht; der Worker endet mit `failure`
+(keine stille Erfolgsmeldung). Die Buchungen bleiben für die Prüfung
+nachvollziehbar; eine spätere Freigabe des Geräts macht sie **nicht** wieder
+sendbar.
+
+## Konfliktverwaltung am Terminal
+
+- Sync-Chip zeigt jederzeit `Sync: <wartend> · <Konflikte> Konf. · <abgelehnt> abgel.`
+  (rot bei Konflikten/Ablehnungen) und zusätzlich einen Speicherhinweis.
+- Button **„Ungeklärte Buchungen verwalten“** (nur sichtbar, wenn Konflikte oder
+  Ablehnungen vorliegen) öffnet die Übersicht: Datum/Uhrzeit, Buchungsart,
+  Geräte-ID, Status, Fehlercode, Grund, ggf. Prüfvermerk.
+- Detailansicht je Buchung: Operation-ID, Status/Serverstatus, Erstellt/Letzter
+  Versuch, Geräte-ID, Sequenz, Fehlercode, Grund, Receipt, vollständige
+  Serverantwort, Originaldaten (JSON), Prüfvermerk.
+- **Ansicht ändert nichts**: bloßes Öffnen/Ansehen entfernt keine Konfliktmarkierung.
+- **Als geprüft markieren** (Pflicht-Prüfvermerk): setzt `resolvedAt`,
+  `resolvedBy`, `resolutionNote`; Status bleibt `conflict`/`rejected`
+  (`ConflictActions.markReviewed`).
+- **Korrigierte Neubuchung** (`ConflictActions.correctedRequeue`,
+  `SyncQueue.requeueCorrected`): nur mit geändertem Inhalt, Prüfvermerk und
+  **neuer Operation-ID** (`<original>-k<zeit>`); das Original bleibt als
+  `rejected`/`conflict` erhalten. Es gibt keine stille Umwandlung in eine
+  bestätigte Buchung.
+
+## Export, Integritätsprüfung und Wiederherstellung
+
+`SyncQueue.exportConflicts` schreibt `wwp-offline-konflikte-<zeit>.json` unter
+`Android/data/<paket>/files/Documents/konflikt-export/` und öffnet zusätzlich
+den Teilen-Dialog (JSON als Text). Der Export löscht **nichts** in der Warteschlange.
+
+Format `wwp-offline-conflict-export-v1`:
+
+```json
+{ "format": "wwp-offline-conflict-export-v1", "exportedAt": 1798…, "deviceId": "…",
+  "count": 2, "integrity": { "algorithm": "SHA-256", "scope": "entries", "sha256": "…" },
+  "entries": [ { "operationId", "payloadJson", "status", "createdAt", "lastAttemptAt",
+                 "errorCode", "deviceStatus", "serverStatus", "receiptId", "sequenceNo",
+                 "serverResponse", "deviceId", "conflictReason", "resolvedAt",
+                 "resolvedBy", "resolutionNote" } ] }
+```
+
+- `integrity.sha256` = SHA-256 über die kanonische Serialisierung von `entries`
+  (feste Schlüsselreihenfolge, kompakt) – `ConflictExport.verify` rechnet sie nach,
+  prüft `count` und lehnt manipulierte/defekte Exporte ab.
+- Wiederherstellung (Gerätewechsel/Neuinstallation): `ConflictExport.restore`
+  übernimmt nur offene Status (`pending`, `conflict`, `rejected`), behält
+  `operationId`, `sequenceNo`, Zeitpunkte und Gründe, legt **nie** einen
+  bestätigten Eintrag an, macht aus Konflikten/Ablehnungen **kein** `pending`
+  und überspringt vorhandene Operation-IDs (keine Dubletten; eine bereits
+  bestätigte Buchung wird nicht neu angelegt – der Server dedupliziert zusätzlich
+  über die Operation-ID).
+
+## Speicherwächter
+
+`StorageGuard.evaluate(freeBytes, queueBytes, pendingCount)` (Gerät:
+`DeviceStorage.assess`):
+
+| Stufe | Bedingung | Verhalten |
+|---|---|---|
+| `WARN` | < 50 MB frei | Buchung wird gespeichert, Chip/Status warnen („Speicher wird knapp …“) |
+| `CRITICAL` | < 10 MB frei oder < 2 × erwartete Zeilengröße | **keine Speicherung** neuer Offline-Buchungen, klare Fehlermeldung („nicht gespeichert“), keine Erfolgsbestätigung; es werden **keine** alten Buchungen gelöscht |
+
+Eine Offline-Buchung gilt nur dann als gespeichert, wenn der Datenbankeintrag
+nachweislich existiert (`SyncQueue.enqueueChecked`: Insert + Existenzprüfung;
+Rückgabe `Stored`/`Duplicate`/`StorageCritical`/`Failed`; bei `StorageCritical`/
+`Failed` zeigt das Terminal eine Fehlermeldung statt „Offline gespeichert“).
+
+## Quarantäne bei gesperrtem Gerät
+
+Ein gesperrtes/widerrufenes Gerät kann weiterhin **exportieren** (lokaler Export
++ Teilen-Dialog, siehe oben). Der Export ist der separat autorisierte Weg zur
+Übermittlung an die Verwaltung, ohne die Geräteidentität wieder für normale
+Buchungen freizuschalten. Ein automatischer Server-Upload aus der Quarantäne
+existiert nicht; ungeprüfte Buchungen werden nie automatisch als bestätigte
+Arbeitszeit verbucht. Die Verwaltung prüft und bearbeitet die exportierten
+Datensätze (Prüfvermerk/Korrektur, siehe oben).
+
+## Room-Migrationen
+
+| Version | Inhalt |
+|---|---|
+| 1 → 2 | `deviceStatus`, `serverStatus`, `receiptId` |
+| 2 → 3 | `sequenceNo`, `serverResponse` |
+| 3 → 4 | `deviceId`, `conflictReason`, `resolvedAt`, `resolvedBy`, `resolutionNote` (additiv, bestehende Datensätze bleiben erhalten) |
+
+Die SQL-Listen liegen zentral in `OfflineDatabase.MIGRATION_*_SQL` und werden im
+JVM-Test `OfflineSchemaMigrationTest` gegen eine echte SQLite-Datei ausgeführt
+(3 → 4 und 1 → 4).
 
 ## Zeitstempel
 
@@ -64,29 +164,36 @@ prüft die Schichtzuordnung; Gerätezeit allein ist nicht verbindlich.
 
 ## Tests
 
-Automatisiert (Unit, ohne Gerät):
+Automatisiert (JVM-Unit, ohne Gerät) - lokal ausgeführt, alle grün (67 Tests gesamt):
 
-- `SyncBatchProcessorTest` (bestehend): Bestätigung mit Receipt, Teilerfolg,
+- `SyncBatchProcessorTest` (10): Bestätigung mit Receipt, Teilerfolg,
   deterministische Ablehnung, fehlende Ergebniszeile, leere Antwort,
   Gerätesperre, unbekannte IDs, 408/429, Receipt-Fallback.
-- `SyncBatchProcessorRegressionTest` (neu): akzeptierte neue Operation ohne
-  Receipt wird nicht bestätigt und wird wiederholt; Dublett ohne Receipt;
-  späteres Dublett nach verlorener Antwort; wiederholte Ergebniszeilen
-  erzeugen nur eine Bestätigung; unbekannte Operation-IDs; 202/204/ambig
-  2xx; Statuscode-Matrix 400/404/409/422 (Ablehnung) vs. 408/429/5xx/202/204
-  (Retry); gemischter Erfolg/Ablehnung/Retry; leere Ergebnismenge.
+- `SyncBatchProcessorRegressionTest` (16): u. a. akzeptiert ohne Receipt wird
+  nicht bestätigt; Dublett; wiederholte Zeilen; 202/204/ambig; Statusmatrix
+  400/404/409/422 vs. 408/429/5xx; gemischte Fälle.
+- `OfflineDataRetentionTest` (21, neu): 7-Tage-Fälle (Konflikt/Ablehnung bleiben),
+  Quellcode-Wächter (keine zeitbasierte Löschung, genau ein DELETE für
+  bestätigt+Receipt), Gerät gesperrt 403 / widerrufen 401 (alle Buchungen als
+  Konflikt mit Grund/Serverantwort/Originalinhalt), App-Neustart, 45 Tage offline,
+  erneute Freigabe ohne Auto-Verbuchung, 422 (Original+Fehler), 503 (Retry),
+  Receipt (nur bestätigt mit Receipt entfernt), accepted ohne Receipt,
+  Idempotenz zweier identischer Sync-Läufe, Exportvollständigkeit, SHA-256-Prüfung
+  + Manipulationserkennung, Restore ohne Dubletten und ohne Bestätigung,
+  kritischer/knapper Speicher (keine Löschung, keine falsche Erfolgsmeldung),
+  Prüfvermerk, korrigierte Neubuchung als neue Operation.
+- `OfflineSchemaMigrationTest` (2, neu): Migration 3 → 4 und 1 → 4 gegen echte
+  SQLite-Datei (Tabellen per `sqlite-jdbc`): alle Zeilen/Felder erhalten, neue
+  Spalten leer und beschreibbar.
+- Bestehende Tests (NFC/Update, 18): unverändert grün.
 
-Instrumented (echt Room/Queue/WorkManager, Fake-Transport; auf Emulator
-ausgeführt, nicht auf dem Samsung-Gerät):
+Debug-Build: `:app:assembleDebug` erfolgreich (app-debug.apk erzeugt).
 
-- `SyncOfflineIntegrationTest`: online mit mehreren Buchungen und wiederholten
-  Ergebniszeilen; Offline mit späterer Wiederherstellung; App-Neustart/Reopen
-  der Datenbank mit automatischer Synchronisierung; teilweiser Batch, der
-  nur den offenen Teil wiederholt; dauerhafte 422-Fehler werden abgelehnt und
-  bleiben erhalten; Gerätewiderruf 403 hält alle als Konflikt ohne Löschung;
-  Abbruch nach Server-Commit vor Antwort plus späteres Dublett ohne
-  Doppelbuchung; unbekannte Ergebniszeilen werden ignoriert.
+Instrumented (echt Room/Queue/WorkManager, Fake-Transport) - kompilieren
+(`compileDebugAndroidTestKotlin` grün), **nicht ausgeführt**: kein Emulator/AVD
+mit KVM-Zugriff und kein Gerät angeschlossen (`adb devices` leer):
 
-Ein echter 72-Stunden-Hardwaretest steht aus; der reproduzierbare Plan ist
-in `docs/OFFLINE-72H-HARDWARE-TEST.md` dokumentiert. Die Automatisierung
-ersetzt diesen Hardwaretest nicht.
+- `SyncOfflineIntegrationTest`, `OfflineQueueStressTest`.
+
+Ein echter 72-Stunden-Hardwaretest steht aus; der reproduzierbare Plan ist in
+`docs/OFFLINE-72H-HARDWARE-TEST.md` dokumentiert.

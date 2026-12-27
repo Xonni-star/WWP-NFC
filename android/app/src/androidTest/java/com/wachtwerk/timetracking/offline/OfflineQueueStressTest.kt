@@ -100,7 +100,7 @@ class OfflineQueueStressTest {
     @Test
     fun rejectionIsAuditableAndDoesNotBlockTheQueue(): Unit = runBlocking {
         repeat(10) { i -> SyncQueue.enqueue(context, "op-x-$i", payload("e-3", "check_in")) }
-        db.pendingOperations().reject("op-x-3", "shift_window", "Ausserhalb der Schicht")
+        db.pendingOperations().reject("op-x-3", "shift_window", "Ausserhalb der Schicht", "Ausserhalb der Schicht", System.currentTimeMillis())
         assertEquals("abgelehnte Buchung verlaesst die offene Warteschlange", 9, SyncQueue.pendingCount(context))
         assertEquals("Ablehnung ist nachvollziehbar", 1, SyncQueue.rejectedCount(context))
         val rejected = db.pendingOperations().pending().none { it.operationId == "op-x-3" }
