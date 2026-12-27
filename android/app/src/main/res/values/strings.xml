@@ -57,4 +57,5 @@
     <string name="splash_content_description">Startbildschirm von Wachtwerk-Pro</string>
     <string name="splash_logo_content_description">Wachtwerk-Logo</string>
     <string name="splash_initializing">Terminal wird vorbereitet…</string>
+    <string name="conflict_button">Ungeklärte Buchungen verwalten</string>
 </resources>

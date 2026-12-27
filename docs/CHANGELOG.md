@@ -5,6 +5,14 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### P1 Offline-Datenverlust (27.12.2026, Branch fix/offline-datenverlust-2026-12-27)
+- Android: automatische 7-Tage-Löschung von Konflikten/Ablehnungen entfernt; nur bestätigte Buchungen mit Serverreceipt verlassen die Warteschlange (`OfflineRetention`).
+- Room-Schema v4 (Migration 3→4 additiv: `deviceId`, `conflictReason`, `resolvedAt`, `resolvedBy`, `resolutionNote`).
+- `OfflineSyncEngine`/`QueueStore` (unit-testbar), Konfliktgründe + Serverantwort bei 401/403/4xx, keine Auto-Verbuchung nach Gerätefreigabe.
+- Terminal-Konfliktverwaltung (Übersicht, Detail, Prüfvermerk, Export JSON mit SHA-256), Speicherwächter (WARN < 50 MB, CRITICAL < 10 MB ohne Speicherung/Löschung).
+- Tests: `OfflineDataRetentionTest` (21), `OfflineSchemaMigrationTest` (2, echte SQLite-Datei); lokal 67/67 JVM-Tests grün, Debug-Build grün.
+- Bericht: `docs/WWP-P1-OFFLINE-DATENVERLUST-BERICHT.md`.
+
 ### Qualitaetsrunde 2 (26.12.2026, Branch fix/qualitaet-2026-12-26)
 - **TOTP**: echte API-Integrationstests (`test/totp-replay-integration.test.js`) fuer Normal-Login/Counter, Replay (409), parallele identische Anfragen (genau 1x 200, sonst 409), Sperre nach 5 Fehlversuchen (429, 15 Minuten) und Zeitfenster (vorheriger/aktueller/verbrauchter Counter); Fehlversuche werden atomar gezaehlt (`totp_failed_attempts + 1`, Sperre ab 5).
 - **Android-Doku**: `android/README.md` beschreibt jetzt die tatsaechliche ECDSA-/Keystore-Registrierung (Attestation-Challenge, Enrollment-Challenge, Signaturnachweis, `pending -> approved -> active`), die Anfrage-Signatur (`X-Device-Id`/`X-Device-Challenge`/`X-Device-Signature`, 45-s-Challenge, Body-SHA-256, Replay-Schutz, HTTPS-Pflicht), Status/Sperre/Widerruf, Schluesselrotation und die Legacy-HMAC-Ausnahme.

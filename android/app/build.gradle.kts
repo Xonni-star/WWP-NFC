@@ -96,6 +96,10 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
+    // org.json ist in Android-Unit-Tests nur ein Stub: echte Implementierung für Export-Tests.
+    testImplementation("org.json:json:20240303")
+    // Echte SQLite-Datei für den JVM-Migrationstest (Room-Migration 3 -> 4).
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

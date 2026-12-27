@@ -92,3 +92,25 @@ es per ADB (Wireless-Debugging, paarweise verbinden) erreichbar ist.
 **72-Stunden-Hardwaretest:** ausstehend/nicht ausgeführt. Reproduzierbarer
 Plan: `docs/OFFLINE-72H-HARDWARE-TEST.md` (Phase 1–4, Protokollvorlagen,
 Abnahmekriterien, Diagnose). Beschleunigte Tests ersetzen ihn nicht.
+
+
+## Offline-Warteschlange: Aufbewahrung, Konfliktverwaltung, Export (P1, 27.12.2026)
+
+Room-Schema v4 (`OfflineDatabase.kt`); Migrationen 1→2→3→4 sind additiv.
+
+- **Keine automatische Löschung** von Konflikten/Ablehnungen mehr (früher 7 Tage).
+  Entfernt werden nur bestätigte Buchungen mit Serverreceipt. Einzel-Löschung im
+  DAO entfernt.
+- **Status**: `pending`, `confirmed` (mit Receipt), `conflict` (zurückgehalten,
+  nie automatisch gesendet – auch nicht nach Gerätefreigabe), `rejected`
+  (deterministisch abgelehnt, bleibt mit Originalinhalt, Serverantwort, Grund).
+- **Neue Felder**: `deviceId`, `conflictReason`, `resolvedAt`, `resolvedBy`,
+  `resolutionNote`.
+- **Terminal**: Sync-Chip zeigt `wartend · Konf. · abgel.`; Button „Ungeklärte
+  Buchungen verwalten“ mit Übersicht (Datum/Uhrzeit, Buchungsart, Geräte-ID,
+  Status, Fehler, Grund), Detailansicht (ändert nichts), „Als geprüft markieren“
+  mit Pflicht-Prüfvermerk, Export (JSON + Teilen-Dialog), Speicherwarnungen.
+- **Engine**: `OfflineSyncEngine` (unit-testbar über `QueueStore`),
+  `SyncWorker` delegiert nur noch; `StorageGuard`/`DeviceStorage` (WARN < 50 MB,
+  CRITICAL < 10 MB → keine Speicherung, keine Erfolgsbestätigung, keine Löschung).
+- Details und Tests: `docs/OFFLINE_SYNC.md`.

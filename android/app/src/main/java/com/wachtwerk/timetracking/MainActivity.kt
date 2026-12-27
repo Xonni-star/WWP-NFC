@@ -31,6 +31,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
@@ -39,6 +40,10 @@ import com.wachtwerk.timetracking.auth.AuthSession
 import com.wachtwerk.timetracking.nfc.NfcReader
 import com.wachtwerk.timetracking.nfc.ScanPolicy
 import com.wachtwerk.timetracking.nfc.SecureTagReader
+import com.wachtwerk.timetracking.offline.DeviceStorage
+import com.wachtwerk.timetracking.offline.EnqueueResult
+import com.wachtwerk.timetracking.offline.PendingOperation
+import com.wachtwerk.timetracking.offline.StorageLevel
 import com.wachtwerk.timetracking.offline.SyncQueue
 import com.wachtwerk.timetracking.offline.SyncScheduler
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +129,133 @@ class MainActivity : AppCompatActivity() {
         "blocked" -> "gesperrt"
         "revoked" -> "widerrufen"
         else -> status
+    }
+
+    // ---- Offline-Warteschlange: Einreihung und Konfliktverwaltung (P1) ----
+
+    private suspend fun queueOfflineBooking(operationId: String, payload: JSONObject) {
+        val result = withContext(Dispatchers.IO) {
+            SyncQueue.enqueue(this@MainActivity, operationId, payload, auth.deviceId())
+        }
+        when (result) {
+            is EnqueueResult.Stored, is EnqueueResult.Duplicate -> {
+                val warning = (result as? EnqueueResult.Stored)?.storageWarning
+                    ?: (result as? EnqueueResult.Duplicate)?.storageWarning
+                findViewById<TextView>(R.id.statusText).text =
+                    "Offline gespeichert – noch kein Serverreceipt." + (warning?.let { " $it" } ?: "")
+                SyncScheduler.requestImmediateSync(this@MainActivity)
+                showFeedback(
+                    getString(R.string.feedback_title_offline),
+                    getString(R.string.feedback_detail_offline) + (warning?.let { "\n$it" } ?: ""),
+                    R.drawable.ic_feedback_offline,
+                    "warning"
+                )
+            }
+            is EnqueueResult.StorageCritical -> {
+                // Nichts gespeichert - keine Erfolgsbestätigung.
+                findViewById<TextView>(R.id.statusText).text = result.message
+                showFeedback(getString(R.string.feedback_title_error), result.message, R.drawable.ic_feedback_error, "danger")
+            }
+            is EnqueueResult.Failed -> {
+                findViewById<TextView>(R.id.statusText).text = result.message
+                showFeedback(getString(R.string.feedback_title_error), result.message, R.drawable.ic_feedback_error, "danger")
+            }
+        }
+    }
+
+    private fun conflictTime(ms: Long?): String =
+        if (ms == null || ms <= 0L) "—"
+        else DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm", Locale.GERMANY).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
+
+    private fun conflictKind(payloadJson: String): String {
+        val obj = runCatching { JSONObject(payloadJson) }.getOrNull() ?: return "?"
+        return listOf("action", "type", "operationType", "bookingType")
+            .map { obj.optString(it) }.firstOrNull { it.isNotBlank() } ?: "Buchung"
+    }
+
+    private fun showConflictManager() {
+        lifecycleScope.launch {
+            val rows = withContext(Dispatchers.IO) { SyncQueue.unresolved(this@MainActivity) }
+            if (rows.isEmpty()) {
+                findViewById<TextView>(R.id.statusText).text = "Keine ungeklärten Offline-Buchungen vorhanden."
+                return@launch
+            }
+            val labels = rows.map { op ->
+                val statusLabel = if (op.status == "conflict") "Konflikt" else "Abgelehnt"
+                "${conflictTime(op.createdAt)} · ${conflictKind(op.payloadJson)} · Gerät: ${op.deviceId ?: "—"}\n" +
+                    "$statusLabel · ${op.errorCode ?: "?"} · ${op.conflictReason ?: "—"}" +
+                    (op.resolutionNote?.let { "\nGeprüft (${op.resolvedBy ?: "—"}): $it" } ?: "")
+            }.toTypedArray()
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Ungeklärte Buchungen (${rows.size})")
+                .setItems(labels) { _, which -> showConflictDetail(rows[which]) }
+                .setPositiveButton("Export (JSON)") { _, _ -> exportConflicts() }
+                .setNeutralButton("Schließen", null)
+                .show()
+        }
+    }
+
+    private fun showConflictDetail(op: PendingOperation) {
+        val detail = runCatching { JSONObject(op.payloadJson).toString(2) }.getOrDefault(op.payloadJson)
+        val text = "Operation: ${op.operationId}\n" +
+            "Status: ${op.status} · Serverstatus: ${op.serverStatus}\n" +
+            "Erstellt: ${conflictTime(op.createdAt)} · Letzter Versuch: ${conflictTime(op.lastAttemptAt)}\n" +
+            "Geräte-ID: ${op.deviceId ?: "—"} · Sequenz: ${op.sequenceNo}\n" +
+            "Fehlercode: ${op.errorCode ?: "—"}\nGrund: ${op.conflictReason ?: "—"}\n" +
+            "Receipt: ${op.receiptId ?: "—"}\nServerantwort: ${op.serverResponse ?: "—"}\n" +
+            "Geprüft: ${conflictTime(op.resolvedAt)} von ${op.resolvedBy ?: "—"}\nNotiz: ${op.resolutionNote ?: "—"}\n\n" +
+            "Originaldaten:\n$detail"
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle("Buchung ${op.operationId}")
+            .setMessage(text)
+            .setPositiveButton("Als geprüft markieren") { _, _ -> promptReviewNote(op) }
+            .setNegativeButton("Schließen", null)
+            .show()
+    }
+
+    private fun promptReviewNote(op: PendingOperation) {
+        val input = EditText(this@MainActivity).apply { hint = "Prüfvermerk (Pflicht)" }
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle("Prüfvermerk")
+            .setView(input)
+            .setPositiveButton("Speichern") { _, _ ->
+                val note = input.text.toString().trim()
+                if (note.isBlank()) {
+                    findViewById<TextView>(R.id.statusText).text = "Prüfvermerk fehlt – nichts geändert."
+                } else {
+                    lifecycleScope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            SyncQueue.markReviewed(this@MainActivity, op.operationId, "Terminal", note)
+                        }
+                        findViewById<TextView>(R.id.statusText).text =
+                            if (ok) "Prüfvermerk gespeichert – Buchung bleibt als ${op.status} erhalten."
+                            else "Prüfvermerk konnte nicht gespeichert werden."
+                        refreshTerminalStatus()
+                    }
+                }
+            }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun exportConflicts() {
+        lifecycleScope.launch {
+            val exported = runCatching {
+                withContext(Dispatchers.IO) { SyncQueue.exportConflicts(this@MainActivity, deviceId = auth.deviceId()) }
+            }.getOrNull()
+            if (exported == null) {
+                findViewById<TextView>(R.id.statusText).text = "Konflikt-Export fehlgeschlagen."
+                return@launch
+            }
+            val (file, json) = exported
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_SUBJECT, "WWP Offline-Konflikte")
+                putExtra(Intent.EXTRA_TEXT, json)
+            }
+            runCatching { startActivity(Intent.createChooser(send, "Konflikt-Export teilen")) }
+            findViewById<TextView>(R.id.statusText).text = "Konflikt-Export gespeichert: ${file.absolutePath}"
+        }
     }
 
     private fun setChip(textView: TextView, text: String, tone: String) {
@@ -287,6 +419,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.checkOutButton).setOnClickListener { selectRequestedAction("check_out") }
         findViewById<Button>(R.id.breakStartButton).setOnClickListener { selectRequestedAction("break_start") }
         findViewById<Button>(R.id.breakEndButton).setOnClickListener { selectRequestedAction("break_end") }
+        findViewById<Button>(R.id.conflictButton).setOnClickListener { showConflictManager() }
     }
 
     private fun playStartSequence() {
@@ -518,19 +651,32 @@ class MainActivity : AppCompatActivity() {
                 val localConflicts = withContext(Dispatchers.IO) {
                     SyncQueue.conflictCount(this@MainActivity)
                 }
+                val localRejected = withContext(Dispatchers.IO) {
+                    SyncQueue.rejectedCount(this@MainActivity)
+                }
+                val storage = withContext(Dispatchers.IO) {
+                    DeviceStorage.assess(this@MainActivity)
+                }
                 SyncQueue.lastError?.let { reason ->
                     findViewById<TextView>(R.id.statusText).text = "Serverhinweis: $reason"
                 }
+                val unresolvedCount = localConflicts + localRejected
                 setChip(
                     findViewById(R.id.syncText),
-                    if (localConflicts > 0) "Sync: $localPending · $localConflicts Konf."
+                    if (unresolvedCount > 0) "Sync: $localPending wartend · $localConflicts Konf. · $localRejected abgel."
                     else "Sync: $localPending wartend",
                     when {
-                        localConflicts > 0 -> "danger"
-                        localPending > 0 -> "warning"
+                        unresolvedCount > 0 -> "danger"
+                        localPending > 0 || storage.level == StorageLevel.WARN -> "warning"
                         else -> "success"
                     }
                 )
+                findViewById<Button>(R.id.conflictButton).visibility =
+                    if (unresolvedCount > 0) View.VISIBLE else View.GONE
+                if (storage.level == StorageLevel.CRITICAL) {
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Achtung: ${localConflicts + localRejected} ungeklärte Buchungen. ${storage.message ?: ""}"
+                }
                 when (securityStatus) {
                     "active" -> if (sync?.optString("status") == "server_connected") {
                         findViewById<TextView>(R.id.statusText).text = "Bereit für NFC-Ausweis."
@@ -540,6 +686,9 @@ class MainActivity : AppCompatActivity() {
                     "blocked" -> findViewById<TextView>(R.id.statusText).text = "Dieses Gerät wurde gesperrt."
                     "revoked" -> findViewById<TextView>(R.id.statusText).text = "Dieses Gerät wurde dauerhaft widerrufen."
                     else -> findViewById<TextView>(R.id.statusText).text = "Gerätestatus konnte nicht bestätigt werden."
+                }
+                if (storage.message != null && storage.level != StorageLevel.OK) {
+                    findViewById<TextView>(R.id.statusText).text = storage.message
                 }
                 // First status response is in: the terminal screen is ready.
                 hideStartSequence()
@@ -865,18 +1014,7 @@ class MainActivity : AppCompatActivity() {
                         "danger"
                     )
                 } else if (tagType == "standard" && error.httpStatus >= 500) {
-                    withContext(Dispatchers.IO) {
-                        SyncQueue.enqueue(this@MainActivity, operationId, payload)
-                    }
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Offline gespeichert – noch kein Serverreceipt."
-                    SyncScheduler.requestImmediateSync(this@MainActivity)
-                    showFeedback(
-                        getString(R.string.feedback_title_offline),
-                        getString(R.string.feedback_detail_offline),
-                        R.drawable.ic_feedback_offline,
-                        "warning"
-                    )
+                    queueOfflineBooking(operationId, payload)
                 } else {
                     findViewById<TextView>(R.id.statusText).text =
                         "Nicht bestätigt: ${error.message}"
@@ -897,11 +1035,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (error: Exception) {
                 if (tagType == "standard") {
-                    withContext(Dispatchers.IO) {
-                        SyncQueue.enqueue(this@MainActivity, operationId, payload)
-                    }
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Offline gespeichert – noch kein Serverreceipt."
+                    queueOfflineBooking(operationId, payload)
                 } else {
                     findViewById<TextView>(R.id.statusText).text =
                         "Sicherer Tag nicht serverbestätigt; keine lokale Buchungsbestätigung."

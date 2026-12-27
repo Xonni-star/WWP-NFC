@@ -1,4 +1,21 @@
-# WWP - Testergebnisse Qualitaetsrunde 2 (26.12.2026)
+# WWP - Testergebnisse
+
+
+## Runde 3 - P1 Offline-Datenverlust (27.12.2026, Branch fix/offline-datenverlust-2026-12-27)
+
+Lokal ausgefuehrt (JDK 17 Temurin, Android SDK Plattform 35, Build-Tools 35.0.0):
+
+| Pruefung | Ergebnis |
+|---|---|
+| `./gradlew :app:testDebugUnitTest --no-daemon` | **67 Tests, 67 bestanden, 0 fehlgeschlagen, 0 skipped** (OfflineDataRetentionTest 21, OfflineSchemaMigrationTest 2, SyncBatchProcessorTest 10, SyncBatchProcessorRegressionTest 16, SecureTagReaderTest 4, ScanPolicyTest 5, UpdateCheckerTest 2, TagIdentityTest 7) |
+| `./gradlew :app:assembleDebug --no-daemon` | BUILD SUCCESSFUL, `app/build/outputs/apk/debug/app-debug.apk` erzeugt |
+| `./gradlew :app:compileDebugAndroidTestKotlin --no-daemon` | BUILD SUCCESSFUL (Instrumentationstests kompilieren) |
+| `./gradlew :app:connectedDebugAndroidTest` | **nicht ausgefuehrt**: `adb devices` leer, kein AVD vorhanden, `/dev/kvm` fuer xonni nicht zugaenglich (Gruppe `kvm`) |
+| Backend (Quell-/Verhaltenspruefungen Android-Sync + Zeiterfassung/Geraet): `node --test test/android-offline-sync.test.js test/android-sync-queue.test.js test/blocked-device-bookings.test.js test/time-tracking*.test.js test/device*.test.js` | **74 Tests, 74 bestanden, 0 fehlgeschlagen** (die 4 Quellpruefungen auf die neue P1-Architektur aktualisiert) |
+| Signierter Release-Build | nur CI (`Android release build`), kein lokaler Keystore |
+| GitHub-CI | siehe CI-Nachtrag unten (nach Push ergaenzt) |
+
+# Runde 2 (26.12.2026)
 
 Branch `fix/qualitaet-2026-12-26` (Basis `e10865b`). Umgebung lokal: Linux, Node 26.15.1,
 PostgreSQL-16-Docker (`wachtwerk_browsertest`, `BROWSER_TEST_ENV` auf aktuelle Container-IP);

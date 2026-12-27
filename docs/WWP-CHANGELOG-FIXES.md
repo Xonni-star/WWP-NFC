@@ -37,3 +37,10 @@ Ergebnis. Nicht belegte Punkte stehen ausdruecklich unter "Offen".
 
 ## 5. Bereits in der vorherigen Runde behoben (Basis dieses Branch)
 Docker-Wachbuchablage, Objektbereich/aktive Vertretungen, Speicherfehler-Rueckmeldung (422), DMS-Ordnerbereiche + Berechtigungsverwaltung + versionsgebundene Freigaben, DST-sichere Zeitkorrekturen + atomare Zeitkonten, Wachbuch-SHA-Pruefung + vollstaendige Audit-Kette, Backup-Entpackgrenze, CSV-Formelschutz - siehe `docs/FEHLERBEHEBUNG-GESAMTBERICHT.md` (Commit `4019ff2`, CI 51997474459 9/9 gruen).
+
+## 6. P1 (Runde 3, 27.12.2026) - Automatische 7-Tage-Loeschung von Offline-Buchungen
+- **Fehler:** `SyncWorker.doWork` rief `dao.deleteOldConflicts(cutoff)` und `dao.deleteOldRejected(cutoff)` mit 7-Tage-Grenze -> ungeklaerte/abgelehnte Arbeitszeitbuchungen verschwanden nach 7 Tagen stillschweigend.
+- **Dateien:** `offline/OfflineDatabase.kt` (Schema 4, neue Spalten, deleteAlt/deleteConflicts/delete entfernt), neu `offline/QueueStore.kt`, `offline/OfflineSyncEngine.kt`, `offline/ConflictExport.kt`, `offline/StorageGuard.kt`, `offline/SyncWorker.kt`, `offline/SyncQueue.kt`, `offline/SyncBatchProcessor.kt`, `MainActivity.kt`, `res/layout/activity_main.xml`, `res/values/strings.xml`, `app/build.gradle.kts` (Test-Deps), neue Tests `OfflineDataRetentionTest.kt` (21), `OfflineSchemaMigrationTest.kt` (2), `OfflineQueueStressTest.kt` (reject-Signatur).
+- **Aenderung:** keine zeitbasierte Loeschung mehr; nur bestaetigt+Receipt wird entfernt; Konflikte/Ablehnungen dauerhaft mit Grund/Serverantwort/Originalinhalt; Konfliktverwaltung am Terminal (Uebersicht, Detail, Pruefvermerk, Export mit SHA-256); Speicherwaechter ohne Loeschung; Enqueue meldet nur bei nachweislicher Speicherung Erfolg.
+- **Tests:** JVM `:app:testDebugUnitTest` 67/67 gruen (lokal ausgefuehrt), `:app:assembleDebug` gruen, `compileDebugAndroidTestKotlin` gruen; Instrumentationstests nicht ausgefuehrt (kein Emulator/KVM/Geraet).
+- **Offen:** Server-Quarantaene-Upload (bewusst nicht gebaut), Instrumentationstest-Lauf auf Geraet/Emulator, 72-h-Hardwaretest.
