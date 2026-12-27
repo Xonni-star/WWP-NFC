@@ -31,7 +31,12 @@ und schreibt `approval_kind`/`decided_role` → **BESTANDEN**.
 - Browser-Test `tests/browser/dms-approvals.test.js`: FR-002 prüft Eigengenehmigung
   mit dem Admin-Konto (nicht management) und bleibt daher gültig (403 erwartet);
   Lauf über CI.
-- GitHub-CI: siehe `docs/WWP-TEST-RESULTS.md` / CI-Lauf zum PR.
+- GitHub-CI: **Lauf 52112828268 (PR #9, Commit `e24e0a0`): 9/9 Jobs grün** –
+  `Backend tests and syntax` (inkl. `test/dms-self-approval.test.js` auf frischer
+  CI-Testdatenbank), `Browser-Tests (Webverwaltung)` (inkl. `dms-approvals`),
+  `DMS-Audit-Hardening`, `DMS-Audit P4`, `Docker-Compose-Integration`,
+  `Backup-/Restore-Integration (DMS-Dateien)`, `Documentation consistency`,
+  Android Unit/Debug und Android Release.
 
 ## Hinweis zur Abweisung
 

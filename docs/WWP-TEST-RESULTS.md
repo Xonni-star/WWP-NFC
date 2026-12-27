@@ -61,4 +61,4 @@ Android release build, Documentation consistency.
 | `node --test test/dms-self-approval.test.js` (echte API, Testdatenbank) | **6/6 bestanden** (Szenarien 1-5 + Doku/Frontend), 0 skipped; Details `docs/DMS-EIGENFREIGABE-TESTBERICHT.md` |
 | Bestehende DMS-Tests (`dms-permissions-folder-scope`, `dms-security-findings`, `dms-audit-errors`, `migrations-016-017`) | **26/26 bestanden** |
 | `node --check server/dms/dms-router.js public/main-app.js` | OK |
-| GitHub-CI | Lauf zum PR (Ergebnis im PR/CI) |
+| GitHub-CI | **Lauf 52112828268 (PR #9, `e24e0a0`): 9/9 Jobs gruen** (Backend inkl. dms-self-approval, Browser inkl. dms-approvals, DMS-Audit, Docker, Backup/Restore, Doku, Android) |
