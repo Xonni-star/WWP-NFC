@@ -381,6 +381,7 @@
     <div class="row-gap8-center mb-6"><input type="file" id="backup-file" accept=".gz,application/gzip" class="mt-0"><button class="btn" data-action="upload-backup">Backup hochladen</button></div>
     <p class="form-help">Zum Einspielen auf einer neuen Installation: die heruntergeladene <code>.json.gz</code>-Datei auswählen und hochladen. Sie erscheint danach in der Liste und kann dort eingespielt werden.</p>
     <div id="backup-list"><p class="form-help">Backup-Liste wird geladen …</p></div>
+    <div class="mt-22"><h3>Externe Sicherung (Offsite)</h3><div id="offsite-status"><p class="form-help">Status wird geladen …</p></div><div class="button-row mt-10"><button class="btn" data-action="offsite-backup-run">Backup jetzt extern sichern</button></div></div>
     <p class="form-help">Einspielen überschreibt ALLE Daten. Vorher wird automatisch ein Sicherheitsbackup des aktuellen Stands angelegt; scheitert das Einspielen, bleibt alles unverändert.</p></section>`;
   }
   async function loadServerSettings(){
@@ -395,7 +396,21 @@
   }
 
   // Backup-Liste laden und anzeigen.
+  async function loadOffsiteStatus(){
+    const box=document.querySelector('#offsite-status');if(!box)return;
+    try{
+      const res=await fetch('/api/admin/backup/offsite/status');
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(data.error||'Offsite-Status konnte nicht geladen werden');
+      const cfg=data.configuration||{};
+      const runs=data.runs||[];
+      const cfgText=cfg.configured?'<b>Externe Sicherung ist konfiguriert.</b>':`<b>Externe Sicherung ist nicht konfiguriert.</b> Fehlende/kaputte Einstellungen (Umgebungsvariablen): ${safe((cfg.missing||[]).join(', ')||'siehe Dokumentation')}`;
+      const rows=runs.slice(0,5).map(r=>`<div class="row-between-gap10-mb6"><span><b>${safe(r.status)}</b> · ${fmtChangeTime(r.started_at)}${r.object_key?` · ${safe(r.object_key)}`:''}${r.error?`<br><span class="subheading">${safe(r.error)}</span>`:''}</span><span class="subheading">${r.size_bytes?Math.round(Number(r.size_bytes)/1024)+' KB':''}</span></div>`).join('');
+      box.innerHTML=`<p class="form-help">${cfgText}</p>${rows||'<p class="form-help">Noch keine Offsite-Läufe protokolliert.</p>'}`;
+    }catch(err){box.innerHTML=`<p class="form-help">${safe(err.message)}</p>`;}
+  }
   async function loadBackupList(){
+    loadOffsiteStatus();
     const box=document.querySelector('#backup-list');if(!box)return;
     try{
       const res=await fetch('/api/admin/backup');const data=await res.json().catch(()=>({}));
@@ -1437,6 +1452,19 @@
           if(!res.ok)throw new Error(data.error||'Widerruf fehlgeschlagen');
           toast('Freigabe widerrufen.');await loadDms();render();
         }catch(err){toast(err.message,true);}
+      })();
+      break;
+    }
+    case'offsite-backup-run':{
+      (async()=>{
+        try{
+          toast('Externe Sicherung läuft …');
+          const res=await fetch('/api/admin/backup/offsite/run',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:'{}'});
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok||data.status!=='ok')throw new Error(data.error||(data.status==='not_configured'?'Externe Sicherung ist nicht konfiguriert.':'Externe Sicherung fehlgeschlagen.'));
+          toast('Externe Sicherung erfolgreich und verifiziert.');
+          await loadOffsiteStatus();
+        }catch(err){toast(err.message,true);await loadOffsiteStatus();}
       })();
       break;
     }

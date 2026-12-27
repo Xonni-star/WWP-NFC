@@ -244,23 +244,43 @@ Sichere Umstellung einer bestehenden Ein-Rollen-Installation (ohne Datenverlust)
    Health-Check, Login, Beispiel-Upload/-Download, Audit-Eintrag vorhanden.
 5. Bei Fehlschlag: alte Env wiederherstellen (Rückrollpunkt ist das Backup).
 
-## 10. Offsite-Zweitkopie (Status: nicht konfiguriert)
+## 10. Offsite-Zweitkopie (verschlüsselter S3-Upload)
 
-Eine räumlich/technisch getrennte zweite Kopie ist **nicht eingerichtet** und wird
-nirgends als erfolgreich gemeldet – es gibt bewusst keine eingebaute
-Übertragungsfunktion mit fest verdrahteten Zugangsdaten. Erforderliche Konfiguration
-beim Betreiber:
+Die externe Zweitkopie ist als verschlüsselter Upload in einen S3-kompatiblen
+Objektspeicher implementiert (`server/backup-offsite.js`, Migration `016`). Ohne
+vollständige Konfiguration lautet der Status **„nicht konfiguriert“** – es wird nichts
+hochgeladen und nichts als Erfolg gemeldet.
 
-- getrenntes Ziel (anderer Server/Provider, Object Storage mit Versionierung oder
-  verschlüsseltes Wechselmedium); Schreibzugriff nur für das Backup-Konto.
-- Verschlüsselung vor der Übertragung, z. B. `restic`/`rclone crypt` oder
-  `gpg --encrypt`; Schlüssel NICHT auf demselben Host wie das Backup.
-- täglicher Lauf nach dem verifizierten Backup (z. B. Cron/systemd-Timer):
-  Vollbackup (DB + `/data/dms` + `/data/wachbuch` + `/data/backups`) zum Ziel
-  kopieren, Prüfsummen dort verifizieren (`sha256sum -c`), Exit-Code != 0 bei
-  jedem Fehler (dann Alarm/Monitoring auslösen), mindestens monatlich ein
-  Restore-Test auf einer Testinstanz.
-- Statusprüfung: der Übertragungslauf schreibt ein Ergebnisprotokoll
-  (Zeitpunkt, Dateiname, SHA-256, Ziel, OK/FEHLER); ein fehlender oder
-  fehlgeschlagener Lauf darf nicht als Erfolg gewertet werden. Bis zur
-  Einrichtung gilt die Offsite-Kopie als **offen** (siehe Risikoliste).
+Konfiguration ausschließlich über geschützte Umgebungsvariablen (siehe
+`.env.production.example`; keine Zugangsdaten in Doku/Commit):
+
+| Variable | Bedeutung |
+|---|---|
+| `OFFSITE_S3_ENDPOINT` | Endpoint-URL des Speichers (in Produktion `https://…`), Pfad-Stil `/<bucket>/<key>` |
+| `OFFSITE_S3_REGION` | Region-Signatur (Standard `eu-central-1`) |
+| `OFFSITE_S3_BUCKET` | Bucket-Name |
+| `OFFSITE_S3_ACCESS_KEY` / `OFFSITE_S3_SECRET_KEY` | S3-Zugang (nur Schreib-/Leserecht auf den Prefix) |
+| `OFFSITE_S3_PREFIX` | Schlüssel-Prefix (Standard `wachtwerk-backups`) |
+| `OFFSITE_BACKUP_KEY` | eigener Backup-Schlüssel, 32 Byte als Hex (64 Zeichen) oder Base64 (`openssl rand -hex 32`); getrennt von den S3-Zugangsdaten aufbewahren |
+
+Ablauf eines Laufs (`POST /api/admin/backup/offsite/run`, Oberfläche: Einstellungen →
+Datenbank-Backup → „Backup jetzt extern sichern“):
+
+1. Vollständiges App-Backup erzeugen (Datenbank + DMS-Dateien + Wachbuch-Anhänge + Backup-Dateien).
+2. Backup vor dem Transfer mit **AES-256-GCM** und `OFFSITE_BACKUP_KEY` verschlüsseln
+   (Format `WWPOFFS1` + IV + Auth-Tag + Chiffrat); der Schlüssel verlässt den Host nicht.
+3. Upload per S3-`PUT` (AWS-Signatur v4, Payload-SHA-256) mit eindeutigem Objektnamen
+   (`<prefix>/<backupname>-<random>.wwpenc`) – vorhandene Objekte werden nie überschrieben.
+4. **Verifikation:** Objekt zurücklesen, SHA-256 vergleichen und entschlüsseln; erst danach
+   gilt der Lauf als `ok`.
+5. Jeder Lauf wird in `backup_offsite_runs` protokolliert (Status `ok`/`failed`, Objektname,
+   Größe, SHA-256, Fehlertext). Fehlgeschlagene Transfers werden nie als Erfolg angezeigt.
+6. Status/Verlauf: `GET /api/admin/backup/offsite/status` (nur Administrator/Geschäftsführung)
+   und im Backup-Panel der Einstellungen (Konfigurationsstatus + letzte Läufe).
+
+Wiederherstellung aus der externen Kopie: Objekt herunterladen, mit `OFFSITE_BACKUP_KEY`
+entschlüsseln und wie ein hochgeladenes Backup einspielen (Modul `downloadFromOffsite`
+liefert den direkten Backup-Buffer; `saveUploadedBackup`/Restore prüfen Format, Dateien
+und Prüfsummen wie beim lokalen Backup). Mindestens monatlich einen Restore-Test auf
+einer Testinstanz durchführen. Solange die Variablen fehlen, gilt die Offsite-Kopie als
+**offen** und darf nicht als vorhanden dargestellt werden.

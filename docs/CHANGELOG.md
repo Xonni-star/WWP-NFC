@@ -5,6 +5,14 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### Qualitaetsrunde 2 (26.12.2026, Branch fix/qualitaet-2026-12-26)
+- **TOTP**: echte API-Integrationstests (`test/totp-replay-integration.test.js`) fuer Normal-Login/Counter, Replay (409), parallele identische Anfragen (genau 1x 200, sonst 409), Sperre nach 5 Fehlversuchen (429, 15 Minuten) und Zeitfenster (vorheriger/aktueller/verbrauchter Counter); Fehlversuche werden atomar gezaehlt (`totp_failed_attempts + 1`, Sperre ab 5).
+- **Android-Doku**: `android/README.md` beschreibt jetzt die tatsaechliche ECDSA-/Keystore-Registrierung (Attestation-Challenge, Enrollment-Challenge, Signaturnachweis, `pending -> approved -> active`), die Anfrage-Signatur (`X-Device-Id`/`X-Device-Challenge`/`X-Device-Signature`, 45-s-Challenge, Body-SHA-256, Replay-Schutz, HTTPS-Pflicht), Status/Sperre/Widerruf, Schluesselrotation und die Legacy-HMAC-Ausnahme.
+- **Offsite-Sicherung**: verschluesselter Upload des Vollbackups in S3-kompatiblen Speicher (`server/backup-offsite.js`, AES-256-GCM mit `OFFSITE_BACKUP_KEY`, SigV4 ohne SDK, Ruecklese-Verifikation von Pruefsumme und Entschluesselung, eindeutige Objektnamen ohne Ueberschreiben); Protokoll in `backup_offsite_runs` (Migration 016); Status/Runs unter `GET /api/admin/backup/offsite/status` und im Backup-Panel; ohne Konfiguration Status „nicht konfiguriert“ (keine Erfolgsmeldung).
+- **DMS-Freigaben**: Migration 017 schliesst offene Antraege mit veralteter Version idempotent als `veraltet` und schreibt je Aenderung einen `approval_stale`-Audit-Eintrag.
+- Berichte: `docs/WWP-FINAL-QUALITY-REPORT.md`, `docs/WWP-SECURITY-AUDIT-REPORT.md`, `docs/WWP-OPEN-ISSUES-REPORT.md`, `docs/WWP-TEST-RESULTS.md`, `docs/WWP-CHANGELOG-FIXES.md`.
+
+### Gesamtaudit: Sicherheit, Berechtigungen, Datenintegritaet (26.12.2026)
 ### Gesamtaudit: Sicherheit, Berechtigungen, Datenintegrität (26.12.2026)
 - Wachbuch-Ablage in Docker persistent (`WACHBUKH_STORAGE_DIR=/data/wachbuch` auf `wwp_data`, read-only bleibt); Backup nutzt denselben Pfad.
 - Objektbereich (Objektleitung): nur Grundzuweisung oder am Stichtag gültige befristete Zuweisung; historische Dienste/abgelaufene Zuweisungen begründen keinen Zugriff mehr; gemeinsame Logik für DMS (`scopedSiteIdsFor`).

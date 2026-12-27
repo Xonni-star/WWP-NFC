@@ -1,0 +1,39 @@
+# WWP - Fix-Chronik Qualitaetsrunde 2 (26.12.2026)
+
+Basis: `e10865b` (main, Merge PR #6) · Branch: `fix/qualitaet-2026-12-26`.
+Jeder Eintrag: urspruenglicher Fehler, Ursache, Dateien, Aenderung, neue Tests,
+Ergebnis. Nicht belegte Punkte stehen ausdruecklich unter "Offen".
+
+## 1. P1 - TOTP-Replay-Schutz nicht als Integrationstest belegt
+- **Fehler:** `test/totp.test.js` trug den Namen „does not accept a replayed counter“, prueft aber nur die reine Funktion; die API-Ablehnung eines Replays war nicht getestet; Fehlversuche wurden nicht atomar gezaehlt (parallele Fehlversuche konnten die 5er-Grenze verfehlen).
+- **Ursache:** Replay-Schutz liegt in `server/index.js` (Spalte `users.totp_last_counter`), nicht in `server/totp.js`; Fehlversuchs-Update las den Zaehler und schrieb danach.
+- **Dateien:** `server/index.js`, `test/totp.test.js`, neu `test/totp-replay-integration.test.js`.
+- **Aenderung:** Fehlversuche: ein atomares `UPDATE users SET totp_failed_attempts = totp_failed_attempts + 1, totp_locked_until = CASE WHEN … >= 5 …`. Replay-/Parallelschutz nutzt bereits das bedingte `UPDATE … WHERE totp_last_counter IS NULL OR totp_last_counter < $1` (nur ein Gewinner, sonst 409). Unit-Testname korrigiert; Integrationstests (5 Faelle) gegen frische DB + frischen Server.
+- **Tests:** `test/totp-replay-integration.test.js` (4 Tests: Login+Counter+Replay, parallele Anfragen, Sperre/429/15 Min, Zeitfenster). Lokal laufen sie nur mit Owner-DB (`CREATEDB`); sie laufen im CI-Backend-Job (Postgres-Service, `WWP_SECURITY_OWNER_DATABASE_URL`).
+- **Offen:** Nein (CI-Ergebnis siehe WWP-TEST-RESULTS.md).
+
+## 2. P1 - Android-Dokumentation beschrieb alte HMAC-Registrierung
+- **Fehler:** `android/README.md` nannte „Geraetesekret erzeugen und uebertragen“ und nur `X-Device-Id`/`X-Device-Token`.
+- **Ursache:** Dokument nicht mit der ECDSA/Keystore-Erweiterung nachgezogen.
+- **Dateien:** `android/README.md`, `docs/ANDROID.md`.
+- **Aenderung:** Registrierungsablauf (UUID -> Attestation-Challenge 300 s -> Keystore-Key mit Attestation-Challenge -> Enrollment-Challenge 300 s -> signierte Registrierung `wwp-device-enrollment-v1` -> `pending`), Freigabe (`approve`) und separate Aktivierung (`activate`), Anfrage-Authentifizierung (`POST /terminal/auth/challenge`, 45 s, Header `X-Device-Id`/`X-Device-Challenge`/`X-Device-Signature`, Nachricht `wwp-device-auth-v1` mit Methode/Pfad/`sha256:<bodyHash>`, Verbrauch der Challenge, Replay 409, HTTPS-Pflicht 426), Statusmodell/Sperre/Widerruf, Schluesselrotation, Legacy-HMAC (`legacy_auth_allowed`, keine neuen HMAC-Geraete), Attestation-Status (`verified`/`failed`/`unsupported`).
+- **Tests:** Doku-Abgleich gegen `server/time-tracking/time-tracking-router.js`, `device-security.js`, `auth/DeviceIdentity.kt` (manuelle Verifikation; kein Testfall notig).
+- **Offen:** Nein (Doku).
+
+## 3. P1 - Externe Offsite-Sicherung fehlte
+- **Fehler:** Nur lokale Backups; keine externe Zweitkopie, kein Status.
+- **Ursache:** Nicht implementiert; Doku verwies auf Betreiber-Pflicht.
+- **Dateien:** neu `server/backup-offsite.js`, `server/index.js` (zwei Routen, Settings-Status), `db/migrations/016_backup_offsite.sql`, `public/main-app.js` (Offsite-Bereich im Backup-Panel, `main-app.js?v=15`), `server/views/app.html`, `.env.production.example`, `docs/PRODUCTION.md` §10, neu `test/backup-offsite.test.js`.
+- **Aenderung:** AES-256-GCM-Verschluesselung mit eigenem `OFFSITE_BACKUP_KEY`; S3-kompatibler `PUT`/`GET` mit AWS-SigV4 (ohne SDK); eindeutige Objektnamen; Ruecklese-Verifikation (SHA-256 + Entschluesselung) vor Status `ok`; Protokoll `backup_offsite_runs`; Status/Runs-API (nur admin/management) und UI-Anzeige; ohne Konfiguration `not_configured` (HTTP 503) und keine Erfolgsmeldung; Download+Entschluesselung fuer Wiederherstellung.
+- **Tests:** `test/backup-offsite.test.js` 9/9 (nicht konfiguriert, Verschluesselung/falscher Schluessel/Manipulation, Erfolg inkl. Download + Wiederherstellung ueber `saveUploadedBackup`/`readBackup`, falsche Zugangsdaten 403, Verbindungsabbruch, beschädigte Datei, unvollstaendiger Upload, kein Ueberschreiben, Doku/Status).
+- **Offen:** Echter S3-/MinIO-E2E-Lauf mit echten Zugangsdaten (nur Mock getestet); Offsite-Wiederherstellung ueber die Admin-Oberflaeche ist nicht als eigener Knopf umgesetzt (Download+Entschluesselung als Modul/Funktion; lokaler Restore-Weg unveraendert).
+
+## 4. P2 - Offene DMS-Freigaben mit veralteter Version (Backfill)
+- **Fehler:** Vor der Versionsbindung offen gebliebene Antraege verwiesen auf eine aeltere Version.
+- **Dateien:** neu `db/migrations/017_dms_approval_stale_backfill.sql`, neu `test/migrations-016-017.test.js`.
+- **Aenderung:** Idempotentes `UPDATE … SET status='veraltet' … WHERE status='offen' AND current_version <> version_no` mit `RETURNING` -> `INSERT INTO dms_audit` (`approval_stale`, `migration_017_backfill`); Index auf offene Freigaben.
+- **Tests:** `test/migrations-016-017.test.js` 3/3 (Idempotenz/Inhalt/Reihenfolge); DB-Lauf im CI (Migrationen laufen bei jedem CI-Start frisch, DMS-Jobs nutzen dms_approvals).
+- **Offen:** Nein.
+
+## 5. Bereits in der vorherigen Runde behoben (Basis dieses Branch)
+Docker-Wachbuchablage, Objektbereich/aktive Vertretungen, Speicherfehler-Rueckmeldung (422), DMS-Ordnerbereiche + Berechtigungsverwaltung + versionsgebundene Freigaben, DST-sichere Zeitkorrekturen + atomare Zeitkonten, Wachbuch-SHA-Pruefung + vollstaendige Audit-Kette, Backup-Entpackgrenze, CSV-Formelschutz - siehe `docs/FEHLERBEHEBUNG-GESAMTBERICHT.md` (Commit `4019ff2`, CI 51997474459 9/9 gruen).

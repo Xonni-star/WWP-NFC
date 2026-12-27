@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { readState, filterStateForUser, applyStatePatch, stripSecrets, scopeFor } = require('./state');
+const offsite = require('./backup-offsite');
 const { sendMatrices, sendTestMail, smtpConfig } = require('./mail');
 const { getServerSettings, saveServerSettings } = require('./settings');
 const { createBackup, listBackups, readBackup, deleteBackup, restoreBackup, saveUploadedBackup, RETENTION_DAYS, recoverInterruptedRestore } = require('./backup');
@@ -278,12 +279,17 @@ app.post('/api/auth/totp/verify', requireSession(false), requireCsrf, async (req
   }
   const result = verifyTotp(user.totp_secret, req.body?.code);
   if (!result || !result.valid) {
-    const attempts = Number(user.totp_failed_attempts || 0) + 1;
-    if (attempts >= 5) {
-      await pool.query('UPDATE users SET totp_failed_attempts=$1, totp_locked_until=now()+interval \'15 minutes\' WHERE id=$2', [attempts, req.session.user_id]);
-    } else {
-      await pool.query('UPDATE users SET totp_failed_attempts=$1, totp_locked_until=NULL WHERE id=$2', [attempts, req.session.user_id]);
-    }
+    // Atomar hochzaehlen (auch bei parallelen Fehlversuchen): Sperre greift,
+    // sobald der Zaehler 5 erreicht; danach 15 Minuten gesperrt.
+    await pool.query(
+      `UPDATE users
+          SET totp_failed_attempts = totp_failed_attempts + 1,
+              totp_locked_until = CASE WHEN totp_failed_attempts + 1 >= 5
+                                       THEN now() + interval '15 minutes'
+                                       ELSE NULL END
+        WHERE id = $1`,
+      [req.session.user_id]
+    );
     return res.status(401).json({ error: 'Code ungültig' });
   }
   if (user.totp_last_counter !== null && BigInt(result.counter) <= BigInt(user.totp_last_counter)) {
@@ -319,7 +325,7 @@ app.get('/api/admin/settings', requireSession(true), async (req, res, next) => {
   try {
     if (!['admin', 'management'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
     const settings = await getServerSettings(pool, false);
-    res.json({ settings: { ...settings, effectivePublicUrl: settings.publicUrl || process.env.PUBLIC_ORIGIN || '', smtpConfigured: Boolean(smtpConfig({ ...settings, smtpPass: '' })) } });
+    res.json({ settings: { ...settings, effectivePublicUrl: settings.publicUrl || process.env.PUBLIC_ORIGIN || '', smtpConfigured: Boolean(smtpConfig({ ...settings, smtpPass: '' })) }, offsite: offsite.configStatus() });
   } catch (err) { next(err); }
 });
 
@@ -457,6 +463,28 @@ app.post('/api/admin/backup/:name/restore', requireSession(true), requireCsrf, r
     await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
       [`restore-${Date.now()}`, JSON.stringify({ kind: 'backup_restored', user: req.session.email, name: req.params.name, rows: result.restored })]);
     res.json({ ok: true, restored: result.restored, safetyBackup: result.safetyBackup });
+  } catch (err) { next(err); }
+});
+
+// --- Externe Offsite-Sicherung (verschluesselter Upload, S3-kompatibel) ---
+app.get('/api/admin/backup/offsite/status', requireSession(true), async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    res.json({ configuration: offsite.configStatus(), runs: await offsite.recentRuns(pool) });
+  } catch (err) { next(err); }
+});
+
+app.post('/api/admin/backup/offsite/run', requireSession(true), requireCsrf, requireSameOrigin, async (req, res, next) => {
+  try {
+    if (!requireBackupAdmin(req, res)) return;
+    const result = await offsite.createAndUploadOffsiteBackup(pool);
+    if (result.status === 'ok') {
+      await pool.query('INSERT INTO change_log (id, at, employee_id, site_id, data) VALUES ($1, now(), NULL, NULL, $2) ON CONFLICT (id) DO NOTHING',
+        [`offsite-${Date.now()}`, JSON.stringify({ kind: 'offsite_backup_ok', user: req.session.email, objectKey: result.objectKey, sha256: result.sha256 })]);
+      return res.status(201).json(result);
+    }
+    if (result.status === 'not_configured') return res.status(503).json(result);
+    return res.status(502).json(result);
   } catch (err) { next(err); }
 });
 
