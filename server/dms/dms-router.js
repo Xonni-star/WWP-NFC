@@ -709,9 +709,15 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
         await writeAuditSafe(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied' });
         return res.status(403).json({ error: 'Keine Freigabe-Berechtigung' });
       }
-      // Unabhaengige Pruefung: nicht die eigene Einreichung.
-      if (approval.submitted_by === user.id) {
-        await writeAuditSafe(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied', detail: { reason: 'self' } });
+      // Unabhaengige Pruefung: nicht die eigene Einreichung - Ausnahme ist die
+      // Geschaeftsfuehrung (management): sie darf eigene Dokumente selbst
+      // freigeben (Eigenfreigabe) und wird dafuer ausdruecklich protokolliert.
+      // Alle anderen Rollen (auch Admin/Dispo/Objektleitung mit can_approve)
+      // duerfen die eigene Einreichung weiterhin nicht entscheiden.
+      const isSelf = approval.submitted_by === user.id;
+      const approvalKind = isSelf ? 'self' : 'foreign';
+      if (isSelf && user.role !== 'management') {
+        await writeAuditSafe(pool, { user, action: 'approve_denied', documentId: approval.document_id, result: 'denied', detail: { reason: 'self', version: approval.version_no, role: user.role, approvalKind } });
         return res.status(403).json({ error: 'Sie dürfen Ihren eigenen Freigabevorgang nicht entscheiden.' });
       }
       // Statuspruefung, Versionsbindung, Statusaenderung, Audit und die
@@ -731,11 +737,18 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
           await writeAudit(tx, { user, action: 'approval_stale', documentId: doc.id, detail: { approvalId: locked.id, approvedVersion: locked.version_no, currentVersion: doc.current_version } });
           return { status: 409, error: `Der Freigabevorgang bezieht sich auf Version ${locked.version_no}, aktuell ist Version ${doc.current_version}. Bitte neu zur Freigabe einreichen.`, conflict: true };
         }
-        await tx.query('UPDATE dms_approvals SET status=$2, decided_by=$3, decided_at=now(), reason=$4 WHERE id=$1',
-          [locked.id, decision, user.id, reason || null]);
+        const decided = (await tx.query(
+          'UPDATE dms_approvals SET status=$2, decided_by=$3, decided_at=now(), reason=$4, decided_role=$5, approval_kind=$6 WHERE id=$1 RETURNING decided_at::text AS decided_at',
+          [locked.id, decision, user.id, reason || null, user.role, approvalKind])).rows[0];
         await tx.query('UPDATE dms_documents SET status=$2, updated_at=now(), updated_by=$3 WHERE id=$1',
           [locked.document_id, decision === 'genehmigt' ? 'freigegeben' : 'abgelehnt', user.id]);
-        await writeAudit(tx, { user, action: decision === 'genehmigt' ? 'approve' : 'reject', documentId: locked.document_id, detail: { reason, version: locked.version_no } });
+        // Vollstaendige Protokollierung auch der Eigenfreigabe: Dokument-ID,
+        // Version, freigebender Benutzer, Rolle, Zeitpunkt, Status, Art.
+        await writeAudit(tx, { user, action: decision === 'genehmigt' ? 'approve' : 'reject', documentId: locked.document_id, detail: {
+          reason, version: locked.version_no, documentId: locked.document_id,
+          approverId: user.id, approverEmail: user.email || null, role: user.role,
+          status: decision, approvalKind, decidedAt: decided?.decided_at || new Date().toISOString()
+        } });
         return { status: 200 };
       });
       if (outcome.status !== 200) return res.status(outcome.status).json({ error: outcome.error, conflict: outcome.conflict || undefined });
@@ -756,8 +769,19 @@ function createDmsRouter({ pool, requireSession, requireCsrf, requireSameOrigin 
       const scope = await userScope(req);
       const perms = await userPermissions(user.id);
       const visible = rows.filter((row) => permissions.canAccessDocument(user, { ...row, deleted_at: null }, scope, perms).ok)
-        .map((row) => ({ ...row, canDecide: row.status === 'offen' && row.submitted_by !== user.id
-          && (user.role === 'management' || permissions.hasPermission(perms, user.id, { employeeId: row.employee_id, siteId: row.site_id, kind: 'approve' })) }));
+        .map((row) => {
+          // Dieselbe Pruefung wie im Entscheidungs-Endpunkt (authorize mit
+          // kind='approve') - so zeigt die Oberflaeche nur an, was der Server
+          // auch wirklich erlaubt. Geschaeftsfuehrung darf zusaetzlich die
+          // eigene Einreichung entscheiden (Eigenfreigabe).
+          const mayApproveDocument = permissions.canAccessDocument(user, { ...row, deleted_at: null }, scope, perms, 'approve').ok;
+          return {
+            ...row,
+            isSelf: row.submitted_by === user.id,
+            canDecide: row.status === 'offen' && mayApproveDocument
+              && (row.submitted_by !== user.id || user.role === 'management')
+          };
+        });
       res.json({ approvals: visible });
     } catch (err) { next(err); }
   });

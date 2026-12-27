@@ -44,3 +44,10 @@ Docker-Wachbuchablage, Objektbereich/aktive Vertretungen, Speicherfehler-Rueckme
 - **Aenderung:** keine zeitbasierte Loeschung mehr; nur bestaetigt+Receipt wird entfernt; Konflikte/Ablehnungen dauerhaft mit Grund/Serverantwort/Originalinhalt; Konfliktverwaltung am Terminal (Uebersicht, Detail, Pruefvermerk, Export mit SHA-256); Speicherwaechter ohne Loeschung; Enqueue meldet nur bei nachweislicher Speicherung Erfolg.
 - **Tests:** JVM `:app:testDebugUnitTest` 67/67 gruen (lokal ausgefuehrt), `:app:assembleDebug` gruen, `compileDebugAndroidTestKotlin` gruen; Instrumentationstests nicht ausgefuehrt (kein Emulator/KVM/Geraet).
 - **Offen:** Server-Quarantaene-Upload (bewusst nicht gebaut), Instrumentationstest-Lauf auf Geraet/Emulator, 72-h-Hardwaretest.
+
+## 7. DMS Eigenfreigabe der Geschaeftsfuehrung (27.12.2026, Branch fix/dms-eigenfreigabe-geschaeftsfuehrung)
+- **Fehler:** `POST /api/dms/approvals/:id/decision` blockierte `submitted_by === user.id` fuer ALLE Rollen -> Geschaeftsfuehrung konnte eigene Dokumente nicht freigeben; die Freigaben-Liste setzte `canDecide=false` fuer eigene Antraege.
+- **Dateien:** `server/dms/dms-router.js`, `db/migrations/018_dms_approval_self_approval.sql`, `public/main-app.js`, `server/views/app.html` (v16), `docs/DMS-PERMISSIONS.md`, `docs/DMS-SECURITY.md`, neu `docs/DMS-EIGENFREIGABE-TESTBERICHT.md`, neu `test/dms-self-approval.test.js`.
+- **Aenderung:** Ausnahme nur fuer `management` (Eigenfreigabe); Protokollierung von `decided_role`/`approval_kind` (`self`/`foreign`) und Audit-Detail (Dokument-ID, Version, Benutzer, Rolle, Zeitpunkt, Status, Art); `canDecide` nutzt dieselbe Pruefung wie der Endpunkt, neues Feld `isSelf`; UI-Hinweis „Eigenfreigabe“.
+- **Tests:** `test/dms-self-approval.test.js` 6/6 (echte API, alle 5 Szenarien + Doku/Frontend); bestehende DMS-Tests 26/26.
+- **Offen:** keiner der fuenf Szenarien; Browser-/CI-Lauf siehe WWP-TEST-RESULTS.md.

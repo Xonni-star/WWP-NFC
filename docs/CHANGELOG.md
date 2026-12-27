@@ -5,6 +5,12 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### DMS: Eigenfreigabe der Geschäftsführung (27.12.2026, Branch fix/dms-eigenfreigabe-geschaeftsfuehrung)
+- Geschäftsführung (`management`) darf eigene Dokumente selbst freigeben – über Oberfläche und API; alle anderen Rollen bleiben von der Eigenentscheidung ausgeschlossen (403).
+- Protokollierung: `dms_approvals.decided_role`/`approval_kind` (`self`/`foreign`, Migration 018) und vollständiges Audit-Detail (Dokument-ID, Version, Benutzer, Rolle, Zeitpunkt, Status, Art).
+- `GET /api/dms/approvals`: `canDecide` nutzt dieselbe Prüfung wie der Endpunkt, neues Feld `isSelf`; UI zeigt „Eigenfreigabe“.
+- Tests: `test/dms-self-approval.test.js` (6/6, echte API); Testbericht `docs/DMS-EIGENFREIGABE-TESTBERICHT.md`.
+
 ### P1 Offline-Datenverlust (27.12.2026, Branch fix/offline-datenverlust-2026-12-27)
 - Android: automatische 7-Tage-Löschung von Konflikten/Ablehnungen entfernt; nur bestätigte Buchungen mit Serverreceipt verlassen die Warteschlange (`OfflineRetention`).
 - Room-Schema v4 (Migration 3→4 additiv: `deviceId`, `conflictReason`, `resolvedAt`, `resolvedBy`, `resolutionNote`).

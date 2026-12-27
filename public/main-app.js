@@ -733,11 +733,11 @@
       </div></section>`;
   }
   function dmsApprovalsPanel(){
-    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Freigaben</h2><p>Eingereichte Dokumente warten auf eine unabhängige Entscheidung. Der Einreicher kann nicht selbst entscheiden.</p></div></div>
+    return `<section class="panel mt-22"><div class="panel-head"><div><h2>Freigaben</h2><p>Eingereichte Dokumente warten auf eine unabhängige Entscheidung. Der Einreicher kann nicht selbst entscheiden – Ausnahme: Die Geschäftsführung darf eigene Dokumente selbst freigeben (Eigenfreigabe wird protokolliert).</p></div></div>
       <div class="data-table-wrap"><table><thead><tr><th>DOKUMENT</th><th>VERSION</th><th>EINGEREICHT</th><th>VON</th><th>STATUS</th><th></th></tr></thead><tbody>
       ${dmsApprovals.map(a=>`<tr><td><b>${safe(a.titel)}</b></td><td>v${a.version_no}</td><td>${fmtChangeTime(a.submitted_at)}</td><td>${safe(a.submitted_email||'')}</td>
         <td>${a.status==='offen'?'<span class="pill orange">offen</span>':a.status==='genehmigt'?'<span class="pill green">genehmigt</span>':'<span class="pill red">abgelehnt</span>'}</td>
-        <td>${a.canDecide?`<button class="btn btn-sm" data-action="dms-approve" data-id="${safe(a.id)}">Genehmigen</button><button class="btn btn-sm" data-action="dms-reject" data-id="${safe(a.id)}">Ablehnen</button>`:''}</td></tr>`).join('') || '<tr><td colspan="6">Keine Freigabevorgänge.</td></tr>'}
+        <td>${a.isSelf?pill('Eigenfreigabe','orange'):''} ${a.canDecide?`<button class="btn btn-sm" data-action="dms-approve" data-id="${safe(a.id)}">Genehmigen</button><button class="btn btn-sm" data-action="dms-reject" data-id="${safe(a.id)}">Ablehnen</button>`:''}</td></tr>`).join('') || '<tr><td colspan="6">Keine Freigabevorgänge.</td></tr>'}
       </tbody></table></div></section>`;
   }
   function dmsPersonalPanel(){

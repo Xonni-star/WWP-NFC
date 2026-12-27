@@ -30,7 +30,7 @@ Alle schreibenden DMS-Routen verlangen `X-CSRF-Token` und prüfen den Origin (`r
 - Abweichende oder fremde IDs ergeben **immer 404** – die Existenz eines Dokuments wird nicht verraten.
 - Suche filtert bereits in SQL nach dem Bereich und prüft danach jedes Ergebnis erneut.
 - Vertrauliche Dokumente: zusätzliche Freigabe in `dms_permissions` – für alle Rollen inklusive Administrator und Geschäftsführung (keine Rollenausnahme).
-- Eigengenehmigung ausgeschlossen (`submitted_by <> decided_by`).
+- Eigengenehmigung ausgeschlossen (`submitted_by <> decided_by`) – **Ausnahme:** die Geschäftsführung (`management`) darf eigene Dokumente selbst freigeben (Eigenfreigabe); dies wird vollständig protokolliert (Rolle, Art `self`/`foreign`, Zeitpunkt, Version, Status).
 
 ## 5. Protokollierung
 `dms_audit` (append-only) speichert jede Aktion mit Benutzer, Aktion, Dokument, Zeitpunkt und Ergebnis – auch **verweigerte** Zugriffe. Normale Konten haben kein Änderungs-/Löschrecht; die Rechte werden beim Start eingeschränkt.
