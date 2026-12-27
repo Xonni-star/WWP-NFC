@@ -134,7 +134,7 @@ herausgezogen (gleiches SQL wie vorher). Keine Spalte umbenannt, kein Wert verä
 | androidTest kompilieren | `./gradlew :app:compileDebugAndroidTestKotlin --no-daemon` | **BUILD SUCCESSFUL** |
 | Instrumentationstests ausführen | `connectedDebugAndroidTest` | **nicht ausgeführt**: `adb devices` leer, kein AVD vorhanden, `/dev/kvm` nicht nutzbar (User nicht in `kvm`-Gruppe) – ehrlich offen |
 | Backend-Tests (Zeiterfassung/Gerät) | `node --test test/time-tracking* …` | siehe `docs/WWP-TEST-RESULTS.md` |
-| GitHub-CI | nach Push auf Branch/PR | siehe `docs/WWP-TEST-RESULTS.md` (CI-Nachtrag) |
+| GitHub-CI | Pull Request #8 | **Lauf 52099845066 zu `f1e4959`: 9/9 Jobs grün** (Android unit tests and debug build, Android release build mit Produktionssignatur, Backend tests and syntax, Documentation consistency, Browser, Docker-Compose, DMS, Backup/Restore) |
 
 Abdeckung der geforderten 15 Fälle (alle JVM-Tests, soweit nicht anders vermerkt):
 
@@ -174,7 +174,7 @@ Abdeckung der geforderten 15 Fälle (alle JVM-Tests, soweit nicht anders vermerk
 ## 9. Git-Commit und Branch
 
 - Branch: `fix/offline-datenverlust-2026-12-27` (ab `f998759`), Pull Request gegen `main`.
-- Commits: siehe `git log --oneline f998759..HEAD` (Android-Fix, Tests, Doku/Berichte, CI-Nachtrag).
+- Commits: `f1e4959` (P1-Fix, Tests, Doku/Berichte, Quellprüfungen) + Doku-Nachtrag CI-Lauf; `git log --oneline f998759..HEAD`.
 
 ## 10. Abschließende P1-Bewertung
 
