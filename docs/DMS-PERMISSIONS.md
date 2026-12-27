@@ -36,7 +36,7 @@ Legende: ✅ erlaubt (im eigenen Bereich) · ⚙ nur technische Verwaltung · �
 
 **Warum Administrator nur 🔑:** Technische Administration ist nicht dasselbe wie Einsicht in besonders vertrauliche Personalunterlagen. Ein Administrator darf System, Einstellungen und Technik verwalten, aber Personalakten nur sehen, wenn ihm das ausdrücklich erteilt wurde.
 
-**Eigengenehmigung:** Ein Benutzer darf ein Dokument, das er selbst eingereicht hat, **nicht** selbst freigeben, wenn der Freigabeprozess eine unabhängige Prüfung verlangt – der Server prüft `approver <> submitter`.
+**Eigengenehmigung / Eigenfreigabe:** Grundsätzlich darf ein Benutzer ein Dokument, das er selbst eingereicht hat, **nicht** selbst freigeben – der Server prüft `decided_by <> submitted_by`. **Ausnahme: die Geschäftsführung (`management`)** darf eigene Dokumente selbst freigeben (Eigenfreigabe), sowohl über die Oberfläche als auch über jede API-Freigaberoute. Für alle anderen Rollen (auch Admin, Dispo, Objektleitung mit `can_approve`) bleibt die Eigenentscheidung gesperrt (403). Die Eigenfreigabe wird vollständig protokolliert: Dokument-ID, Version, freigebender Benutzer, Rolle, Zeitpunkt, Status (genehmigt/abgelehnt) und Art (`self`/`foreign` – Spalten `dms_approvals.decided_role`, `dms_approvals.approval_kind` und `dms_audit.detail`). Die Freigabeberechtigung für fremde Dokumente bleibt unverändert (Geschäftsführung ja; Objektleitung/Admin/Dispo nur mit `can_approve`-Freigabe; Mitarbeiter nie).
 
 ## 3. Objektbereich
 Die Objektakten folgen dem vorhandenen Bereich aus `server/state.js` (`scopeFor`):
@@ -94,3 +94,26 @@ Ab `vertraulich` gilt zusätzlich zu allen Rollenregeln: Es braucht eine `dms_pe
 
 ## 7. Protokollierung
 Jeder Zugriff – erfolgreich **und verweigert** – landet in `dms_audit` (append-only) mit Benutzer, Aktion, Dokument, Zeitpunkt, Ergebnis. Normale Konten haben dort kein Löschrecht.
+
+
+## Eigenfreigabe der Geschäftsführung (Stand 27.12.2026)
+
+- `POST /api/dms/approvals/:id/decision` (einzige Freigaberoute): `submitted_by === user.id`
+  ist nur für `role === 'management'` erlaubt; alle anderen Rollen erhalten 403
+  „Sie dürfen Ihren eigenen Freigabevorgang nicht entscheiden.“ (unabhängig von
+  `can_approve`, auch Admin).
+- `GET /api/dms/approvals`: `canDecide` nutzt dieselbe Prüfung wie der Endpunkt
+  (`canAccessDocument(..., 'approve')` + Fremd-Einreichung oder Management) und
+  liefert `isSelf`; die Oberfläche zeigt bei eigenen Anträgen der Geschäftsführung
+  den Hinweis „Eigenfreigabe“ und die Entscheiden-Knöpfe.
+- Protokollierung je Entscheidung: `dms_approvals.decided_role`, `dms_approvals.approval_kind`
+  (`self`/`foreign`), `decided_by`, `decided_at`, `version_no`, `status` sowie
+  `dms_audit` (action `approve`/`reject`, `document_id`, `detail`: `documentId`,
+  `version`, `approverId`, `approverEmail`, `role`, `status`, `approvalKind`,
+  `decidedAt`, `reason`). Abgewiesene Eigenversuche: `approve_denied` mit
+  `detail.reason = 'self'`.
+- Migration `018_dms_approval_self_approval.sql` (additiv: `decided_role`,
+  `approval_kind`; bestehende Vorgänge bleiben unverändert).
+- Keine Änderung für andere Rollen: Objektleitung/Admin/Dispo brauchen weiterhin
+  eine explizite `can_approve`-Freigabe für das Dokument bzw. Objekt; Mitarbeiter
+  haben keine Freigabeberechtigung.

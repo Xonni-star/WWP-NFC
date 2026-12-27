@@ -52,3 +52,13 @@ Android release build, Documentation consistency.
 ## Fruehere Runde (Basis, unveraendert gueltig)
 - Lauf 51997474459 (Commit `4019ff2`): 9/9 Jobs gruen.
 - Lauf 51981875890 (Commit `48f24b1`): 9/9 Jobs gruen.
+
+
+## Runde 4 - DMS Eigenfreigabe Geschaeftsfuehrung (27.12.2026, Branch fix/dms-eigenfreigabe-geschaeftsfuehrung)
+
+| Pruefung | Ergebnis |
+|---|---|
+| `node --test test/dms-self-approval.test.js` (echte API, Testdatenbank) | **6/6 bestanden** (Szenarien 1-5 + Doku/Frontend), 0 skipped; Details `docs/DMS-EIGENFREIGABE-TESTBERICHT.md` |
+| Bestehende DMS-Tests (`dms-permissions-folder-scope`, `dms-security-findings`, `dms-audit-errors`, `migrations-016-017`) | **26/26 bestanden** |
+| `node --check server/dms/dms-router.js public/main-app.js` | OK |
+| GitHub-CI | Lauf zum PR (Ergebnis im PR/CI) |
