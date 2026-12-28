@@ -46,7 +46,18 @@ data class PendingOperation(
     val conflictReason: String? = null,
     val resolvedAt: Long? = null,
     val resolvedBy: String? = null,
-    val resolutionNote: String? = null
+    val resolutionNote: String? = null,
+    /** Der ursprüngliche Status bleibt bei Ersatzgeräteimport unverändert nachvollziehbar. */
+    val originalStatus: String? = null,
+    val restoredAt: Long? = null,
+    /** Bestätigt ausschließlich zentrale Quarantänespeicherung, nie Arbeitszeit. */
+    val quarantineReceiptJson: String? = null,
+    val backupStatus: String = "not_backed_up",
+    val quarantineLastAttemptAt: Long? = null,
+    val quarantineErrorCode: String? = null,
+    /** Server hat dieselbe Operation bereits bestätigt; Quarantänepfad bucht nicht erneut. */
+    val serverConfirmedEventId: String? = null,
+    val serverConfirmedAt: Long? = null
 )
 
 @Dao
@@ -57,6 +68,9 @@ interface PendingOperationDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(operation: PendingOperation): Long
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreAll(operations: List<PendingOperation>): List<Long>
+
     @Update
     suspend fun update(operation: PendingOperation)
 
@@ -66,11 +80,19 @@ interface PendingOperationDao {
     @Query("SELECT * FROM pending_operations WHERE status = 'conflict' ORDER BY createdAt")
     suspend fun conflicts(): List<PendingOperation>
 
-    @Query("SELECT * FROM pending_operations WHERE status IN ('pending','conflict','rejected') ORDER BY sequenceNo, createdAt")
+    @Query("SELECT * FROM pending_operations WHERE status IN ('pending','conflict','rejected','restored_quarantine') OR (status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = '')) ORDER BY sequenceNo, createdAt")
     suspend fun open(): List<PendingOperation>
 
-    @Query("SELECT * FROM pending_operations WHERE status IN ('conflict','rejected') ORDER BY createdAt")
+    @Query("SELECT * FROM pending_operations WHERE status IN ('conflict','rejected','restored_quarantine') OR (status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = '')) ORDER BY createdAt")
     suspend fun unresolved(): List<PendingOperation>
+
+    /**
+     * Nur lokal erzeugte, nicht bestätigte Operationen sind automatische
+     * Quarantäne-Kandidaten. `restored_quarantine` bleibt immer manuell.
+     * Bereits receipt-bestätigte Q-Einträge werden nicht endlos erneut gesendet.
+     */
+    @Query("SELECT * FROM pending_operations WHERE (status IN ('pending','conflict','rejected') OR (status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = ''))) AND (quarantineReceiptJson IS NULL OR quarantineReceiptJson = '') AND backupStatus != 'manual_export_required' ORDER BY sequenceNo, createdAt")
+    suspend fun quarantineCandidates(): List<PendingOperation>
 
     @Query("SELECT * FROM pending_operations ORDER BY sequenceNo, createdAt")
     suspend fun all(): List<PendingOperation>
@@ -91,6 +113,9 @@ interface PendingOperationDao {
     @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'rejected'")
     suspend fun rejectedCount(): Int
 
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'restored_quarantine'")
+    suspend fun restoredQuarantineCount(): Int
+
     @Query("SELECT MAX(sequenceNo) FROM pending_operations")
     suspend fun maxSequenceNo(): Long?
 
@@ -100,7 +125,7 @@ interface PendingOperationDao {
     suspend fun insertWithNextSequence(operationId: String, payloadJson: String, createdAt: Long, deviceId: String?)
 
     // Offene und konfliktbehaftete Buchungen (fuer die Anzeige).
-    @Query("SELECT COUNT(*) FROM pending_operations WHERE status IN ('pending','conflict','rejected')")
+    @Query("SELECT COUNT(*) FROM pending_operations WHERE status IN ('pending','conflict','rejected','restored_quarantine') OR (status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = ''))")
     suspend fun openCount(): Int
 
     // Wurde diese Operation-ID schon einmal angelegt? (gegen doppelte Scans)
@@ -116,9 +141,59 @@ interface PendingOperationDao {
     // Status bleibt conflict/rejected (nie automatisch erneut senden).
     @Query("UPDATE pending_operations SET resolvedAt = :now, resolvedBy = :actor, resolutionNote = :note WHERE operationId = :operationId")
     suspend fun markReviewed(operationId: String, actor: String, note: String, now: Long)
+
+    @Query("UPDATE pending_operations SET backupStatus = :backupStatus, quarantineLastAttemptAt = :now, quarantineErrorCode = :errorCode, quarantineReceiptJson = :receiptJson WHERE operationId = :operationId")
+    suspend fun recordQuarantineReceipt(operationId: String, backupStatus: String, now: Long, errorCode: String?, receiptJson: String): Int
+
+    @Query("""
+        UPDATE pending_operations
+           SET originalStatus = CASE
+                 WHEN status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = '')
+                 THEN COALESCE(originalStatus,status) ELSE originalStatus END,
+               status = CASE
+                 WHEN status = 'pending' OR
+                      (status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = ''))
+                 THEN 'conflict' ELSE status END,
+               errorCode = CASE
+                 WHEN status = 'pending' OR
+                      (status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = ''))
+                 THEN 'central_integrity_conflict' ELSE errorCode END,
+               conflictReason = CASE
+                 WHEN status = 'pending' OR
+                      (status = 'confirmed' AND (serverStatus != 'accepted' OR receiptId IS NULL OR receiptId = ''))
+                 THEN :reason ELSE conflictReason END,
+               backupStatus = 'central_integrity_conflict',
+               quarantineLastAttemptAt = :now,
+               quarantineErrorCode = 'central_integrity_conflict',
+               quarantineReceiptJson = :receiptJson
+         WHERE operationId = :operationId
+    """)
+    suspend fun recordQuarantineConflict(operationId: String, reason: String, now: Long, receiptJson: String): Int
+
+    @Query("""
+        UPDATE pending_operations
+           SET backupStatus='server_confirmed',
+               quarantineLastAttemptAt=:now,
+               quarantineErrorCode=NULL,
+               quarantineReceiptJson=:receiptJson,
+               serverConfirmedEventId=:eventId,
+               serverConfirmedAt=:now,
+               serverResponse=COALESCE(serverResponse,:serverResponse)
+         WHERE operationId=:operationId
+    """)
+    suspend fun recordServerConfirmedFromQuarantine(
+        operationId: String,
+        eventId: String,
+        serverResponse: String,
+        now: Long,
+        receiptJson: String
+    ): Int
+
+    @Query("UPDATE pending_operations SET backupStatus = :backupStatus, quarantineLastAttemptAt = :now, quarantineErrorCode = :errorCode WHERE operationId = :operationId")
+    suspend fun recordQuarantineAttempt(operationId: String, backupStatus: String, now: Long, errorCode: String?): Int
 }
 
-@Database(entities = [PendingOperation::class], version = 4, exportSchema = false)
+@Database(entities = [PendingOperation::class], version = 6, exportSchema = false)
 abstract class OfflineDatabase : RoomDatabase() {
     abstract fun pendingOperations(): PendingOperationDao
 
@@ -133,6 +208,18 @@ abstract class OfflineDatabase : RoomDatabase() {
             "ALTER TABLE pending_operations ADD COLUMN resolvedAt INTEGER",
             "ALTER TABLE pending_operations ADD COLUMN resolvedBy TEXT",
             "ALTER TABLE pending_operations ADD COLUMN resolutionNote TEXT"
+        )
+        val MIGRATION_4_5_SQL: List<String> = listOf(
+            "ALTER TABLE pending_operations ADD COLUMN originalStatus TEXT",
+            "ALTER TABLE pending_operations ADD COLUMN restoredAt INTEGER",
+            "ALTER TABLE pending_operations ADD COLUMN quarantineReceiptJson TEXT",
+            "ALTER TABLE pending_operations ADD COLUMN backupStatus TEXT NOT NULL DEFAULT 'not_backed_up'",
+            "ALTER TABLE pending_operations ADD COLUMN quarantineLastAttemptAt INTEGER",
+            "ALTER TABLE pending_operations ADD COLUMN quarantineErrorCode TEXT"
+        )
+        val MIGRATION_5_6_SQL: List<String> = listOf(
+            "ALTER TABLE pending_operations ADD COLUMN serverConfirmedEventId TEXT",
+            "ALTER TABLE pending_operations ADD COLUMN serverConfirmedAt INTEGER"
         )
         val MIGRATION_2_3_SQL: List<String> = listOf(
             "ALTER TABLE pending_operations ADD COLUMN sequenceNo INTEGER NOT NULL DEFAULT 0",
@@ -154,7 +241,7 @@ abstract class OfflineDatabase : RoomDatabase() {
                     OfflineDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }
@@ -162,6 +249,18 @@ abstract class OfflineDatabase : RoomDatabase() {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 MIGRATION_3_4_SQL.forEach { database.execSQL(it) }
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                MIGRATION_4_5_SQL.forEach { database.execSQL(it) }
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                MIGRATION_5_6_SQL.forEach { database.execSQL(it) }
             }
         }
 

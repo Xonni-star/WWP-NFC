@@ -3,6 +3,7 @@ package com.wachtwerk.timetracking.offline
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 object SyncQueue {
     // Last rejection from the server, shown on the terminal (not persisted:
@@ -78,6 +79,9 @@ object SyncQueue {
     suspend fun rejectedCount(context: Context): Int =
         OfflineDatabase.get(context).pendingOperations().rejectedCount()
 
+    suspend fun restoredQuarantineCount(context: Context): Int =
+        OfflineDatabase.get(context).pendingOperations().restoredQuarantineCount()
+
     /** Ungeklärte Buchungen (conflict + rejected) für die Konfliktverwaltung. */
     suspend fun unresolved(context: Context): List<PendingOperation> =
         OfflineDatabase.get(context).pendingOperations().unresolved()
@@ -104,18 +108,39 @@ object SyncQueue {
         return withSequence
     }
 
-    /** Schreibt den Konflikt-Export als JSON-Datei und liefert Datei + Inhalt. */
-    suspend fun exportConflicts(context: Context, now: Long = System.currentTimeMillis(), deviceId: String? = null): Pair<File, String> {
-        val rows = unresolved(context)
-        val json = ConflictExport.exportJson(rows, now, deviceId)
+    /**
+     * Vollständiger verschlüsselter Export aller offenen/unbestätigten Zeilen.
+     * Der historische Methodenname bleibt für vorhandene UI-Aufrufer erhalten.
+     */
+    suspend fun exportConflicts(
+        context: Context,
+        now: Long = System.currentTimeMillis(),
+        deviceId: String? = null,
+        passphrase: CharArray
+    ): Pair<File, String> {
+        val rows = open(context)
+        val json = ConflictExport.exportJson(rows, now, deviceId, passphrase)
         val dir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir, "konflikt-export")
-        dir.mkdirs()
-        val file = File(dir, "wwp-offline-konflikte-$now.json")
-        file.writeText(json, Charsets.UTF_8)
+        if (!dir.exists() && !dir.mkdirs()) throw IllegalStateException("Sicherungsverzeichnis konnte nicht erstellt werden")
+        val file = File(dir, "wwp-offline-konflikte-$now-${UUID.randomUUID()}.wwpnfc")
+        if (!file.createNewFile()) throw IllegalStateException("Sicherungsdatei konnte nicht exklusiv angelegt werden")
+        file.outputStream().use { it.write(json.toByteArray(Charsets.UTF_8)) }
         return file to json
     }
 
-    /** Stellt ungeklärte Buchungen aus einem Export wieder her (ohne Doppelbuchungen). */
-    suspend fun restoreExport(context: Context, json: String): ConflictExport.ImportResult =
-        ConflictExport.restore(RoomQueueStore(OfflineDatabase.get(context).pendingOperations()), json)
+    /** Stellt ausschließlich in den normalen Sync ausgeschlossene Quarantänedaten wieder her. */
+    suspend fun restoreExport(
+        context: Context,
+        json: String,
+        passphrase: CharArray? = null,
+        allowLegacyPlaintext: Boolean = false,
+        restoredAt: Long = System.currentTimeMillis()
+    ): ConflictExport.ImportResult =
+        ConflictExport.restore(
+            RoomQueueStore(OfflineDatabase.get(context).pendingOperations()),
+            json,
+            passphrase,
+            allowLegacyPlaintext,
+            restoredAt
+        )
 }

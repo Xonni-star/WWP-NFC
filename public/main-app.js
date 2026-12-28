@@ -31,7 +31,7 @@
     'add-temp-assignment','remove-logo','clear-smtp-pass','clear-highlights','toggle-change-highlight','ack-changes',
     'confirm-send-matrices','send-all-matrices','send-selected-matrices','test-server-mail','new-time-account','manual-time-event',
     'create-backup','restore-backup','delete-backup','upload-backup','activate-time-device','suspend-time-device','disable-time-device','approve-time-device','reassign-time-device','rename-time-device','new-time-tag','assign-time-tag','register-discovered-tag','toggle-time-tag','delete-time-tag',
-    'request-time-correction','approve-time-correction','reject-time-correction'
+    'request-time-correction','approve-time-correction','reject-time-correction','review-quarantine'
   ]);
   const isMutatingAction=a=>mutatingActions.has(a);
   const COMPANY_REQUIRED=['name','street','zip','city','phone','email','managingDirector','registerCourt','registerNumber','vatId','permitAuthority','chamber','insurer','privacyEmail'];
@@ -486,6 +486,13 @@
         const discoveryRes=await fetch('/api/time-tracking/tag-discoveries');
         if(discoveryRes.ok)state.timeTracking.tagDiscoveries=(await discoveryRes.json()).discoveries||[];
       }
+      if(['management','admin','dispatcher','site_lead'].includes(currentRole())){
+        const quarantineRes=await fetch('/api/time-tracking/quarantine');
+        if(quarantineRes.ok)state.timeTracking.quarantine=(await quarantineRes.json()).records||[];
+        else state.timeTracking.quarantine=[];
+      } else {
+        state.timeTracking.quarantine=[];
+      }
       await refreshMyTimeReport();
     }catch(_){}
   }
@@ -660,7 +667,20 @@
       <section class="panel table-panel">
         <div class="panel-head"><div><h2>Zeitkorrekturen</h2><p>Anträge, Entscheidungen und unveränderte Originalevents</p></div></div>
         <div class="data-table-wrap"><table><thead><tr><th>ANGELEGT</th><th>MITARBEITER</th><th>GRUND</th><th>ANGEFORDERTE ZEIT</th><th>STATUS</th><th></th></tr></thead><tbody>${correctionRows||'<tr><td colspan="6"><div class="empty-state">Keine Korrekturanträge.</div></td></tr>'}</tbody></table></div>
-      </section>`;
+      </section>
+      ${staff&&['management','admin','dispatcher','site_lead'].includes(currentRole())?`<section class="panel table-panel">
+        <div class="panel-head"><div><h2>Offline-Quarantäne (keine Arbeitszeit)</h2><p>Nur zentral gesichert / prüfpflichtig. Eine Quarantänesicherung ist <b>keine</b> Arbeitszeitbestätigung. Übernahme nur über den normalen Korrekturprozess.</p></div><button class="btn btn-sm" data-action="export-quarantine">Quarantäne exportieren</button></div>
+        <div class="data-table-wrap"><table><thead><tr><th>EMPFANG</th><th>GERÄT</th><th>OPERATION</th><th>BUCHUNG</th><th>STATUS</th><th>INTEGRITÄT / PRÜFUNG</th><th>AKTION</th></tr></thead><tbody>${(tt.quarantine||[]).map(q=>{
+          const p=q.originalPayload||{}; const payload=p.payload||{};
+          const booking=`${safe(payload.eventType||p.status||'—')} · ${fmtChangeTime(payload.clientTime||p.createdAt||q.receivedAt)}`;
+          const trust=q.trustStatus==='device_revoked'?pill('Gerät widerrufen','red'):q.trustStatus==='device_blocked'?pill('Gerät gesperrt','orange'):q.trustStatus==='legacy_device'?pill('Altgerät','orange'):pill('Ungeprüft','gray');
+          const status=pill(q.quarantineStatus,q.quarantineStatus==='integrity_conflict'?'red':q.quarantineStatus==='reviewed'?'green':'orange');
+          const conflicts=(q.integrityConflicts||[]).length;
+          const integrity=`${safe(q.payloadSha256||'—').slice(0,16)}… ${conflicts?`· ${conflicts} Konflikt(e)`:''}`;
+          const review=q.reviewedAt?`<div class="subheading">Geprüft ${fmtChangeTime(q.reviewedAt)}${q.reviewNote?`: ${safe(q.reviewNote)}`:''}</div>`:'';
+          return `<tr><td>${fmtChangeTime(q.receivedAt)}</td><td><strong>${safe(q.deviceName||q.deviceId)}</strong><br><span class="subheading">${safe(q.deviceId)}</span></td><td><span class="subheading">${safe(q.operationId)}</span><br>Seq ${safe(q.sequenceNo)}</td><td>${booking}<br><span class="subheading">${safe(payload.tagId||'')}</span></td><td>${status}<br>${trust}<br><span class="subheading">${safe(q.errorCode||q.conflictReason||'')}</span></td><td>${integrity}${review}<details><summary>Originaldaten</summary><pre class="mono-small">${safe(JSON.stringify(q.originalPayload||{},null,2))}</pre></details></td><td><button class="btn btn-sm" data-action="review-quarantine" data-id="${safe(q.id)}">Prüfvermerk</button></td></tr>`;
+        }).join('')||'<tr><td colspan="7"><div class="empty-state">Keine Quarantänedatensätze.</div></td></tr>'}</tbody></table></div>
+      </section>`:''}`;
   }
   // --- Dokumentenmanagement (DMS) --------------------------------------
   // Die Ansicht laedt ihre Daten selbst vom DMS-Endpunkt. Alle Rechte prueft
@@ -810,6 +830,35 @@
 
   const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,dms,wachbuch:window.wachbuchView||dashboard,'time-tracking':timeTracking};
     const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan',sites:'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung',dms:'Dokumente',wachbuch:'Online-Wachbuch'};
+
+  async function encryptQuarantineExportPackage(data, password){
+    if(!globalThis.crypto?.subtle) throw new Error('Verschlüsselung wird in diesem Browser nicht unterstützt.');
+    const enc=new TextEncoder();
+    const plain=enc.encode(JSON.stringify({
+      format:'wwp-quarantine-export-v1',
+      exportId:data.exportId,
+      exportedAt:data.exportedAt,
+      recordCount:data.recordCount,
+      timeTrackingStatus:data.timeTrackingStatus||'not_confirmed',
+      records:data.records||[]
+    }));
+    const salt=crypto.getRandomValues(new Uint8Array(16));
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const iterations=310000;
+    const keyMaterial=await crypto.subtle.importKey('raw', enc.encode(String(password)), 'PBKDF2', false, ['deriveKey']);
+    const key=await crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations, hash:'SHA-256'}, keyMaterial, {name:'AES-GCM', length:256}, false, ['encrypt']);
+    const aad=enc.encode(JSON.stringify({format:'wwp-quarantine-export-encrypted-v1',exportId:data.exportId,exportedAt:data.exportedAt,recordCount:data.recordCount}));
+    const cipherBuf=await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData:aad, tagLength:128}, key, plain);
+    const b64=(buf)=>btoa(String.fromCharCode(...new Uint8Array(buf)));
+    return {
+      format:'wwp-quarantine-export-encrypted-v1',
+      exportId:data.exportId,
+      exportedAt:data.exportedAt,
+      recordCount:data.recordCount,
+      encryption:{algorithm:'AES-256-GCM',kdf:'PBKDF2-SHA256',iterations,salt:b64(salt),iv:b64(iv),aad:b64(aad)},
+      ciphertext:b64(cipherBuf)
+    };
+  }
   function render(){
     if(isEmployee()&&view!=='me'&&view!=='legal'&&view!=='wachbuch')view='me';
     if(!isEmployee()&&view==='me')view='dashboard';
@@ -1374,6 +1423,47 @@
       break;
     }
     case'refresh-time-tracking':refreshTimeTracking().then(()=>render());break;
+    case'export-quarantine':{
+      (async()=>{
+        try{
+          const password=prompt('Exportpasswort für vertrauliche Quarantänedaten vergeben (mindestens 12 Zeichen):');
+          if(password===null)return;
+          if(String(password).length<12){toast('Exportpasswort muss mindestens 12 Zeichen lang sein.',true);return;}
+          const confirmPw=prompt('Exportpasswort zur Bestätigung erneut eingeben:');
+          if(confirmPw===null)return;
+          if(confirmPw!==password){toast('Passwörter stimmen nicht überein.',true);return;}
+          const ok=confirm('Der Export enthält vertrauliche Quarantänedaten. Die Datei ist verschlüsselt. Ohne das Exportpasswort kann sie nicht wiederhergestellt werden.\n\nExport jetzt erstellen?');
+          if(!ok)return;
+          const res=await fetch('/api/time-tracking/quarantine/export',{
+            method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:'{}'
+          });
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Export konnte nicht vorbereitet werden');
+          const encrypted=await encryptQuarantineExportPackage(data, password);
+          const blob=new Blob([JSON.stringify(encrypted)],{type:'application/json'});
+          const url=URL.createObjectURL(blob); const a=document.createElement('a');
+          a.href=url; a.download=`wachtwerk-offline-quarantaene-${data.exportId||Date.now()}.wwq.json`; a.click(); URL.revokeObjectURL(url);
+          toast(`Verschlüsselter Quarantäne-Export erstellt (${data.recordCount||0} Datensätze).`);
+        }catch(err){toast(err.message||'Export fehlgeschlagen.',true);}
+      })();
+      break;
+    }
+    case'review-quarantine':{
+      const note=prompt('Prüfvermerk (wird protokolliert, keine Arbeitszeitbuchung):');
+      if(!note||!note.trim()){toast('Prüfvermerk ist erforderlich.',true);break;}
+      (async()=>{
+        try{
+          const res=await fetch(`/api/time-tracking/quarantine/${encodeURIComponent(idv)}/review`,{
+            method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({note:note.trim()})
+          });
+          const data=await res.json().catch(()=>({}));
+          if(!res.ok)throw new Error(data.error||'Prüfvermerk konnte nicht gespeichert werden');
+          await refreshTimeTracking(); render();
+          toast('Prüfvermerk gespeichert. Keine Arbeitszeit wurde gebucht.');
+        }catch(err){toast(err.message||'Prüfvermerk fehlgeschlagen',true);}
+      })();
+      break;
+    }
     case'approve-time-device':{
       const availableSites=currentRole()==='site_lead'?scopedSites():state.sites;
       if(!availableSites.length){toast('Kein freigegebenes Objekt für diese Rolle verfügbar.',true);break;}

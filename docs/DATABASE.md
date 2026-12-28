@@ -24,6 +24,10 @@
 | `013_dms.sql` | DMS-Dokumente, Versionen, Freigaben, Audit |
 | `014_wachbuch_core.sql` | Online-Wachbuch: Kategorien, Objektzuordnungen, Einträge, Revisionen, Anhänge, Append-only-Audit mit Hash-Kette; Trigger gegen UPDATE/DELETE/TRUNCATE |
 | `015_wachbuch_audit_hash_columns.sql` | `before_hash`/`after_hash` im Audit für die Zeilenprüfsumme der Kette |
+| `016_backup_offsite.sql` | Offsite-Backup-Protokoll |
+| `017_dms_approval_stale_backfill.sql` | DMS-Approval-Backfill |
+| `018_dms_approval_self_approval.sql` | DMS-Selbstfreigabe |
+| `019_offline_quarantine.sql` | Quarantänespeicher für unbestätigte Terminal-Buchungen (separat von `time_tracking_events`), Konflikte und Audit |
 
 ## Objekte und Mitarbeiter
 

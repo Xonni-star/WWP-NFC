@@ -31,9 +31,15 @@ class OfflineDataRetentionTest {
         override suspend fun pending(): List<PendingOperation> =
             rows.values.filter { it.status == "pending" }.sortedWith(compareBy({ it.sequenceNo }, { it.createdAt }))
         override suspend fun open(): List<PendingOperation> =
-            rows.values.filter { it.status in OfflineRetention.PROTECTED_STATUSES }.toList()
+            rows.values.filter { it.status in OfflineRetention.PROTECTED_STATUSES ||
+                (it.status == "confirmed" && !OfflineRetention.isRemovable(it.status, it.serverStatus, it.receiptId)) }.toList()
         override suspend fun unresolved(): List<PendingOperation> =
-            rows.values.filter { it.status == "conflict" || it.status == "rejected" }.toList()
+            rows.values.filter { it.status == "conflict" || it.status == "rejected" || it.status == "restored_quarantine" ||
+                (it.status == "confirmed" && !OfflineRetention.isRemovable(it.status, it.serverStatus, it.receiptId)) }.toList()
+        override suspend fun quarantineCandidates(): List<PendingOperation> =
+            rows.values.filter { (it.status in setOf("pending", "conflict", "rejected") ||
+                (it.status == "confirmed" && !OfflineRetention.isRemovable(it.status, it.serverStatus, it.receiptId))) &&
+                it.quarantineReceiptJson.isNullOrBlank() && it.backupStatus != "manual_export_required" }.toList()
         override suspend fun all(): List<PendingOperation> = rows.values.toList()
         override suspend fun get(operationId: String): PendingOperation? = rows[operationId]
         override suspend fun save(operation: PendingOperation) { rows[operation.operationId] = operation }
@@ -45,6 +51,59 @@ class OfflineDataRetentionTest {
             if (rows.containsKey(operation.operationId)) return false
             rows[operation.operationId] = operation
             return true
+        }
+        override suspend fun insertIgnoreAll(operations: List<PendingOperation>): List<Long> {
+            if (operations.any { rows.containsKey(it.operationId) }) return operations.map { -1L }
+            operations.forEach { rows[it.operationId] = it }
+            return operations.map { 1L }
+        }
+        override suspend fun recordQuarantineReceipt(operationId: String, backupStatus: String, now: Long, errorCode: String?, receiptJson: String): Int {
+            val op = rows[operationId] ?: return 0
+            rows[operationId] = op.copy(
+                backupStatus = backupStatus,
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = errorCode,
+                quarantineReceiptJson = receiptJson
+            )
+            return 1
+        }
+        override suspend fun recordQuarantineConflict(operationId: String, reason: String, now: Long, receiptJson: String): Int {
+            val op = rows[operationId] ?: return 0
+            val malformedConfirmed = op.status == "confirmed" &&
+                (op.serverStatus != "accepted" || op.receiptId.isNullOrBlank())
+            rows[operationId] = op.copy(
+                originalStatus = if (malformedConfirmed) op.originalStatus ?: op.status else op.originalStatus,
+                status = if (op.status == "pending" || malformedConfirmed) "conflict" else op.status,
+                errorCode = if (op.status == "pending" || malformedConfirmed) "central_integrity_conflict" else op.errorCode,
+                conflictReason = if (op.status == "pending" || malformedConfirmed) reason else op.conflictReason,
+                backupStatus = "central_integrity_conflict",
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = "central_integrity_conflict",
+                quarantineReceiptJson = receiptJson
+            )
+            return 1
+        }
+        override suspend fun recordServerConfirmedFromQuarantine(operationId: String, eventId: String, serverResponse: String, now: Long, receiptJson: String): Int {
+            val op = rows[operationId] ?: return 0
+            rows[operationId] = op.copy(
+                backupStatus = "server_confirmed",
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = null,
+                quarantineReceiptJson = receiptJson,
+                serverConfirmedEventId = eventId,
+                serverConfirmedAt = now,
+                serverResponse = op.serverResponse ?: serverResponse
+            )
+            return 1
+        }
+        override suspend fun recordQuarantineAttempt(operationId: String, backupStatus: String, now: Long, errorCode: String?): Int {
+            val op = rows[operationId] ?: return 0
+            rows[operationId] = op.copy(
+                backupStatus = backupStatus,
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = errorCode
+            )
+            return 1
         }
         override suspend fun removeConfirmedWithReceipt() {
             rows.values.filter { OfflineRetention.isRemovable(it.status, it.serverStatus, it.receiptId) }
@@ -63,6 +122,7 @@ class OfflineDataRetentionTest {
 
     private val day = 24L * 60 * 60 * 1000
     private val now = 1_800_000_000_000L
+    private val exportSecret = "WWP offline restore secret 2026".toCharArray()
 
     private fun payload(id: String, action: String = "check_in") =
         """{"operationId":"$id","action":"$action","employeeId":"e-1","siteId":"site-1","at":"2026-12-01T07:00:00Z"}"""
@@ -349,16 +409,31 @@ class OfflineDataRetentionTest {
             serverResponse = "{\"error\":\"shift_window\"}"
         )
         val pending = op("op-p", status = "pending", createdAt = now - day, sequenceNo = 6)
-        val json = ConflictExport.exportJson(listOf(conflict, rejected, pending), now, "dev-1")
+        val confirmedWithoutReceipt = op("op-no-receipt", status = "confirmed", sequenceNo = 7)
+            .copy(serverStatus = "accepted", receiptId = null)
+        val json = ConflictExport.exportJson(
+            listOf(conflict, rejected, pending, confirmedWithoutReceipt),
+            now,
+            "dev-1",
+            exportSecret
+        )
         val root = JSONObject(json)
-        assertEquals("wwp-offline-conflict-export-v1", root.getString("format"))
-        assertEquals(3, root.getInt("count"))
-        assertEquals("SHA-256", root.getJSONObject("integrity").getString("algorithm"))
-        val entries = root.getJSONArray("entries")
+        assertEquals(ConflictExport.FORMAT, root.getString("format"))
+        assertEquals("AES-256-GCM", root.getString("encryption"))
+        assertEquals("PBKDF2-HMAC-SHA256", root.getString("kdf"))
+        assertEquals(310_000, root.getInt("iterations"))
+        assertFalse("kein Klartext-Manifest im Envelope", root.has("entries"))
+        val verified = ConflictExport.verify(json, exportSecret)
+        assertTrue(verified.ok)
+        assertEquals(4, verified.count)
+        assertEquals(64, verified.expectedSha256?.length)
+        val entries = JSONArray(ConflictExport.parseEntries(json, exportSecret).map { ConflictExport.canonicalEntry(it) })
         val c = entries.getJSONObject(0)
         for (key in listOf("operationId", "payloadJson", "status", "createdAt", "lastAttemptAt", "errorCode",
             "deviceStatus", "serverStatus", "receiptId", "sequenceNo", "serverResponse", "deviceId",
-            "conflictReason", "resolvedAt", "resolvedBy", "resolutionNote")) {
+            "conflictReason", "resolvedAt", "resolvedBy", "resolutionNote", "originalStatus",
+            "restoredAt", "quarantineReceiptJson", "backupStatus", "quarantineLastAttemptAt",
+            "quarantineErrorCode", "serverConfirmedEventId", "serverConfirmedAt")) {
             assertTrue("Schluessel $key fehlt im Export", c.has(key))
         }
         assertEquals("op-c", c.getString("operationId"))
@@ -378,6 +453,12 @@ class OfflineDataRetentionTest {
         assertEquals("op-r", entries.getJSONObject(1).getString("operationId"))
         assertEquals("rejected", entries.getJSONObject(1).getString("status"))
         assertEquals("op-p", entries.getJSONObject(2).getString("operationId"))
+        assertEquals("confirmed", entries.getJSONObject(3).getString("status"))
+        assertTrue(entries.getJSONObject(3).isNull("receiptId"))
+        val validConfirmed = op("op-confirmed", status = "confirmed", sequenceNo = 8)
+            .copy(serverStatus = "accepted", receiptId = "event-confirmed")
+        val excluded = runCatching { ConflictExport.exportJson(listOf(validConfirmed), now, "dev-1", exportSecret) }
+        assertTrue("gültig bestätigte Buchung wird nicht als offen exportiert", excluded.isFailure)
     }
 
     @Test
@@ -386,22 +467,20 @@ class OfflineDataRetentionTest {
             op("op-1", status = "conflict", sequenceNo = 1).copy(conflictReason = "device_blocked"),
             op("op-2", status = "rejected", sequenceNo = 2).copy(conflictReason = "bad_request")
         )
-        val json = ConflictExport.exportJson(rows, now, "dev-1")
-        val ok = ConflictExport.verify(json)
+        val json = ConflictExport.exportJson(rows, now, "dev-1", exportSecret)
+        val ok = ConflictExport.verify(json, exportSecret)
         assertTrue(ok.ok)
         assertEquals(2, ok.count)
         assertEquals(64, ok.expectedSha256!!.length)
         assertEquals(ok.expectedSha256, ok.actualSha256)
-        // Manipulation: Betrag/Zeitpunkt im Originalinhalt geaendert -> Pruefsumme passt nicht mehr.
-        val tampered = json.replace("e-1", "e-2")
-        assertFalse(tampered == json)
-        val bad = ConflictExport.verify(tampered)
+        val envelope = JSONObject(json)
+        val ciphertext = java.util.Base64.getDecoder().decode(envelope.getString("ciphertext"))
+        ciphertext[ciphertext.lastIndex] = (ciphertext.last().toInt() xor 1).toByte()
+        envelope.put("ciphertext", java.util.Base64.getEncoder().encodeToString(ciphertext))
+        val bad = ConflictExport.verify(envelope.toString(), exportSecret)
         assertFalse(bad.ok)
         assertNotNull(bad.error)
-        assertTrue(bad.expectedSha256 != bad.actualSha256)
-        // Neu formatierter Export mit korrekter Pruefsumme bleibt gueltig.
-        val compact = JSONObject(json).toString()
-        assertTrue(ConflictExport.verify(compact).ok)
+        assertFalse(ConflictExport.verify(json, "wrong passphrase 2026".toCharArray()).ok)
     }
 
     @Test
@@ -410,31 +489,67 @@ class OfflineDataRetentionTest {
             op("op-c", status = "conflict", sequenceNo = 1).copy(conflictReason = "device_blocked"),
             op("op-r", status = "rejected", sequenceNo = 2).copy(conflictReason = "bad_request")
         ))
-        val json = ConflictExport.exportJson(source.unresolved(), now, "dev-1")
-        // Neues Geraet (leer): alles wiederhergestellt, Status bleibt conflict/rejected.
+        val json = ConflictExport.exportJson(source.open(), now, "dev-1", exportSecret)
+        // Neues Gerät: alle Zeilen sind quarantänisiert, nicht normal sendbar.
         val fresh = FakeStore()
-        val imported = ConflictExport.restore(fresh, json)
+        val imported = ConflictExport.restore(fresh, json, exportSecret)
         assertEquals(2, imported.imported)
-        assertEquals("conflict", fresh.rows["op-c"]!!.status)
-        assertEquals("rejected", fresh.rows["op-r"]!!.status)
+        assertEquals("restored_quarantine", fresh.rows["op-c"]!!.status)
+        assertEquals("restored_quarantine", fresh.rows["op-r"]!!.status)
+        assertEquals("conflict", fresh.rows["op-c"]!!.originalStatus)
+        assertEquals("rejected", fresh.rows["op-r"]!!.originalStatus)
         assertTrue("importierter Konflikt ist nicht sendbar", fresh.pending().isEmpty())
+        assertTrue("wiederhergestellte Quarantäne wird nicht automatisch übertragen", fresh.quarantineCandidates().isEmpty())
         // Zweiter Import: keine Dubletten.
-        val again = ConflictExport.restore(fresh, json)
+        val again = ConflictExport.restore(fresh, json, exportSecret)
         assertEquals(0, again.imported)
         assertEquals(2, again.skippedExisting)
         assertEquals(2, fresh.rows.size)
         // Geraet, auf dem op-r bereits bestaetigt wurde: op-r wird nicht neu angelegt.
         val confirmedDoc = FakeStore(listOf(op("op-r", status = "confirmed", sequenceNo = 2, receiptId = "ev-9", serverStatus = "accepted")))
-        val partial = ConflictExport.restore(confirmedDoc, json)
+        val partial = ConflictExport.restore(confirmedDoc, json, exportSecret)
         assertEquals(1, partial.imported)
         assertEquals(1, partial.skippedExisting)
+        assertEquals(1, partial.serverConfirmed)
         assertEquals("ev-9", confirmedDoc.rows["op-r"]!!.receiptId)
         assertFalse("keine bestaetigte Doppelbuchung erzeugt", confirmedDoc.rows.values.any { it.status == "pending" && it.operationId == "op-r" })
         // Manipulierter Export wird abgelehnt.
-        val broken = json.replace("\"bad_request\"", "\"ok\"")
-        var threw = false
-        try { ConflictExport.restore(FakeStore(), broken) } catch (e: IllegalArgumentException) { threw = true }
-        assertTrue("manipulierter Export wird nicht importiert", threw)
+        val broken = JSONObject(json)
+        val bytes = java.util.Base64.getDecoder().decode(broken.getString("ciphertext"))
+        bytes[bytes.lastIndex] = (bytes.last().toInt() xor 1).toByte()
+        broken.put("ciphertext", java.util.Base64.getEncoder().encodeToString(bytes))
+        val rejected = runCatching { ConflictExport.restore(FakeStore(), broken.toString(), exportSecret) }
+        assertTrue("manipulierter Export wird nicht importiert", rejected.isFailure)
+    }
+
+    @Test
+    fun legacyV1IsDetectedAndRequiresExplicitRestoreConfirmation() = runBlocking {
+        val legacyRow = op("legacy-op", status = "pending", sequenceNo = 1)
+        val entries = JSONArray().put(ConflictExport.canonicalEntry(legacyRow))
+        val legacy = JSONObject()
+            .put("format", ConflictExport.LEGACY_FORMAT)
+            .put("exportedAt", now)
+            .put("deviceId", "dev-1")
+            .put("count", entries.length())
+            .put("integrity", JSONObject()
+                .put("algorithm", "SHA-256")
+                .put("scope", "entries")
+                .put("sha256", ConflictExport.sha256Hex(ConflictExport.canonicalEntries(entries))))
+            .put("entries", entries)
+            .toString()
+
+        val inspection = ConflictExport.verify(legacy)
+        assertTrue(inspection.ok)
+        assertTrue(inspection.legacyUnencrypted)
+        val refused = runCatching { ConflictExport.restore(FakeStore(), legacy) }
+        assertTrue("Legacy-Import benötigt ausdrückliche Bestätigung", refused.isFailure)
+
+        val restored = FakeStore()
+        val result = ConflictExport.restore(restored, legacy, allowLegacyPlaintext = true, restoredAt = now + 5)
+        assertEquals(1, result.imported)
+        assertEquals("restored_quarantine", restored.rows["legacy-op"]!!.status)
+        assertEquals("pending", restored.rows["legacy-op"]!!.originalStatus)
+        assertTrue(restored.pending().isEmpty())
     }
 
     // ---------- 14: Speicherwaechter ----------
@@ -484,6 +599,84 @@ class OfflineDataRetentionTest {
             operationId = "op-io", payloadJson = payload("op-io"), deviceId = "dev-1", now = now, assessment = warning
         )
         assertTrue(threw is EnqueueResult.Failed)
+    }
+
+    @Test
+    fun restoreDoesNotAutoBookAndRejectsConflictingPayloadForSameOperation() = runBlocking {
+        val original = FakeStore(listOf(
+            op("op-same", status = "pending", sequenceNo = 1).copy(serverResponse = "server-a"),
+            op("op-other", status = "rejected", sequenceNo = 2)
+        ))
+        val json = ConflictExport.exportJson(original.open(), now, "dev-1", exportSecret)
+        val target = FakeStore()
+        val imported = ConflictExport.restore(target, json, exportSecret, restoredAt = now + 10)
+        assertEquals(2, imported.imported)
+        assertTrue(target.pending().isEmpty())
+        assertEquals("restored_quarantine", target.rows["op-same"]!!.status)
+        assertEquals("pending", target.rows["op-same"]!!.originalStatus)
+
+        val tamperedPayload = payload("op-same").replace("e-1", "e-99")
+        val conflicting = ConflictExport.exportJson(listOf(op("op-same", status = "pending", sequenceNo = 1).copy(payloadJson = tamperedPayload)), now, "dev-1", exportSecret)
+        val result = runCatching { ConflictExport.restore(target, conflicting, exportSecret) }
+        assertTrue("Konfliktpayload darf nicht still importiert werden", result.isFailure)
+        assertEquals("restored_quarantine", target.rows["op-same"]!!.status)
+        assertEquals(payload("op-same"), target.rows["op-same"]!!.payloadJson)
+    }
+
+    @Test
+    fun exportIncludesPendingAndRejectsWrongPassphrase() = runBlocking {
+        val rows = listOf(
+            op("op-p", status = "pending", sequenceNo = 1),
+            op("op-c", status = "conflict", sequenceNo = 2),
+            op("op-r", status = "rejected", sequenceNo = 3)
+        )
+        val json = ConflictExport.exportJson(rows, now, "dev-1", exportSecret)
+        val parsed = ConflictExport.parseEntries(json, exportSecret)
+        assertEquals(listOf("op-p","op-c","op-r"), parsed.map { it.operationId })
+        assertTrue(parsed.all { it.status == "restored_quarantine" })
+        assertFalse(ConflictExport.verify(json, "wrong-password-123".toCharArray()).ok)
+    }
+
+    @Test
+    fun alreadyServerConfirmedFromQuarantineDoesNotChangeLocalBookingStatus() = runBlocking {
+        fun opWithDevice(id: String, status: String, seq: Long) = op(id, status = status, sequenceNo = seq).copy(
+            payloadJson = """{"operationId":"$id","action":"check_in","employeeId":"e-1","siteId":"site-1","deviceId":"dev-1","at":"2026-12-01T07:00:00Z"}"""
+        )
+        val pending = opWithDevice("op-a1", "pending", 1)
+        val conflict = opWithDevice("op-a2", "conflict", 2)
+        val store = FakeStore(listOf(pending, conflict))
+        val transport = object : QuarantineBatchTransport {
+            override suspend fun upload(records: org.json.JSONArray): org.json.JSONObject {
+                val receipts = org.json.JSONArray()
+                for (i in 0 until records.length()) {
+                    val r = records.getJSONObject(i)
+                    receipts.put(org.json.JSONObject()
+                        .put("operationId", r.getString("operationId"))
+                        .put("deviceId", r.getString("deviceId"))
+                        .put("sha256", "a".repeat(64))
+                        .put("storageStatus", "already_server_confirmed")
+                        .put("timeTrackingStatus", "accepted")
+                        .put("eventId", "evt-${r.getString("operationId")}"))
+                }
+                return org.json.JSONObject().put("receipts", receipts)
+            }
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+        assertEquals(2, outcome.attempted)
+        assertEquals(2, outcome.serverConfirmed)
+        assertEquals("pending", store.rows["op-a1"]!!.status)
+        assertEquals("conflict", store.rows["op-a2"]!!.status)
+        assertNull("no booking receipt invented by quarantine path", store.rows["op-a1"]!!.receiptId)
+        assertEquals("evt-op-a1", store.rows["op-a1"]!!.serverConfirmedEventId)
+        assertEquals("server_confirmed", store.rows["op-a1"]!!.backupStatus)
+        assertEquals(now, store.rows["op-a1"]!!.serverConfirmedAt)
+
+        // idempotent replay
+        val second = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now + 1)
+        assertEquals(2, second.serverConfirmed)
+        assertEquals("pending", store.rows["op-a1"]!!.status)
+        assertNull(store.rows["op-a1"]!!.receiptId)
+        assertEquals("evt-op-a1", store.rows["op-a1"]!!.serverConfirmedEventId)
     }
 
     @Test

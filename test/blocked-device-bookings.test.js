@@ -46,8 +46,11 @@ test('Widerrufenes Geraet wird mit 403 abgewiesen', () => {
 
 test('Die Statusabfrage allein ist erlaubt, das Buchen nicht', () => {
   // Ein gesperrtes Terminal darf seinen Status lesen (sonst weiss es nicht, was los ist),
-  // aber keine Buchung ausloesen.
-  assert.match(ROUTER, /security_status !== 'active' && `\$\{method\} \$\{requestPath\}` !== 'GET \/api\/time-tracking\/terminal\/status'/);
+  // aber keine Buchung ausloesen. Ausnahme: der explizit getrennte Quarantäne-Upload
+  // (kein Buchungs-/Sync-Endpunkt) darf mit bestehender ECDSA-Identität nur Sicherung speichern.
+  assert.match(ROUTER, /security_status !== 'active' && requestTarget !== 'GET \/api\/time-tracking\/terminal\/status'/);
+  assert.match(ROUTER, /const isQuarantineUpload = requestTarget === 'POST \/api\/time-tracking\/terminal\/quarantine\/upload';/);
+  assert.doesNotMatch(ROUTER, /terminal\/quarantine\/upload'[\s\S]{0,200}processTerminalEvent/);
 });
 
 test('Keine Buchungsroute ohne Geraeteverify im Aufrufpfad', () => {

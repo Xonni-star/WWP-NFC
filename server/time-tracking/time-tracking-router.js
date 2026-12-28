@@ -517,6 +517,61 @@ async function verifyDeviceToken(client, deviceId, deviceToken, settingsSecret) 
   return expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
 }
 
+function quarantineTrustStatus(device) {
+  if (device.security_status === 'revoked' || device.activation_status === 'revoked' || device.status === 'disabled') {
+    return 'device_revoked';
+  }
+  if (device.security_status === 'blocked' || device.activation_status === 'blocked' || device.status === 'suspended') {
+    return 'device_blocked';
+  }
+  if (!device.public_key_pem) return 'legacy_device';
+  return 'unreviewed';
+}
+
+function encryptQuarantinePayload(payload, settingsSecret) {
+  return encryptSecret(canonicalStringify(payload), settingsSecret);
+}
+
+function decryptQuarantinePayload(encrypted, settingsSecret) {
+  const json = decryptSecret(encrypted, settingsSecret);
+  if (!json) return null;
+  try { return JSON.parse(json); } catch (_) { return null; }
+}
+
+function validateQuarantineRecord(record, authenticatedDeviceId) {
+  const operationId = safeText(record?.operationId, 100);
+  const deviceId = safeText(record?.deviceId, 100).toLowerCase();
+  const sequenceNo = Number(record?.sequenceNo);
+  const originalStatus = safeText(record?.status, 30).toLowerCase();
+  const allowed = new Set(['pending', 'conflict', 'rejected', 'confirmed', 'restored_quarantine']);
+  if (!operationId || !deviceId || deviceId !== authenticatedDeviceId) return null;
+  if (!Number.isSafeInteger(sequenceNo) || sequenceNo < 0) return null;
+  if (!allowed.has(originalStatus)) return null;
+  const payload = record?.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  if (safeText(payload.operationId, 100) !== operationId) return null;
+  if (safeText(payload.deviceId, 100).toLowerCase() !== deviceId) return null;
+  const original = {
+    operationId,
+    deviceId,
+    sequenceNo,
+    payload,
+    status: originalStatus === 'restored_quarantine' ? 'pending' : originalStatus,
+    originalStatus,
+    createdAt: Number.isFinite(Number(record?.createdAt)) ? Number(record.createdAt) : null,
+    lastAttemptAt: Number.isFinite(Number(record?.lastAttemptAt)) ? Number(record.lastAttemptAt) : null,
+    serverStatus: record?.serverStatus ?? null,
+    errorCode: record?.errorCode ?? null,
+    conflictReason: record?.conflictReason ?? null,
+    serverResponse: record?.serverResponse ?? null,
+    receiptInfo: record?.receiptInfo ?? null,
+    verificationNotes: record?.verificationNotes ?? null
+  };
+  const originalJson = canonicalStringify(original);
+  const payloadHash = sha256(canonicalStringify(payload));
+  return { operationId, deviceId, sequenceNo, originalStatus, original, originalJson, payloadHash };
+}
+
 function createTimeTrackingRouter(options) {
   const {
     pool,
@@ -541,6 +596,14 @@ function createTimeTrackingRouter(options) {
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     message: { error: 'Zu viele Geräte-Challenges. Bitte später erneut versuchen.' }
+  });
+
+  const quarantineLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Zu viele Quarantäne-Uploads. Bitte später erneut versuchen.' }
   });
 
   let lastDeviceChallengeCleanup = 0;
@@ -826,9 +889,13 @@ function createTimeTrackingRouter(options) {
         'GET /api/time-tracking/terminal/admin/overview',
         'POST /api/time-tracking/terminal/admin/action',
         // Schluesselrotation: bestehender Geraeteschluessel autorisiert den Wechsel.
-        'POST /api/time-tracking/terminal/key/rotate'
+        'POST /api/time-tracking/terminal/key/rotate',
+        // Ausschließlich der nachfolgende Quarantäne-Upload; kein Buchungsziel.
+        'POST /api/time-tracking/terminal/quarantine/upload'
       ]);
-      if (!deviceId || !allowedTargets.has(`${method} ${requestPath}`) || !/^[a-f0-9]{64}$/.test(bodyHash)) {
+      const requestTarget = `${method} ${requestPath}`;
+      const isQuarantineUpload = requestTarget === 'POST /api/time-tracking/terminal/quarantine/upload';
+      if (!deviceId || !allowedTargets.has(requestTarget) || !/^[a-f0-9]{64}$/.test(bodyHash)) {
         return res.status(400).json({ error: 'Ungültiges Authentifizierungsziel', code: 'invalid_auth_target' });
       }
       const result = await pool.query(
@@ -840,10 +907,15 @@ function createTimeTrackingRouter(options) {
         return res.status(401).json({ error: 'Gerät nicht kryptografisch registriert', code: 'device_key_not_registered' });
       }
       const device = result.rows[0];
-      if (device.security_status === 'revoked' || device.activation_status === 'revoked' || device.status === 'disabled') {
+      if (isQuarantineUpload &&
+          !['active', 'blocked', 'revoked'].includes(device.security_status)) {
+        return res.status(403).json({ error: 'Gerätestatus darf keine Quarantänesicherung senden', code: 'quarantine_device_state_denied' });
+      }
+      if (!isQuarantineUpload &&
+          (device.security_status === 'revoked' || device.activation_status === 'revoked' || device.status === 'disabled')) {
         return res.status(403).json({ error: 'Dieses Gerät wurde widerrufen', code: 'device_revoked' });
       }
-      if (device.security_status !== 'active' && `${method} ${requestPath}` !== 'GET /api/time-tracking/terminal/status') {
+      if (!isQuarantineUpload && device.security_status !== 'active' && requestTarget !== 'GET /api/time-tracking/terminal/status') {
         return res.status(403).json({ error: 'Gerät ist noch nicht freigeschaltet', code: `device_${device.security_status || 'pending'}` });
       }
       const id = crypto.randomUUID();
@@ -869,6 +941,8 @@ function createTimeTrackingRouter(options) {
     const signature = safeText(req.get('x-device-signature'), 2048);
     let client;
     try {
+      const requestPath = req.originalUrl.split('?')[0];
+      const isQuarantineUpload = req.method === 'POST' && requestPath === '/api/time-tracking/terminal/quarantine/upload';
       const deviceResult = await pool.query(
         'SELECT id,public_key_pem,security_status,status,activation_status FROM time_tracking_devices WHERE id=$1',
         [deviceId]
@@ -876,15 +950,23 @@ function createTimeTrackingRouter(options) {
       if (!deviceResult.rows.length || !deviceResult.rows[0].public_key_pem) return next();
       const device = deviceResult.rows[0];
       if (device.security_status === 'revoked' || device.activation_status === 'revoked' || device.status === 'disabled') {
-        return res.status(403).json({ error: 'Dieses Gerät wurde widerrufen', code: 'device_revoked' });
-      }
-      const isStatusRead = req.method === 'GET' && req.originalUrl.split('?')[0] === '/api/time-tracking/terminal/status';
-      if (device.security_status !== 'active' && !isStatusRead) {
-        return res.status(403).json({ error: 'Gerät ist noch nicht freigeschaltet', code: `device_${device.security_status || 'pending'}` });
+        if (!isQuarantineUpload) {
+          return res.status(403).json({ error: 'Dieses Gerät wurde widerrufen', code: 'device_revoked' });
+        }
+        // Quarantäne-Upload: nur gespeicherte Offline-Daten sichern.
+        // Keine Freischaltung, keine normalen Buchungsrechte.
+      } else if (isQuarantineUpload) {
+        if (!['active', 'blocked', 'revoked'].includes(device.security_status)) {
+          return res.status(403).json({ error: 'Gerätestatus darf keine Quarantänesicherung senden', code: 'quarantine_device_state_denied' });
+        }
+      } else {
+        const isStatusRead = req.method === 'GET' && requestPath === '/api/time-tracking/terminal/status';
+        if (device.security_status !== 'active' && !isStatusRead) {
+          return res.status(403).json({ error: 'Gerät ist noch nicht freigeschaltet', code: `device_${device.security_status || 'pending'}` });
+        }
       }
       if (!challengeId || !signature) return res.status(401).json({ error: 'Geräte-Challenge und Signatur fehlen', code: 'device_signature_required' });
       const bodyHash = crypto.createHash('sha256').update(req.rawBody || Buffer.alloc(0)).digest('hex');
-      const requestPath = req.originalUrl.split('?')[0];
       client = await pool.connect();
       await client.query('BEGIN');
       const challengeResult = await client.query(
@@ -3640,6 +3722,390 @@ function createTimeTrackingRouter(options) {
     }
   });
 
+
+
+
+  router.post('/terminal/quarantine/upload', terminalDeviceAuth, quarantineLimiter, async (req, res, next) => {
+    const client = await pool.connect();
+    try {
+      if (!req.deviceAuth?.deviceId) {
+        return res.status(401).json({ error: 'Kryptografische Geräteauthentifizierung erforderlich', code: 'device_signature_required' });
+      }
+      const authenticatedDeviceId = safeText(req.deviceAuth.deviceId, 100).toLowerCase();
+      const records = Array.isArray(req.body?.records) ? req.body.records : null;
+      if (!records || records.length < 1 || records.length > 100) {
+        return res.status(400).json({ error: '1 bis 100 Quarantänedatensätze erforderlich', code: 'invalid_quarantine_batch' });
+      }
+      const rawSize = Buffer.byteLength(JSON.stringify(req.body || {}), 'utf8');
+      if (rawSize > 256 * 1024) {
+        return res.status(413).json({ error: 'Quarantäne-Upload zu groß', code: 'quarantine_payload_too_large' });
+      }
+
+      await client.query('BEGIN');
+      const deviceResult = await client.query(
+        `SELECT id,site_id,status,activation_status,security_status,public_key_pem
+           FROM time_tracking_devices WHERE id=$1 FOR UPDATE`,
+        [authenticatedDeviceId]
+      );
+      if (!deviceResult.rows.length) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Gerät nicht gefunden', code: 'device_not_found' });
+      }
+      const device = deviceResult.rows[0];
+      const trustStatus = quarantineTrustStatus(device);
+      // Nur registrierte kryptografische Geräteidentität darf diesen Weg nutzen.
+      if (!device.public_key_pem) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Quarantäne erfordert registrierte Geräteidentität', code: 'device_key_not_registered' });
+      }
+      if (!['active', 'blocked', 'revoked'].includes(device.security_status)) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Gerätestatus darf keine Quarantänesicherung senden', code: 'quarantine_device_state_denied' });
+      }
+
+      const seen = new Set();
+      const receipts = [];
+      for (const record of records) {
+        const validated = validateQuarantineRecord(record, authenticatedDeviceId);
+        if (!validated) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'Quarantänedatensatz ungültig', code: 'invalid_quarantine_record' });
+        }
+        if (seen.has(validated.operationId)) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ error: 'Doppelte Operation-ID im Quarantäne-Upload', code: 'duplicate_operation_id' });
+        }
+        seen.add(validated.operationId);
+
+        const existingReceipt = await client.query(
+          `SELECT r.operation_id,r.payload_hash,r.status,r.event_id,e.device_id,e.status AS event_status
+             FROM time_tracking_sync_receipts r
+             LEFT JOIN time_tracking_events e ON e.id=r.event_id
+            WHERE r.operation_id=$1 FOR UPDATE`,
+          [validated.operationId]
+        );
+        if (existingReceipt.rows.length) {
+          const receipt = existingReceipt.rows[0];
+          if (receipt.status === 'accepted' && receipt.event_id && receipt.event_status === 'accepted' &&
+              receipt.device_id === authenticatedDeviceId && receipt.payload_hash === validated.payloadHash) {
+            receipts.push({
+              operationId: validated.operationId,
+              deviceId: authenticatedDeviceId,
+              eventId: receipt.event_id,
+              sha256: validated.payloadHash,
+              storageStatus: 'already_server_confirmed',
+              timeTrackingStatus: 'accepted',
+              note: 'Server hat die Buchung bereits bestätigt; Quarantäne ist keine neue Arbeitszeitbuchung.'
+            });
+            continue;
+          }
+        }
+
+        const encrypted = encryptQuarantinePayload(validated.original, settingsSecret);
+        const existing = await client.query(
+          `SELECT * FROM time_tracking_quarantine_records WHERE operation_id=$1 FOR UPDATE`,
+          [validated.operationId]
+        );
+        if (existing.rows.length) {
+          const row = existing.rows[0];
+          if (row.device_id !== authenticatedDeviceId || row.payload_sha256 !== validated.payloadHash) {
+            await client.query(
+              `INSERT INTO time_tracking_quarantine_conflicts
+                 (id,operation_id,device_id,existing_payload_sha256,incoming_payload_enc,incoming_payload_sha256,received_at)
+               VALUES ($1,$2,$3,$4,$5,$6,now())
+               ON CONFLICT (operation_id, incoming_payload_sha256) DO NOTHING`,
+              [crypto.randomUUID(), validated.operationId, authenticatedDeviceId, row.payload_sha256, encrypted, validated.payloadHash]
+            );
+            await client.query(
+              `UPDATE time_tracking_quarantine_records
+                  SET quarantine_status='integrity_conflict', trust_status=$2
+                WHERE id=$1`,
+              [row.id, trustStatus]
+            );
+            await client.query(
+              `INSERT INTO time_tracking_quarantine_audit (id,quarantine_id,actor_id,action,detail,created_at)
+               VALUES ($1,$2,NULL,'integrity_conflict',$3::jsonb,now())`,
+              [crypto.randomUUID(), row.id, JSON.stringify({
+                operationId: validated.operationId,
+                deviceId: authenticatedDeviceId,
+                existingPayloadSha256: row.payload_sha256,
+                incomingPayloadSha256: validated.payloadHash
+              })]
+            );
+            receipts.push({
+              operationId: validated.operationId,
+              deviceId: authenticatedDeviceId,
+              quarantineId: row.id,
+              receivedAt: row.received_at,
+              sha256: validated.payloadHash,
+              storageStatus: 'integrity_conflict',
+              timeTrackingStatus: 'not_confirmed',
+              note: 'Inhaltskonflikt gespeichert; keine Buchung wurde überschrieben oder bestätigt.'
+            });
+            continue;
+          }
+          receipts.push({
+            operationId: validated.operationId,
+            deviceId: authenticatedDeviceId,
+            quarantineId: row.id,
+            receivedAt: row.received_at,
+            sha256: row.payload_sha256,
+            storageStatus: 'quarantined',
+            timeTrackingStatus: 'not_confirmed',
+            note: 'Bereits zentral gesichert; keine doppelte Buchung, keine Arbeitszeitbestätigung.'
+          });
+          continue;
+        }
+
+        const quarantineId = crypto.randomUUID();
+        const inserted = await client.query(
+          `INSERT INTO time_tracking_quarantine_records
+             (id,operation_id,device_id,sequence_no,original_payload_enc,payload_sha256,
+              original_status,device_security_status,trust_status,quarantine_status,
+              original_created_at,original_last_attempt_at,error_code,conflict_reason,received_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'stored',$10,$11,$12,$13,now())
+           RETURNING received_at`,
+          [
+            quarantineId,
+            validated.operationId,
+            authenticatedDeviceId,
+            validated.sequenceNo,
+            encrypted,
+            validated.payloadHash,
+            validated.originalStatus,
+            device.security_status,
+            trustStatus,
+            validated.original.createdAt,
+            validated.original.lastAttemptAt,
+            safeText(validated.original.errorCode, 200) || null,
+            safeText(validated.original.conflictReason, 2000) || null
+          ]
+        );
+        await client.query(
+          `INSERT INTO time_tracking_quarantine_audit (id,quarantine_id,actor_id,action,detail,created_at)
+           VALUES ($1,$2,NULL,'received',$3::jsonb,now())`,
+          [crypto.randomUUID(), quarantineId, JSON.stringify({
+            operationId: validated.operationId,
+            deviceId: authenticatedDeviceId,
+            payloadSha256: validated.payloadHash,
+            trustStatus
+          })]
+        );
+        receipts.push({
+          operationId: validated.operationId,
+          deviceId: authenticatedDeviceId,
+          quarantineId,
+          receivedAt: inserted.rows[0].received_at,
+          sha256: validated.payloadHash,
+          storageStatus: 'quarantined',
+          timeTrackingStatus: 'not_confirmed',
+          note: 'Zentral in Quarantäne gesichert; keine Arbeitszeit wurde gebucht oder bestätigt.'
+        });
+      }
+
+      await client.query('COMMIT');
+      return res.status(200).json({
+        ok: true,
+        storage: 'quarantine',
+        timeTrackingStatus: 'not_confirmed',
+        receipts
+      });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      next(error);
+    } finally {
+      client.release();
+    }
+  });
+
+
+  async function loadScopedQuarantineRecords(client, req) {
+    if (!['management', 'admin', 'dispatcher', 'site_lead'].includes(req.session.role)) {
+      const err = new Error('Keine Berechtigung');
+      err.status = 403;
+      throw err;
+    }
+    const full = await readState(pool);
+    const scope = scopedSiteAndEmployeeIds(full, req.session);
+    const params = [];
+    let where = '';
+    if (!scope.full) {
+      params.push(scope.siteIds || []);
+      where = `WHERE d.site_id = ANY($${params.length}::text[])`;
+    }
+    const { rows } = await client.query(
+      `SELECT q.id,q.operation_id,q.device_id,d.name AS device_name,d.site_id,
+              q.sequence_no,q.original_payload_enc,q.payload_sha256,q.original_status,
+              q.device_security_status,q.trust_status,q.quarantine_status,
+              q.original_created_at,q.original_last_attempt_at,q.error_code,q.conflict_reason,
+              q.received_at,q.reviewed_by,q.reviewed_at,q.review_note
+         FROM time_tracking_quarantine_records q
+         JOIN time_tracking_devices d ON d.id=q.device_id
+         ${where}
+         ORDER BY q.received_at DESC
+         LIMIT 500`,
+      params
+    );
+    const conflictRows = rows.length
+      ? (await client.query(
+          `SELECT id,operation_id,device_id,existing_payload_sha256,incoming_payload_enc,incoming_payload_sha256,received_at
+             FROM time_tracking_quarantine_conflicts
+            WHERE operation_id = ANY($1::text[])
+            ORDER BY received_at DESC`,
+          [rows.map((row) => row.operation_id)]
+        )).rows
+      : [];
+    const conflictsByOperation = new Map();
+    for (const row of conflictRows) {
+      const list = conflictsByOperation.get(row.operation_id) || [];
+      list.push({
+        id: row.id,
+        deviceId: row.device_id,
+        existingPayloadSha256: row.existing_payload_sha256,
+        incomingPayloadSha256: row.incoming_payload_sha256,
+        incomingPayload: decryptQuarantinePayload(row.incoming_payload_enc, settingsSecret),
+        receivedAt: row.received_at
+      });
+      conflictsByOperation.set(row.operation_id, list);
+    }
+    const records = rows.map((row) => {
+      const originalPayload = decryptQuarantinePayload(row.original_payload_enc, settingsSecret);
+      return {
+        id: row.id,
+        operationId: row.operation_id,
+        deviceId: row.device_id,
+        deviceName: row.device_name,
+        siteId: row.site_id,
+        sequenceNo: Number(row.sequence_no),
+        originalPayload,
+        payloadSha256: row.payload_sha256,
+        originalStatus: row.original_status,
+        deviceSecurityStatus: row.device_security_status,
+        trustStatus: row.trust_status,
+        quarantineStatus: row.quarantine_status,
+        originalCreatedAt: row.original_created_at,
+        originalLastAttemptAt: row.original_last_attempt_at,
+        errorCode: row.error_code,
+        conflictReason: row.conflict_reason,
+        receivedAt: row.received_at,
+        reviewedBy: row.reviewed_by,
+        reviewedAt: row.reviewed_at,
+        reviewNote: row.review_note,
+        integrityConflicts: conflictsByOperation.get(row.operation_id) || []
+      };
+    });
+    return { records, scope: scope.full ? null : (scope.siteIds || []) };
+  }
+
+  router.post('/quarantine/export', authedMutation, async (req, res, next) => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { records, scope } = await loadScopedQuarantineRecords(client, req);
+      const exportId = crypto.randomUUID();
+      const exportedAt = new Date().toISOString();
+      const siteIds = [...new Set(records.map((r) => r.siteId).filter(Boolean))].sort();
+      await client.query(
+        `INSERT INTO audit_log (actor_id,action,detail) VALUES ($1,$2,$3::jsonb)`,
+        [req.session.user_id, 'time_tracking_quarantine_exported', JSON.stringify({
+          exportId,
+          exportedAt,
+          recordCount: records.length,
+          siteIds,
+          scopeSiteIds: scope,
+          result: 'success'
+        })]
+      );
+      await client.query('COMMIT');
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+      return res.json({
+        ok: true,
+        exportId,
+        exportedAt,
+        format: 'wwp-quarantine-export-encrypted-v1',
+        kdf: 'PBKDF2-SHA256',
+        iterations: 310000,
+        cipher: 'AES-256-GCM',
+        recordCount: records.length,
+        records
+      });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      if (error.status === 403) return res.status(403).json({ error: error.message });
+      next(error);
+    } finally {
+      client.release();
+    }
+  });
+
+  router.get('/quarantine', authedRead, async (req, res, next) => {
+    const client = await pool.connect();
+    try {
+      const { records } = await loadScopedQuarantineRecords(client, req);
+      return res.json({ records, timeTrackingStatus: 'not_confirmed' });
+    } catch (error) {
+      if (error.status === 403) return res.status(403).json({ error: error.message });
+      next(error);
+    } finally {
+      client.release();
+    }
+  });
+
+  router.post('/quarantine/:id/review', authedMutation, async (req, res, next) => {
+    try {
+      if (!['management', 'admin', 'dispatcher', 'site_lead'].includes(req.session.role)) {
+        return res.status(403).json({ error: 'Keine Berechtigung' });
+      }
+      const id = safeText(req.params.id, 100);
+      const note = safeText(req.body?.note, 2000);
+      if (!id || !note) return res.status(400).json({ error: 'Prüfvermerk erforderlich', code: 'review_note_required' });
+      const full = await readState(pool);
+      const scope = scopedSiteAndEmployeeIds(full, req.session);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const existing = await client.query(
+          `SELECT q.*, d.site_id
+             FROM time_tracking_quarantine_records q
+             JOIN time_tracking_devices d ON d.id=q.device_id
+            WHERE q.id=$1 FOR UPDATE`,
+          [id]
+        );
+        if (!existing.rows.length) {
+          await client.query('ROLLBACK');
+          return res.status(404).json({ error: 'Quarantänedatensatz nicht gefunden', code: 'not_found' });
+        }
+        const row = existing.rows[0];
+        if (!scope.full && !(scope.siteIds || []).includes(row.site_id)) {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Keine Berechtigung' });
+        }
+        const nextStatus = row.quarantine_status === 'integrity_conflict' ? 'integrity_conflict' : 'reviewed';
+        await client.query(
+          `UPDATE time_tracking_quarantine_records
+              SET quarantine_status=$4, reviewed_by=$2, reviewed_at=now(), review_note=$3
+            WHERE id=$1`,
+          [id, req.session.user_id, note, nextStatus]
+        );
+        await client.query(
+          `INSERT INTO time_tracking_quarantine_audit (id,quarantine_id,actor_id,action,detail,created_at)
+           VALUES ($1,$2,$3,'reviewed',$4::jsonb,now())`,
+          [crypto.randomUUID(), id, req.session.user_id, JSON.stringify({ note, siteId: row.site_id, operationId: row.operation_id })]
+        );
+        await client.query('COMMIT');
+        return res.json({ ok: true, id, quarantineStatus: 'reviewed', timeTrackingStatus: 'not_confirmed' });
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw error;
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
   router.get('/sync/pending/:clientId', authedRead, async (req, res, next) => {
     if (!['management', 'admin', 'dispatcher', 'site_lead', 'employee'].includes(req.session.role)) return res.status(403).json({ error: 'Keine Berechtigung' });
     const clientId = safeText(req.params.clientId, 100);
@@ -3671,5 +4137,7 @@ module.exports = {
   lockEmployee,
   verifyDeviceToken,
   encryptSecret,
-  decryptSecret
+  decryptSecret,
+  quarantineTrustStatus,
+  validateQuarantineRecord
 };

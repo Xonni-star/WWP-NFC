@@ -2,6 +2,19 @@
 
 Datum: 27.12.2026 · Branch: `fix/offline-datenverlust-2026-12-27` (Basis `f998759`, main nach Merge PR #7)
 
+## P1.1-Nachtrag (Portierung auf aktuellen `main`)
+
+Datum: 2026-12-28 · Arbeitsbranch: `fix/p1-offline-device-failure-protection-mainline` · Basis: `origin/main` `ee3e200bb7c4e8c7d8e47d7c184add8f7d13b75c` (WWP-NFC).
+
+- Export umfasst jetzt alle offenen/unbestätigten lokalen Datensätze (`pending`, `conflict`, `rejected`, `restored_quarantine`, bestätigte Zeilen ohne gültigen Receipt).
+- Export v2 ist verschlüsselt (AES-256-GCM + PBKDF2-HMAC-SHA256) und manifest-integritätsgeprüft; v1-Import nur nach expliziter Bestätigung.
+- Wiederherstellung importiert als `restored_quarantine` (kein normaler Sync, keine automatische Buchung, keine neue Operation-ID). Kollidierende Payloads bei gleicher Operation-ID werden abgewiesen.
+- Room additiv auf v5 migriert (`originalStatus`, `restoredAt`, `quarantineReceiptJson`, `backupStatus`, Quarantäne-Versuchsmetadaten).
+- Server-Quarantäne: `POST /api/time-tracking/terminal/quarantine/upload` (bestehende ECDSA-Device-Auth/Challenge, separater Pfad). Nur Quarantäne-DB, kein `time_tracking_events`, kein normaler Sync-Receipt, keine Gerätefreischaltung.
+- Gesperrte/widerrufene Geräte können nur Quarantäne hochladen, nicht normal buchen/syncen.
+- Admin-UI: Quarantäne-Liste + Prüfvermerk (rollen-/objektbereichsgeprüft), Export clientseitig.
+- Nicht abgeschlossen / nicht behauptet: echte Hardwaretests, 72h-Offline, reale SAF-Anbieterprüfung, signierter Release, produktive Abnahme.
+
 ## 1. Ursprünglicher Fehler und Ursache
 
 `SyncWorker.doWork()` löschte vor jedem Sync-Lauf:

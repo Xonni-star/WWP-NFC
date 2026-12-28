@@ -139,6 +139,42 @@ class OfflineSchemaMigrationTest {
     }
 
     @Test
+    fun migration4To5PreservesEveryRowAndAddsQuarantineColumns() {
+        val db = open()
+        db.use {
+            seedV3(it)
+            OfflineDatabase.MIGRATION_3_4_SQL.forEach { sql -> it.createStatement().use { st -> st.execute(sql) } }
+            it.createStatement().use { st ->
+                st.executeUpdate("UPDATE pending_operations SET deviceId='dev-1', conflictReason='device_blocked' WHERE operationId='op-konflikt'")
+            }
+            OfflineDatabase.MIGRATION_4_5_SQL.forEach { sql -> it.createStatement().use { st -> st.execute(sql) } }
+
+            val columns = mutableSetOf<String>()
+            it.createStatement().use { st ->
+                st.executeQuery("PRAGMA table_info(pending_operations)").use { rs ->
+                    while (rs.next()) columns += rs.getString("name")
+                }
+            }
+            for (expected in listOf("originalStatus", "restoredAt", "quarantineReceiptJson", "backupStatus", "quarantineLastAttemptAt", "quarantineErrorCode")) {
+                assertTrue("neue Spalte $expected fehlt", expected in columns)
+            }
+            it.createStatement().use { st ->
+                st.executeQuery("SELECT COUNT(*), SUM(CASE WHEN operationId='op-konflikt' AND conflictReason='device_blocked' AND deviceId='dev-1' THEN 1 ELSE 0 END) FROM pending_operations").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(3, rs.getInt(1))
+                    assertEquals(1, rs.getInt(2))
+                }
+                st.executeQuery("SELECT backupStatus, quarantineReceiptJson, restoredAt FROM pending_operations WHERE operationId='op-offen'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("not_backed_up", rs.getString("backupStatus"))
+                    assertNull(rs.getObject("quarantineReceiptJson"))
+                    assertNull(rs.getObject("restoredAt"))
+                }
+            }
+        }
+    }
+
+    @Test
     fun fullMigrationChain1To4PreservesRows() {
         val db = open()
         db.use {
@@ -164,6 +200,59 @@ class OfflineSchemaMigrationTest {
                     assertEquals("op-alt-2", rs.getString("operationId"))
                     assertEquals("confirmed", rs.getString("status"))
                     assertTrue(!rs.next())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun migration5To6AddsServerConfirmationMetadataWithoutChangingStatus() {
+        val db = open()
+        db.use {
+            seedV3(it)
+            (OfflineDatabase.MIGRATION_3_4_SQL + OfflineDatabase.MIGRATION_4_5_SQL).forEach { sql ->
+                it.createStatement().use { st -> st.execute(sql) }
+            }
+            it.createStatement().use { st ->
+                st.executeUpdate("UPDATE pending_operations SET status='pending', serverStatus='not_confirmed', receiptId=NULL WHERE operationId='op-offen'")
+            }
+            OfflineDatabase.MIGRATION_5_6_SQL.forEach { sql -> it.createStatement().use { st -> st.execute(sql) } }
+            it.createStatement().use { st ->
+                st.executeQuery("SELECT status, serverStatus, receiptId, serverConfirmedEventId, serverConfirmedAt FROM pending_operations WHERE operationId='op-offen'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("pending", rs.getString("status"))
+                    assertEquals("not_confirmed", rs.getString("serverStatus"))
+                    assertNull(rs.getObject("receiptId"))
+                    assertNull(rs.getObject("serverConfirmedEventId"))
+                    assertNull(rs.getObject("serverConfirmedAt"))
+                }
+                st.executeQuery("SELECT COUNT(*) FROM pending_operations").use { rs ->
+                    assertTrue(rs.next()); assertEquals(3, rs.getInt(1))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun fullMigrationChain1To6PreservesRows() {
+        val db = open()
+        db.use {
+            it.createStatement().use { st -> st.execute(v1Schema) }
+            val insert = "INSERT INTO pending_operations (operationId, payloadJson, status, createdAt) VALUES (?,?,?,?)"
+            it.prepareStatement(insert).use { st ->
+                st.setString(1, "op-alt-1"); st.setString(2, """{"operationId":"op-alt-1"}"""); st.setString(3, "pending"); st.setLong(4, 500L); st.executeUpdate()
+            }
+            (OfflineDatabase.MIGRATION_1_2_SQL + OfflineDatabase.MIGRATION_2_3_SQL + OfflineDatabase.MIGRATION_3_4_SQL + OfflineDatabase.MIGRATION_4_5_SQL + OfflineDatabase.MIGRATION_5_6_SQL)
+                .forEach { sql -> it.createStatement().use { st -> st.execute(sql) } }
+            it.createStatement().use { st ->
+                st.executeQuery("SELECT operationId,status,backupStatus,quarantineReceiptJson,serverConfirmedEventId,serverConfirmedAt FROM pending_operations WHERE operationId='op-alt-1'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("op-alt-1", rs.getString("operationId"))
+                    assertEquals("pending", rs.getString("status"))
+                    assertEquals("not_backed_up", rs.getString("backupStatus"))
+                    assertNull(rs.getObject("quarantineReceiptJson"))
+                    assertNull(rs.getObject("serverConfirmedEventId"))
+                    assertNull(rs.getObject("serverConfirmedAt"))
                 }
             }
         }

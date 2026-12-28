@@ -188,6 +188,17 @@ class TimeTrackingApi(private val context: Context) {
         return terminalMutation("POST", "/api/time-tracking/terminal/sync/batch", body)
     }
 
+    /**
+     * Backs up already persisted operations only. Uses the same registered
+     * DeviceIdentity, challenge and ECDSA request signing as every terminal
+     * request; a quarantine response is not a time-tracking receipt.
+     */
+    fun uploadQuarantineBatch(records: JSONArray): JSONObject {
+        val body = JSONObject().put("records", records).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/quarantine/upload", body)
+    }
+
+
     // ---- Admin-Ausweis (Karte + PIN) ----
     // Meldet den gescannten Ausweis an: Nur bei einem Admin-Ausweis ist
     // isAdmin=true und das Terminal fragt anschliessend nach der PIN.

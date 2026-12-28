@@ -2,18 +2,21 @@
 
 ## Lokale Speicherung (Android, Room)
 
-Tabelle `pending_operations` (`OfflineDatabase.kt`, Schema-Version 4):
+Tabelle `pending_operations` (`OfflineDatabase.kt`, Schema-Version 5):
 
 | Feld | Zweck |
 |---|---|
 | `operationId` | unveränderliche ID je Scan |
 | `sequenceNo` | fortlaufende Nummer in Scan-Reihenfolge |
 | `payloadJson` | ursprüngliche Anfrage (Ausweis, Zeit, Aktion …) |
-| `status` | `pending`, `confirmed` (nur mit Serverreceipt, wird dann entfernt), `conflict` (zurückgehalten, nie automatisch gesendet), `rejected` (deterministisch abgelehnt, bleibt erhalten) |
+| `status` | `pending`, `confirmed` (nur mit Serverreceipt, wird dann entfernt), `conflict` (zurückgehalten), `rejected` (deterministisch abgelehnt), `restored_quarantine` (wiederhergestellt, nur manuelle Prüfung/Quarantäne, nie normaler Sync) |
 | `errorCode`, `serverResponse`, `conflictReason` | Fehlercode, vollständige Serverantwort, Konflikt-/Ablehnungsgrund |
 | `createdAt`, `lastAttemptAt`, `receiptId` | Nachvollziehbarkeit |
 | `deviceId` | Geräte-ID zum Zeitpunkt der Buchung |
-| `resolvedAt`, `resolvedBy`, `resolutionNote` | dokumentierte manuelle Prüfung (Änderung des Status findet dabei nicht statt) |
+| `resolvedAt`, `resolvedBy`, `resolutionNote` | dokumentierte manuelle Prüfung |
+| `originalStatus`, `restoredAt` | ursprünglicher Status und Wiederherstellungszeitpunkt |
+| `quarantineReceiptJson`, `backupStatus` | Quarantäne-Receipt / lokaler Sicherungsstatus (Quarantäne-Receipt ist keine Arbeitszeitbestätigung) |
+| `quarantineLastAttemptAt`, `quarantineErrorCode` | letzter Quarantäne-Übertragungsversuch |
 
 Die Datenbank liegt im privaten App-Speicher; sie ist über `allowBackup=false`
 von Geräte-Backups ausgeschlossen.
@@ -94,31 +97,19 @@ sendbar.
 
 ## Export, Integritätsprüfung und Wiederherstellung
 
-`SyncQueue.exportConflicts` schreibt `wwp-offline-konflikte-<zeit>.json` unter
-`Android/data/<paket>/files/Documents/konflikt-export/` und öffnet zusätzlich
-den Teilen-Dialog (JSON als Text). Der Export löscht **nichts** in der Warteschlange.
+`SyncQueue.exportConflicts` exportiert **alle offenen/unbestätigten lokalen Datensätze** (`pending`, `conflict`, `rejected`, `restored_quarantine` sowie bestätigte Zeilen ohne gültigen Server-Receipt) als verschlüsselte Datei (`.wwpnfc`). Der Export löscht **nichts** in der Warteschlange.
 
-Format `wwp-offline-conflict-export-v1`:
+Aktuelles Format: `wwp-offline-conflict-export-v2` (AES-256-GCM, PBKDF2-HMAC-SHA256, SHA-256-Manifest über Metadaten + Einträge). Das Wiederherstellungsgeheimnis wird nicht in der Datei gespeichert.
 
-```json
-{ "format": "wwp-offline-conflict-export-v1", "exportedAt": 1798…, "deviceId": "…",
-  "count": 2, "integrity": { "algorithm": "SHA-256", "scope": "entries", "sha256": "…" },
-  "entries": [ { "operationId", "payloadJson", "status", "createdAt", "lastAttemptAt",
-                 "errorCode", "deviceStatus", "serverStatus", "receiptId", "sequenceNo",
-                 "serverResponse", "deviceId", "conflictReason", "resolvedAt",
-                 "resolvedBy", "resolutionNote" } ] }
-```
+Legacy-Import: `wwp-offline-conflict-export-v1` (unverschlüsselt, nur Eintrags-Hash) wird nur nach expliziter Bestätigung und Integritätsprüfung importiert.
 
-- `integrity.sha256` = SHA-256 über die kanonische Serialisierung von `entries`
-  (feste Schlüsselreihenfolge, kompakt) – `ConflictExport.verify` rechnet sie nach,
-  prüft `count` und lehnt manipulierte/defekte Exporte ab.
-- Wiederherstellung (Gerätewechsel/Neuinstallation): `ConflictExport.restore`
-  übernimmt nur offene Status (`pending`, `conflict`, `rejected`), behält
-  `operationId`, `sequenceNo`, Zeitpunkte und Gründe, legt **nie** einen
-  bestätigten Eintrag an, macht aus Konflikten/Ablehnungen **kein** `pending`
-  und überspringt vorhandene Operation-IDs (keine Dubletten; eine bereits
-  bestätigte Buchung wird nicht neu angelegt – der Server dedupliziert zusätzlich
-  über die Operation-ID).
+Wiederherstellung: Import prüft Verschlüsselung/Integrität, Pflichtfelder, Anzahl, Operation-ID/Device-Zuordnung und lehnt abweichende Payloads für dieselbe Operation-ID ab. Importierte Datensätze werden als `restored_quarantine` gespeichert (nicht sendbar im normalen Sync, keine automatische Buchung, keine neue Operation-ID). Bereits serverbestätigte Operationen werden erkannt und nicht neu angelegt.
+
+## Zentrale Quarantäne (Server)
+
+Separater Endpoint `POST /api/time-tracking/terminal/quarantine/upload` (ECDSA-Device-Challenge wie normale Terminalanfragen, eigener Zielpfad). Er speichert ausschließlich in `time_tracking_quarantine_*`-Tabellen. **Keine** Inserts in `time_tracking_events`, **keine** normalen Sync-Receipts, **keine** Gerätefreischaltung/-aktivierung. Antwort ist eine Quarantäne-Speicherbestätigung, keine Arbeitszeitbestätigung.
+
+Gesperrte/widerrufene Geräte dürfen nur diesen Quarantänepfad nutzen; normale Buchungs-/Sync-Endpunkte bleiben gesperrt. Gleiche Operation-ID + gleicher Payload-Hash = idempotent. Gleicher Operation-ID + abweichender Hash = Integritätskonflikt, kein Überschreiben.
 
 ## Speicherwächter
 

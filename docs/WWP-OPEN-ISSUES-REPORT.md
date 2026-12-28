@@ -20,3 +20,9 @@ Grund und naechstem Nachweis. Ergänzend zu `docs/OPEN_ISSUES_AND_RISKS.md`.
 
 Behoben: automatische 7-Tage-Loeschung von Konflikten/Ablehnungen in der Android-Offline-Warteschlange (P1 Datenverlust). Details: `docs/WWP-P1-OFFLINE-DATENVERLUST-BERICHT.md`.
 Weiterhin offen (unveraendert): kein automatischer Server-Quarantaene-Upload (Export ist der dokumentierte, autorisierte Uebergabeweg an die Verwaltung); Instrumentationstests auf Emulator/Geraet nicht ausgefuehrt; 72-h-Hardwaretest; manuelle Bearbeitung im Terminal = Pruefvermerk/Korrektur als neue Operation (kein Inline-Editor fuer Buchungsdaten).
+
+## P1.1-Nachtrag (2026-12-28, `fix/p1-offline-device-failure-protection-mainline`, Basis `ee3e200bb7c4e8c7d8e47d7c184add8f7d13b75c`)
+
+- Umgesetzt (Code): vollständiger Export offener/unbestätigter Zustände, verschlüsselter Export v2 + Legacy-v1-Import mit Warnung, Restore als `restored_quarantine`, Room v4→v5, separater Server-Quarantäneendpoint mit bestehender ECDSA-Auth, Quarantäne-DB (Migration 019), Admin-Quarantäneansicht/Prüfvermerk.
+- Offen: echte Android-Geräte-/Keystore-/NFC-Tests, 72h-Offline, SAF-Persistenz über reale Anbieter/Kiosk-Policy, signierter Release, Docker/Browser-Integration nicht vollständig ausgeführt, CI-Lauf ausstehend.
+- Nicht behauptet: produktive Abnahme; keine Produktivänderungen.
