@@ -75,6 +75,12 @@ app.use(helmet({
   },
   crossOriginEmbedderPolicy: false
 }));
+// /api/state uebertraegt den kompletten State; dieser ist deutlich groesser als
+// die uebrigen JSON-Endpunkte. 2 MiB hier, die uebrigen bleiben bei 512 KiB.
+app.use('/api/state', express.json({
+  limit: '2mb',
+  verify: (req, _res, buffer) => { req.rawBody = Buffer.from(buffer); }
+}));
 app.use(express.json({
   limit: '512kb',
   verify: (req, _res, buffer) => { req.rawBody = Buffer.from(buffer); }
@@ -679,6 +685,12 @@ app.use('/api/wachbuch', createWachbuchRouter({
 app.use(express.static(PUBLIC_DIR, { dotfiles: 'deny', index: 'index.html', maxAge: 0, etag: true, setHeaders: (res, filePath) => { if (/\.(html|js|css)$/.test(filePath)) res.setHeader('Cache-Control', 'no-store'); } }));
 app.get(/.*/, (_req, res) => res.sendFile('index.html', { root: PUBLIC_DIR }));
 app.use((err, _req, res, _next) => {
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Der Datensatz ist zu groß. Die Änderung wurde nicht gespeichert; bitte den Administrator kontaktieren oder die Datenmenge reduzieren.' });
+  }
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Ungültiger JSON-Body.' });
+  }
   console.error(err);
   res.status(500).json({ error: 'Interner Fehler' });
 });

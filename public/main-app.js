@@ -86,6 +86,7 @@
         const res=await fetch('/api/state',{method:'PATCH',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({version:appVersion,state})});
         if(res.status===409){toast('Der Stand wurde zwischenzeitlich geändert. Bitte Seite neu laden.',true);return;}
         if(res.status===401){location.href='/';return;}
+        if(res.status===413){const data=await res.json().catch(()=>({}));toast(data.error||'Der Datensatz ist zu groß. Die Änderung wurde nicht gespeichert.',true);return;}
         if(!res.ok){const data=await res.json().catch(()=>({}));toast(data.error||'Speichern fehlgeschlagen.',true);return;}
         const data=(await readJson(res));appVersion=data.version;
       }catch(_){toast('Server nicht erreichbar. Änderungen nicht gespeichert.',true);}

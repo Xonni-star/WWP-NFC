@@ -15,6 +15,7 @@ const groups = [
   ['login', require('./login.test')],
   ['navigation', require('./navigation.test')],
   ['roles', require('./roles.test')],
+  ['state-size', require('./state-size.test')],
   ['responsive', require('./responsive.test')],
   ['views', require('./views.test')],
   ['absence-persistence', require('./absence-persistence.test')],
