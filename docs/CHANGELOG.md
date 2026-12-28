@@ -56,6 +56,7 @@ umgesetzt und geprüft wurden.
 - Restrisiken: Voll-Lauf der Browser-Suite nach Fix **229/229 bestanden**; Android **44/44** mit Debug-APK; Docker-Integration **29/29 Checks OK**, alle Flow-Phasen BESTANDEN, Exit 0. Instrumentierte Android-Tests brauchen ein Gerät/Emulator; der 72-Stunden-Hardware-/Offline-Test bleibt ausstehend; TOTP-Lockout/Replay nicht als eigener E2E-Test; CI-Setup für PostgreSQL 14 auf `GRANT` + `ALTER ROLE ... NOINHERIT` korrigiert.
 
 ### Unreleased
+- Stammdienste übernehmen: Der Übernahme-Vorgang wartet jetzt auf den erfolgreichen `PATCH /api/state` und rollt neu angelegte Schichten bei Fehler, 409 oder 413 zurück. Vorher konnte ein Neuladen vor dem debounced Save die Änderung verloren haben. Dazu der Regressionstest `tests/browser/standard-shifts-persistence.test.js` (Reload, langsamer Save, fehlgeschlagener Save); `main-app.js` von v16 auf v17 erhöht.
 - DMS/Oberfläche: `main-app.js` von v11 auf v12 erhöht, um eine im Browser gecachte/alte JS-Version zu ersetzen. Die aktuelle Datei spricht `/apleona/api/...` an; der Server antwortet auf `/apleona/api/dms/documents` mit 200. Nach dem Laden neu laden (Strg+F5 / Cmd+Shift+R), damit die neue Version verwendet wird.
 
 ### Online-Wachbuch (Phase 2)
