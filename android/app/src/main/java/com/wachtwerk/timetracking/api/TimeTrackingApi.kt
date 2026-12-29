@@ -188,6 +188,19 @@ class TimeTrackingApi(private val context: Context) {
         return terminalMutation("POST", "/api/time-tracking/terminal/sync/batch", body)
     }
 
+    /**
+     * Sichert bereits persistierte Operationen in die separate Server-Quarantäne.
+     *
+     * Nutzt denselben angemeldeten Geräteschlüssel, dieselbe Challenge und die
+     * gleiche ECDSA-Signierung wie jeder andere Terminalaufruf. Ein Quarantä-
+     * ne-Receipt ist KEINE Arbeitszeitbestätigung und erzeugt keine normale
+     * Buchung.
+     */
+    fun uploadQuarantineBatch(records: JSONArray): JSONObject {
+        val body = JSONObject().put("records", records).toString()
+        return terminalMutation("POST", "/api/time-tracking/terminal/quarantine/upload", body)
+    }
+
     // ---- Admin-Ausweis (Karte + PIN) ----
     // Meldet den gescannten Ausweis an: Nur bei einem Admin-Ausweis ist
     // isAdmin=true und das Terminal fragt anschliessend nach der PIN.

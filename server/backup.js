@@ -27,6 +27,7 @@ const crypto = require('crypto');
 const BACKUP_DIR = process.env.BACKUP_DIR || path.join(__dirname, '..', 'backups');
 const RETENTION_DAYS = Number(process.env.BACKUP_RETENTION_DAYS || 7);
 const FORMAT = 'wwp-db-backup-v1';
+const { GENESIS_HASH, verifyQuarantineAuditChain } = require('./time-tracking/quarantine');
 // Obergrenze fuer die ENTPACKTE Groesse eines Backups (Schutz vor
 // gzip-Bomben: eine kleine komprimierte Datei kann entpackt sehr gross werden).
 // Standard 1024 MB, ueber BACKUP_MAX_UNCOMPRESSED_MB anpassbar; 0/ungueltig
@@ -575,7 +576,12 @@ const APPEND_ONLY_TABLES = [
   'wachbuch_audit',
   'wachbuch_entry_revisions',
   'wachbuch_attachments',
-  'wachbuch_assignment_changes'
+  'wachbuch_assignment_changes',
+  // Migration 019: die Quarantaene-Audit-Kette ist ebenfalls append-only.
+  // Ein Restore/Recovery duerft sie nicht blockieren, normale Anwendungspfade
+  // bleiben aber von UPDATE/DELETE/TRUNCATE ausgeschlossen (Trigger waehrend
+  // der Restore-Transaktion ausgesetzt, danach wieder aktiviert + Kette geprueft).
+  'time_tracking_quarantine_audit'
 ];
 
 async function setAppendOnlyTriggersEnabled(client, enabled) {
@@ -586,6 +592,28 @@ async function setAppendOnlyTriggersEnabled(client, enabled) {
       `ALTER TABLE public.${table} ${enabled ? 'ENABLE' : 'DISABLE'} TRIGGER USER`
     );
   }
+}
+
+// Nach dem Restore, bevor committet wird: die Quarantaene-Audit-Kette muss
+// vollstaendig und zum gesicherten Anchor passen. Ein beschaegtes Backup
+// (fehlende/veroffentlichte Zeile, abgegangene Kette, anderer Anchor) wird
+// abgelehnt - die Transaktion rollt zurueck, nichts wurde geaendert.
+async function verifyRestoredQuarantineAudit(client) {
+  const auditTable = await client.query("SELECT to_regclass('public.time_tracking_quarantine_audit') AS oid");
+  if (!auditTable.rows[0]?.oid) return; // Installation ohne Quarantaene
+  const chainTable = await client.query("SELECT to_regclass('public.time_tracking_quarantine_audit_chain') AS oid");
+  const rows = (await client.query(
+    'SELECT id, quarantine_id, actor_id, actor_role, action, result, detail, detail_sha256, prev_hash, entry_hash, hash_algorithm, created_at FROM time_tracking_quarantine_audit ORDER BY seq'
+  )).rows;
+  if (rows.length === 0) {
+    if (!chainTable.rows[0]?.oid) return;
+    const chain = (await client.query('SELECT last_hash FROM time_tracking_quarantine_audit_chain WHERE id = true')).rows[0];
+    if (chain?.last_hash !== GENESIS_HASH) throw new Error('Quarantaene-Audit: Kette ist leer, der Anchor weicht vom Genesis-Hash ab');
+    return;
+  }
+  if (!chainTable.rows[0]?.oid) throw new Error('Quarantaene-Audit: Kettentabelle fehlt');
+  const chain = (await client.query('SELECT last_hash FROM time_tracking_quarantine_audit_chain WHERE id = true')).rows[0];
+  verifyQuarantineAuditChain(rows, { finalHash: chain?.last_hash || null });
 }
 
 async function acquireRestoreLock(client) {
@@ -833,9 +861,10 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
       if (toClear.length) {
         await guarded('TRUNCATE', `TRUNCATE ${toClear.map((t) => `public."${t}"`).join(', ')} RESTART IDENTITY CASCADE`);
       }
-      // Ab hier sind die Insert-Daten dauerhaft gesetzt; die Append-only-
-      // Trigger werden wieder aktiviert (Verhindern von späterem UPDATE/DELETE).
-      await setAppendOnlyTriggersEnabled(client, true);
+      // Ab hier sind alle Insert-Daten gesetzt. Die Append-only-Trigger
+      // bleiben bis zum Ende der Transaktion ausgesetzt (die Kette wird im
+      // selben Durchlauf wiederhergestellt), danach werden sie aktiviert und
+      // die Kette geprueft - erst dann darf committet werden.
       // Reihenfolge nach Fremdschluesseln: eine Tabelle erst einfuegen, wenn die
       // Tabellen, auf die sie verweist, schon gefuellt sind.
       const dependencies = (await client.query(
@@ -851,6 +880,14 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
         if (!ready.length) { insertOrder.push(...remaining); break; } // Zyklus: Rest in beliebiger Reihenfolge
         for (const t of ready) { insertOrder.push(t); remaining.splice(remaining.indexOf(t), 1); }
       }
+      // Identitaetsspalten (GENERATED ALWAYS AS IDENTITY) im Backup explizit
+      // ueberschreiben: sonst schlaegt der Insert mit
+      // "cannot insert a non-DEFAULT value into column seq" fehl (z. B.
+      // time_tracking_quarantine_audit.seq), obwohl die Werte im Dump
+      // stichhaltig sind und die Kette deren Reihenfolge braucht.
+      const identityTables = new Set((await client.query(
+        "SELECT table_name FROM information_schema.columns WHERE table_schema='public' AND is_identity='YES'"
+      )).rows.map((r) => r.table_name));
       for (const table of insertOrder) {
         const entry = dump.tables[table];
         const types = entry.columns || {};
@@ -863,11 +900,15 @@ async function restoreBackup(pool, dump, { createSafetyBackup = true, __testCras
               ? `$${i + 1}::${type}` : `$${i + 1}`;
           }).join(',');
           await guarded(`${table} (id ${row.id ?? row.operation_id ?? '?'})`,
-            `INSERT INTO public."${table}" (${columns.map((c) => `"${c}"`).join(',')}) VALUES (${placeholders})`,
+            `INSERT INTO public."${table}" (${columns.map((c) => `"${c}"`).join(',')})${identityTables.has(table) ? ' OVERRIDING SYSTEM VALUE' : ''} VALUES (${placeholders})`,
             columns.map((c) => row[c]));
           restored += 1;
         }
       }
+      // Append-only-Trigger wieder aktivieren (Verhindern von späterem
+      // UPDATE/DELETE/TRUNCATE) und die Quarantaene-Audit-Kette pruefen.
+      await setAppendOnlyTriggersEnabled(client, true);
+      await verifyRestoredQuarantineAudit(client);
       // Sequence-Werte nachziehen, sonst kollidieren neue Datensaetze mit alten IDs.
       // Zielgerichtet: nur tatsaechliche Serial-/Identity-Spalten mit passender
       // Sequenz UND numerischem Typ werden gesetzt. Tabellen ohne id/Sequenz

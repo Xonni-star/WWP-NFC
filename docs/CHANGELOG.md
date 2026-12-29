@@ -5,6 +5,14 @@ umgesetzt und geprüft wurden.
 
 ## Dezember 2026
 
+### P1.1 Quarantäne-Hardening (29.12.2026, Branch fix/p1.1-quarantine-hardening-mainline)
+- Android: Quarantäne-Upload/Idempotenz/Antwortvalidierung, Export v2 (AES-256-GCM/PBKDF2 310000/Salt/IV/AAD/manifest-Hash), Import-/Recovery auf Ersatzgerät, Room 4→5→6, kein Auto-Buchung; 120/120 Unit-Tests, Build/APK grün.
+- Backend: Migration 019 (Records/Conflicts/Audit/Hashkette/Anchor, append-only), Quarantäne-Upload/Review/Entscheidungen/Export/Import, Gerätesignatur/Status-Logik, Restore/Kettenprüfung; 27/27 fokussiert, 428/428 vollständig (Fixer-Lauf).
+- Browser: Quarantäne-UI mit Liste/Detail/Entscheidungen/Export, Scope/Rollen/Pflichtbegründung/403, verschlüsselter Export/Tamper/Cache; 10/10 UI, 243/243 Vollsuite.
+- Fixes B1–B4: Coverage-ID/State-Save, DMS-Restore/Append-only-Trigger/Kettenprüfung, Employee-PATCH-403, NFC-Test-Reload.
+- Berichte: `docs/P1.1-PHASENBERICHT-02-HARDENING.md`, `docs/DATABASE.md`, `docs/CHANGELOG.md`; Backup `backup_2026-12-29_07-38-55` (Exit 0, Prüfungen OK); Zweitkopie nicht konfiguriert.
+- Status: P1.1 im automatierten Prüfmaßstab bestanden; Real-Gerät/ADB/Externe-Anker/Offsite/.de-Deploy/Login/CI/PR offen/dokumentiert. `.com` unangetastet, kein Merge/Produktionsfreigabe.
+
 ### DMS: Eigenfreigabe der Geschäftsführung (27.12.2026, Branch fix/dms-eigenfreigabe-geschaeftsfuehrung)
 - Geschäftsführung (`management`) darf eigene Dokumente selbst freigeben – über Oberfläche und API; alle anderen Rollen bleiben von der Eigenentscheidung ausgeschlossen (403).
 - Protokollierung: `dms_approvals.decided_role`/`approval_kind` (`self`/`foreign`, Migration 018) und vollständiges Audit-Detail (Dokument-ID, Version, Benutzer, Rolle, Zeitpunkt, Status, Art).

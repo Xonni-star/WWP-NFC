@@ -812,8 +812,220 @@
     </section>`;
   }
 
-  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,dms,wachbuch:window.wachbuchView||dashboard,'time-tracking':timeTracking};
-    const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan',sites:'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung',dms:'Dokumente',wachbuch:'Online-Wachbuch'};
+  // ---------- Quarantäne-Verwaltung (P1.1) ----------
+  // Der Server ist die einzige Quelle von Berechtigungen, Zuständen und
+  // Übergängen. Diese Ansicht ruft ausschließlich die Quarantäne-Endpunkte
+  // auf und erzeugt niemals selbst eine normale Buchung. "Freigeben" heisst
+  // nur "fuer manuelle Weiterbearbeitung freigegeben".
+  const QUARANTINE_STATUS_LABELS = {
+    received: ['gray', 'Empfangen'],
+    validated: ['blue', 'Validiert'],
+    in_review: ['orange', 'In Prüfung'],
+    approved_for_manual_processing: ['green', 'Freigegeben zur manuellen Weiterbearbeitung'],
+    rejected: ['red', 'Abgelehnt'],
+    integrity_conflict: ['red', 'Integritätskonflikt'],
+    completed: ['green', 'Verarbeitung abgeschlossen'],
+    failed: ['orange', 'Verarbeitung fehlgeschlagen']
+  };
+  const QUARANTINE_ACTIONS = {
+    received: ['start_review'],
+    validated: ['start_review'],
+    in_review: ['approve', 'reject'],
+    integrity_conflict: ['reject'],
+    approved_for_manual_processing: ['complete', 'fail'],
+    rejected: [],
+    completed: [],
+    failed: []
+  };
+  const QUARANTINE_ACTION_LABELS = { start_review: 'Prüfung starten', approve: 'Freigeben', reject: 'Ablehnen', complete: 'Abschließen', fail: 'Fehlgeschlagen markieren' };
+  const QUARANTINE_CONFIRM = {
+    reject: 'Möchten Sie diesen Datensatz ablehnen? Die Begründung wird mit Audit-Eintrag gespeichert.',
+    fail: 'Möchten Sie die Verarbeitung als fehlgeschlagen markieren? Dieser Schritt ist nicht rückgängig zu machen.'
+  };
+  const quarantineState = { data: null, loading: false, error: null };
+
+  function quarantineStatusPill(status) {
+    const [color, label] = QUARANTINE_STATUS_LABELS[status] || ['gray', safe(status || 'Unbekannt')];
+    return pill(label, color);
+  }
+  function quarantineRoleCanDecide() { return ['management', 'admin', 'dispatcher', 'site_lead'].includes(currentRole()); }
+  function quarantineActionsFor(record) { return quarantineRoleCanDecide() ? (QUARANTINE_ACTIONS[record.quarantineStatus] || []) : []; }
+  function quarantineDecisionModal(record, decision) {
+    const actions = quarantineActionsFor(record);
+    if (!actions.includes(decision)) { toast('Diese Aktion ist im aktuellen Zustand nicht erlaubt.', true); return; }
+    const conflict = (record.integrityConflicts || []).length;
+    const conflictNote = conflict
+      ? `<div class="validation-box critical"><b>Integritätskonflikt (${conflict}):</b> Der eingehende Payload weicht vom bereits gespeicherten Inhalt ab. Freigabe ist hier nicht möglich – nur Ablehnung.</div>`
+      : '';
+    const payload = JSON.stringify(record.originalPayload || {}, null, 2);
+    showInfoModal(`Quarantäne prüfen · ${safe(record.operationId)}`,
+      `<div class="form-grid">
+        <div class="form-field wide"><div class="validation-box"><b>Datensatz:</b> ${safe(record.operationId)} · ${safe(record.deviceName || record.deviceId)} · ${safe(siteLabel(record.siteId))} · Seq. ${safe(record.sequenceNo)}<br><b>Originalstatus:</b> ${safe(record.originalStatus)} · <b>Gerätestatus:</b> ${safe(record.deviceSecurityStatus)} · <b>Vertrauensstatus:</b> ${safe(record.trustStatus)}<br><b>Empfangen:</b> ${fmtChangeTime(record.receivedAt)} · <b>Payload-SHA-256:</b> ${safe(record.payloadSha256)}</div></div>
+        ${conflictNote}
+        <div class="form-field wide"><label>Originaldaten (Payload)</label><pre class="quarantine-payload">${safe(payload)}</pre></div>
+        <div class="form-field wide"><label for="quarantine-reason">Begründung * <small>(mindestens 10 Zeichen, Pflicht)</small></label><textarea id="quarantine-reason" name="reason" required minlength="10" maxlength="2000" placeholder="z. B. Inhalt, Zeitstempel und Gerätekorrelation geprüft – freigegeben fuer manuelle Weiterbearbeitung"></textarea></div>
+        <div class="form-field wide"><div class="form-help">Die Entscheidung wird serverseitig geprüft (Rolle, Objektbereich, zulässiger Zustand) und mit Benutzer, Rolle, Zeitpunkt, Datensatz, Ergebnis und Begründung im Audit gespeichert. Die Freigabe erzeugt keine normale Zeitbuchung und keinen normalen Sync-Receipt.</div></div>
+      </div>`,
+      'Schließen',
+      `<button type="button" class="btn" data-action="close-modal">Abbrechen</button>${actions.map((a) => `<button type="button" class="btn ${a === 'reject' || a === 'fail' ? 'btn-danger-outline' : 'btn-primary'}" data-action="quarantine-submit-decision" data-decision="${a}" data-id="${safe(record.id)}">${safe(QUARANTINE_ACTION_LABELS[a] || a)}</button>`).join('')}`);
+  }
+  async function openQuarantineDetail(id) {
+    try {
+      const res = await fetch(`/api/time-tracking/quarantine/${encodeURIComponent(id)}`);
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(data.error || 'Datensatz nicht gefunden oder nicht berechtigt');
+      const actions = quarantineActionsFor(data.record);
+      if (!actions.length) {
+        const payload = JSON.stringify(data.record.originalPayload || {}, null, 2);
+        showInfoModal(`Quarantäne-Datensatz · ${safe(data.record.operationId)}`,
+          `<div class="form-grid"><div class="form-field wide"><div class="validation-box"><b>Zustand:</b> ${safe(data.record.quarantineStatus)} · <b>Originalstatus:</b> ${safe(data.record.originalStatus)}<br><b>Gerät:</b> ${safe(data.record.deviceName || data.record.deviceId)} · <b>Objekt:</b> ${safe(siteLabel(data.record.siteId))} · Seq. ${safe(data.record.sequenceNo)}<br><b>Empfangen:</b> ${fmtChangeTime(data.record.receivedAt)}</div></div>
+          <div class="form-field wide"><label>Originaldaten (Payload)</label><pre class="quarantine-payload" style="white-space:pre-wrap;max-height:240px;overflow:auto;font-size:10px;margin:0">${safe(payload)}</pre></div>
+          <div class="form-field wide"><div class="form-help">Dieser Datensatz ist in einem Zustand ohne weitere Entscheidung. Ein erneuter Entscheidungsweg ist serverseitig nicht zulässig; es wird keine normale Buchung automatisch erzeugt.</div></div>
+        </div>`, 'Schließen', '<button type="button" class="btn btn-primary" data-action="close-modal">Schließen</button>');
+        return;
+      }
+      quarantineDecisionModal(data.record, actions[0]);
+    } catch (err) {
+      toast(err.message || 'Datensatz konnte nicht geladen werden', true);
+    }
+  }
+  function quarantine() {
+    if (quarantineState.loading && !quarantineState.data) return '<div class="panel"><div class="empty-state">Quarantäne wird geladen …</div></div>';
+    if (quarantineState.error) return `<div class="notice-strip critical"><b>Quarantäne nicht verfügbar.</b> ${safe(quarantineState.error)}</div>`;
+    const data = quarantineState.data || { records: [], scope: { full: true } };
+    const records = data.records || [];
+    const open = records.filter((r) => ['received', 'validated', 'in_review'].includes(r.quarantineStatus)).length;
+    const approved = records.filter((r) => r.quarantineStatus === 'approved_for_manual_processing').length;
+    const rejected = records.filter((r) => r.quarantineStatus === 'rejected').length;
+    const conflicts = records.filter((r) => r.quarantineStatus === 'integrity_conflict' || (r.integrityConflicts || []).length > 0).length;
+    const scopeNote = data.scope && !data.scope.full
+      ? `<div class="notice-strip"><b>Objektbereich:</b> Sichtbar und bearbeitbar sind nur die Objekte ${safe((data.scope.siteIds || []).map(siteLabel).join(', ') || 'keines')}. Fremde Datensätze werden nicht angezeigt.</div>`
+      : '';
+    const rows = records.map((r) => {
+      const actions = quarantineActionsFor(r);
+      return `<tr data-quarantine-id="${safe(r.id)}" data-operation-id="${safe(r.operationId)}">
+        <td><b>${safe(r.operationId)}</b><br><span class="subheading">Seq. ${safe(r.sequenceNo)} · empfangen ${fmtChangeTime(r.receivedAt)}</span></td>
+        <td>${safe(r.deviceName || r.deviceId)}<br><span class="subheading">${safe(r.deviceId)}</span></td>
+        <td>${safe(siteLabel(r.siteId))}</td>
+        <td>${safe(r.originalStatus)}<br><span class="subheading">${safe(r.trustStatus)}</span></td>
+        <td>${quarantineStatusPill(r.quarantineStatus)}${conflicts && (r.integrityConflicts || []).length ? `<br><span class="pill pill-red">Konflikt</span>` : ''}</td>
+        <td>${r.reviewedBy ? `${safe(r.reviewedBy)}<br><span class="subheading">${safe(r.decisionAction || '–')} · ${fmtChangeTime(r.decidedAt || r.reviewedAt)}</span>` : '<span class="subheading">–</span>'}</td>
+        <td>${actions.length ? actions.map((a) => `<button type="button" class="btn btn-sm ${a === 'reject' || a === 'fail' ? 'btn-danger-outline' : ''}" data-action="quarantine-open-decision" data-decision="${a}" data-id="${safe(r.id)}">${safe(QUARANTINE_ACTION_LABELS[a] || a)}</button>`).join(' ') : '<span class="subheading">–</span>'} <button type="button" class="btn btn-sm" data-action="quarantine-detail" data-id="${safe(r.id)}">Details</button></td>
+      </tr>`;
+    }).join('');
+    return pageTitle('Quarantäne', 'Quarantäne prüfen und freigeben', 'Offline-Buchungen aus gesperrten oder offline gesicherten Geräten. Eine Freigabe bedeutet nur „für manuelle Weiterbearbeitung freigegeben“ – es wird keine normale Buchung automatisch erzeugt.',
+      `<button type="button" class="btn btn-primary" data-action="quarantine-export">🔒 Verschlüsselten Export</button>`)
+      + scopeNote
+      + `<div class="stats-grid">${stat('Offen / in Prüfung', open, 'Warten auf Prüfung oder Entscheidung', '⏳', 'orange')}${stat('Freigegeben', approved, 'Für manuelle Weiterbearbeitung', '✅', 'green')}${stat('Abgelehnt', rejected, 'Ohne automatische Buchung', '✕', 'red')}${stat('Konflikte', conflicts, 'Integritätsabweichungen', '⚠', 'orange')}</div>`
+      + `<div class="panel"><div class="panel-head"><h2>Quarantäne-Datensätze</h2><p>Zustände: Empfangen, Validiert, In Prüfung, Freigegeben, Abgelehnt, Integritätskonflikt, abgeschlossen/fehlgeschlagen.</p><button type="button" class="btn btn-sm" data-action="quarantine-refresh">Aktualisieren</button></div><div class="table-panel"><div class="data-table-wrap"><table class="mini-table"><thead><tr><th>Operation / Zeit</th><th>Gerät</th><th>Objekt</th><th>Original</th><th>Zustand</th><th>Entscheidung</th><th>Aktion</th></tr></thead><tbody>${rows || '<tr><td colspan="7"><div class="empty-state">Keine Quarantänedatensätze im Objektbereich.</div></td></tr>'}</tbody></table></div></div></div>`;
+  }
+  async function loadQuarantine() {
+    if (quarantineState.loading) return quarantineState.data;
+    quarantineState.loading = true;
+    try {
+      const res = await fetch('/api/time-tracking/quarantine');
+      const data = await readJson(res);
+      if (!res.ok) throw new Error(data.error || 'Quarantäne konnte nicht geladen werden');
+      quarantineState.data = data;
+      quarantineState.error = null;
+    } catch (err) {
+      quarantineState.error = err.message || 'Quarantäne konnte nicht geladen werden';
+      if (!quarantineState.data) quarantineState.data = { records: [], scope: { full: true } };
+    } finally {
+      quarantineState.loading = false;
+    }
+    return quarantineState.data;
+  }
+  function ensureQuarantineNav() {
+    const nav = document.querySelector('nav.nav');
+    if (!nav || nav.querySelector('.nav-item[data-view="quarantine"]')) return;
+    const caption = document.createElement('div');
+    caption.className = 'nav-caption nav-staff-only';
+    caption.textContent = 'SICHERHEIT';
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'nav-item nav-staff-only';
+    item.dataset.view = 'quarantine';
+    item.innerHTML = '<span>🔒</span> Quarantäne';
+    nav.append(caption, item);
+  }
+  async function exportQuarantineEncrypted(password, confirmPassword) {
+    const res = await fetch('/api/time-tracking/quarantine/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify({ password, confirmPassword })
+    });
+    const data = await readJson(res);
+    if (!res.ok) throw new Error(data.error || 'Export fehlgeschlagen');
+    const cacheControl = (res.headers.get('cache-control') || '').toLowerCase();
+    if (!cacheControl.includes('no-store')) throw new Error('Die Exportantwort ist nicht no-store ausgelegt – der Download wurde abgebrochen.');
+    const envelope = data.envelope;
+    if (!envelope || envelope.format !== 'wwp-quarantine-export-encrypted-v2') throw new Error('Exportformat ist nicht unterstützt');
+    // Clientseitige Integritätsprüfung mit demselben Passwort
+    // (PBKDF2-SHA256 310000, AES-256-GCM, AAD = kanonische Metadaten).
+    const records = await decryptQuarantineExportBrowser(envelope, password);
+    // Wird ausschließlich die verschlüsselte Datei heruntergeladen. Die
+    // entschlüsselten Datensätze bleiben im Arbeitsspeicher und werden
+    // nicht als Datei erzeugt.
+    const blob = new Blob([JSON.stringify(envelope)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `quarantine-export-${data.exportId}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return { recordCount: records.length, exportId: data.exportId };
+  }
+  const b64ToBytes = (value) => Uint8Array.from(atob(String(value)), (c) => c.charCodeAt(0));
+  const canonicalJson = (value) => {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  };
+  async function decryptQuarantineExportBrowser(envelope, password) {
+    if (!window.crypto || !window.crypto.subtle) throw new Error('Dieser Browser unterstützt keine kryptografische Verarbeitung.');
+    if (envelope.version !== 2 || envelope.kdf !== 'PBKDF2-SHA256' || envelope.iterations !== 310000 || envelope.cipher !== 'AES-256-GCM') {
+      throw new Error('Exportparameter sind nicht unterstützt');
+    }
+    if (typeof password !== 'string' || password.length < 12) throw new Error('Passwort fehlt oder ist zu kurz');
+    try {
+      const baseKey = await window.crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(password),
+        'PBKDF2',
+        false,
+        ['deriveKey']
+      );
+      const key = await window.crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: b64ToBytes(envelope.salt), iterations: 310000, hash: 'SHA-256' },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        ['decrypt']
+      );
+      const plaintext = await window.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64ToBytes(envelope.iv), additionalData: new TextEncoder().encode(canonicalJson(envelope.aad)) },
+        key,
+        concatBytes(b64ToBytes(envelope.ciphertext), b64ToBytes(envelope.tag))
+      );
+      const records = JSON.parse(new TextDecoder().decode(plaintext));
+      if (!Array.isArray(records) || records.length !== envelope.aad.recordCount) throw new Error('Export ist manipuliert');
+      return records;
+    } catch (error) {
+      if (error && error.status) throw error;
+      throw new Error('Export ist manipuliert oder das Passwort ist falsch');
+    }
+  }
+  const concatBytes = (a, b) => {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
+  };
+    const titles={dashboard:'Überblick',schedule:'Dienstplanung',employees:'Mitarbeiter',users:'Benutzer & Rechte',absences:'Abwesenheiten',me:'Mein Dienstplan',sites:'Kunden & Objekte',reports:'Berichte',legal:'Rechtliches',settings:'Einstellungen','time-tracking':'Zeiterfassung',dms:'Dokumente',wachbuch:'Online-Wachbuch',quarantine:'Quarantäne'};
+  const views={dashboard,schedule,employees,users,absences,me,sites,reports,legal,settings,dms,wachbuch:window.wachbuchView||dashboard,'time-tracking':timeTracking,quarantine};
   function render(){
     if(isEmployee()&&view!=='me'&&view!=='legal'&&view!=='wachbuch')view='me';
     if(!isEmployee()&&view==='me')view='dashboard';
@@ -821,6 +1033,10 @@
     if(!canManageCompany()&&view==='settings')view='dashboard';
     if(currentRole()==='site_lead'){const allowed=scopedSiteIds();selectedSiteIds=selectedSiteIds.filter(idv=>allowed.includes(idv));if(!selectedSiteIds.length)selectedSiteIds=allowed.slice(0,1);}
     document.body.classList.toggle('role-employee',isEmployee());
+    ensureQuarantineNav();
+    if(view==='quarantine'&&!quarantineState.data&&!quarantineState.loading){
+      loadQuarantine().then(()=>{if(view==='quarantine')render();});
+    }
     const user=currentUser();
     document.querySelectorAll('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.view===view));
     document.querySelectorAll('.nav-staff-only').forEach(x=>x.style.display=isEmployee()?'none':'');
@@ -1840,6 +2056,70 @@
           if(!res.ok)throw new Error(data.error||'Entscheidung fehlgeschlagen');
           await refreshTimeTracking();render();toast(decision==='approved'?'Korrektur freigegeben.':'Korrektur abgelehnt.');
         }catch(err){toast(err.message||'Entscheidung fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'quarantine-detail':openQuarantineDetail(idv);break;
+    case'quarantine-refresh':loadQuarantine().then(()=>render());break;
+    case'quarantine-open-decision':{
+      const record=(quarantineState.data?.records||[]).find((r)=>r.id===idv);
+      if(!record){toast('Datensatz nicht gefunden.',true);break;}
+      quarantineDecisionModal(record, el.dataset.decision);
+      break;
+    }
+    case'quarantine-submit-decision':{
+      const decision=el.dataset.decision;
+      const reasonEl=document.querySelector('#quarantine-reason');
+      const reason=(reasonEl?.value||'').trim();
+      if(!reason){toast('Bitte eine Begründung angeben.',true);break;}
+      if(reason.length<10){toast('Die Begründung muss mindestens 10 Zeichen lang sein.',true);break;}
+      if(QUARANTINE_CONFIRM[decision]&&!confirm(QUARANTINE_CONFIRM[decision]))break;
+      (async()=>{
+        try{
+          const res=await fetch(`/api/time-tracking/quarantine/${encodeURIComponent(idv)}/decision`,{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({action:decision,reason})});
+          const data=await readJson(res);
+          if(!res.ok){
+            if(res.status===403)throw new Error(data.code==='out_of_scope'?'Datensatz liegt außerhalb Ihres Objektbereichs.':'Keine Berechtigung für diese Entscheidung.');
+            if(res.status===409)throw new Error(`Zustandsübergang nicht erlaubt (aktuell: ${data.currentStatus||'unbekannt'}).`);
+            throw new Error(data.error||'Entscheidung fehlgeschlagen');
+          }
+          closeModal();
+          quarantineState.data=null;
+          await loadQuarantine();render();
+          toast(data.quarantineStatus==='approved_for_manual_processing'?'Freigegeben für manuelle Weiterbearbeitung. Es wurde keine normale Buchung erzeugt.':data.quarantineStatus==='rejected'?'Abgelehnt. Es wurde keine normale Buchung erzeugt.':'Entscheidung gespeichert. Es wurde keine normale Buchung erzeugt.');
+        }catch(err){toast(err.message||'Entscheidung fehlgeschlagen',true);}
+      })();
+      break;
+    }
+    case'quarantine-export':{
+      showInfoModal('Verschlüsselten Export erstellen',
+        `<div class="validation-box"><b>Verschlüsselter Export (AES-256-GCM / PBKDF2-SHA256, 310000 Iterationen).</b> Es wird ausschließlich die verschlüsselte Datei heruntergeladen – keine unverschlüsselte Datei, kein Klartextdownload. Das Passwort wird weder gespeichert noch im Export, in Logs oder im Audit enthalten.</div>
+        <div class="form-grid">
+          <div class="form-field wide"><label for="quarantine-export-password">Export-Passwort * <small>(mindestens 12 Zeichen)</small></label><input id="quarantine-export-password" type="password" autocomplete="new-password" minlength="12" required></div>
+          <div class="form-field wide"><label for="quarantine-export-confirm">Passwort bestätigen *</label><input id="quarantine-export-confirm" type="password" autocomplete="new-password" minlength="12" required></div>
+          <div class="form-field wide"><div class="form-help">Bei falschem Passwort wird der Export abgelehnt; bei manipulierten Metadaten oder Ciphertext wird keine Datei heruntergeladen. Der Export ist ausschließlich über HTTPS zulässig. Antworten werden mit no-store ausgeliefert.</div></div>
+        </div>`,
+        'Schließen',
+        `<button type="button" class="btn" data-action="close-modal">Abbrechen</button><button type="button" class="btn btn-primary" data-action="quarantine-export-run">Verschlüsselten Export starten</button>`);
+      break;
+    }
+    case'quarantine-export-run':{
+      const password=document.querySelector('#quarantine-export-password')?.value||'';
+      const confirmPassword=document.querySelector('#quarantine-export-confirm')?.value||'';
+      if(password.length<12){toast('Das Export-Passwort muss mindestens 12 Zeichen lang sein.',true);break;}
+      if(password!==confirmPassword){toast('Passwort und Bestätigung stimmen nicht überein.',true);break;}
+      const btn=el;
+      btn.disabled=true;btn.textContent='Wird erzeugt …';
+      (async()=>{
+        try{
+          const result=await exportQuarantineEncrypted(password,confirmPassword);
+          closeModal();
+          toast(`Verschlüsselter Export heruntergeladen: ${result.recordCount} Datensätze. Es wurde keine unverschlüsselte Datei erstellt.`);
+          await loadQuarantine();render();
+        }catch(err){
+          toast(err.message||'Export fehlgeschlagen',true);
+          btn.disabled=false;btn.textContent='Verschlüsselten Export starten';
+        }
       })();
       break;
     }

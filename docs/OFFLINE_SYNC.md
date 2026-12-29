@@ -2,18 +2,21 @@
 
 ## Lokale Speicherung (Android, Room)
 
-Tabelle `pending_operations` (`OfflineDatabase.kt`, Schema-Version 4):
+Tabelle `pending_operations` (`OfflineDatabase.kt`, Schema-Version 6):
 
 | Feld | Zweck |
 |---|---|
 | `operationId` | unveränderliche ID je Scan |
 | `sequenceNo` | fortlaufende Nummer in Scan-Reihenfolge |
 | `payloadJson` | ursprüngliche Anfrage (Ausweis, Zeit, Aktion …) |
-| `status` | `pending`, `confirmed` (nur mit Serverreceipt, wird dann entfernt), `conflict` (zurückgehalten, nie automatisch gesendet), `rejected` (deterministisch abgelehnt, bleibt erhalten) |
+| `status` | `pending`, `confirmed` (nur mit Serverreceipt, wird dann entfernt), `conflict` (zurückgehalten, nie automatisch gesendet), `rejected` (deterministisch abgelehnt, bleibt erhalten), `restored_quarantine` (aus Export wiederhergestellt, manuell) |
 | `errorCode`, `serverResponse`, `conflictReason` | Fehlercode, vollständige Serverantwort, Konflikt-/Ablehnungsgrund |
 | `createdAt`, `lastAttemptAt`, `receiptId` | Nachvollziehbarkeit |
 | `deviceId` | Geräte-ID zum Zeitpunkt der Buchung |
 | `resolvedAt`, `resolvedBy`, `resolutionNote` | dokumentierte manuelle Prüfung (Änderung des Status findet dabei nicht statt) |
+| `originalStatus`, `restoredAt` | ursprünglicher Status vor Ersatzgeräte-Import/Restore |
+| `quarantineReceiptJson`, `backupStatus`, `quarantineLastAttemptAt`, `quarantineErrorCode` | Quarantänepfad (P1.1): `not_backed_up`, `centrally_backed_up`, `central_integrity_conflict`, `server_confirmed`, `manual_export_required`, `upload_response_invalid` (Retry) |
+| `serverConfirmedEventId`, `serverConfirmedAt` | Serverbestätigung ausschließlich im Quarantänepfad (`already_server_confirmed`); Status, `receiptId` und `operationId` bleiben unverändert |
 
 Die Datenbank liegt im privaten App-Speicher; sie ist über `allowBackup=false`
 von Geräte-Backups ausgeschlossen.
@@ -39,6 +42,42 @@ von Geräte-Backups ausgeschlossen.
   gilt nur für `pending`) – auch nicht nach späterer Gerätefreigabe.
 - `SyncWorker` ruft nur noch `OfflineSyncEngine.runOnce` auf; eine Einzel-Löschung
   (`delete(operationId)`) existiert im DAO nicht mehr.
+
+## Quarantäne-Upload (P1.1, separater Serverpfad)
+
+- Zusätzlich zur normalen Synchronisation ruft `SyncWorker` `QuarantineSyncEngine`
+  auf dem separaten Endpunkt `POST /api/time-tracking/terminal/quarantine/upload`
+  auf (`TimeTrackingApi.uploadQuarantineBatch`, `DefaultQuarantineBatchTransport`).
+  Der Upload nutzt die bereits registrierte Geräteidentität (Keystore/ECDSA,
+  Challenge/Nonce) und kann keine normale Buchung, keinen normalen Receipt und
+  keine Arbeitszeit erzeugen.
+- Kandidaten (`PendingOperationDao.quarantineCandidates`, identisch im
+  In-Memory-Teststore): lokal erzeugte `pending`/`conflict`/`rejected` und
+  `confirmed` ohne gültigen Receipt, plus `backupStatus = server_confirmed`
+  (idempotente Re-Validierung). Ausgeschlossen: `restored_quarantine`
+  (Ersatzgerät), `manual_export_required` und bereits zentral gesicherte Zeilen.
+- Jede Antwort wird vor der Markierung geprüft (atomar pro Batch, fail-closed):
+  Operation-ID, Geräte-ID (Herkunft), SHA-256 (kanonische Payload-Prüfsumme,
+  syntaktisch 64 Hex-Zeichen und gleich dem gesendeten Wert), bekannter
+  `storageStatus` (`quarantined`, `integrity_conflict`,
+  `already_server_confirmed`), gültige `quarantineId` bzw. bei
+  `already_server_confirmed` zusätzlich `eventId` und
+  `timeTrackingStatus = accepted`. Ein einzelner ungültiger/fehlender Receipt
+  lehnt den ganzen Batch ab: keine Operation wird als erfolgreich markiert,
+  alle Zeilen werden auf Retry gesetzt (`quarantineErrorCode`), der Lauf
+  meldet `retryRequested`.
+- Netzwerkfehler/Timeout (auch nach Server-Commit) bleibt ambig: Retry mit
+  derselben Operation-ID; der Server dedupliziert über Operation-ID und Inhalt.
+  Erfolg wird nie auf Vermutung gesetzt.
+- `already_server_confirmed` ändert nur Quarantäne-/Serverbestätigungsmetadaten
+  (`backupStatus`, `serverConfirmedEventId`, `serverConfirmedAt`,
+  `quarantineReceiptJson`): kein neuer Buchungs-Receipt, lokaler Status und
+  Original-Operation-ID bleiben, Wiederholung ist idempotent, nichts wird
+  gelöscht.
+- `integrity_conflict` wird als `central_integrity_conflict` gespeichert und
+  nicht automatisch erneut hochgeladen (manuelle Prüfung).
+- 401/403 ⇒ `manual_export_required` (verschlüsselter Manuell-Export); alle
+  anderen Fehler ⇒ Retry.
 
 ## Konfliktmanagement
 
@@ -138,12 +177,14 @@ Rückgabe `Stored`/`Duplicate`/`StorageCritical`/`Failed`; bei `StorageCritical`
 ## Quarantäne bei gesperrtem Gerät
 
 Ein gesperrtes/widerrufenes Gerät kann weiterhin **exportieren** (lokaler Export
-+ Teilen-Dialog, siehe oben). Der Export ist der separat autorisierte Weg zur
-Übermittlung an die Verwaltung, ohne die Geräteidentität wieder für normale
-Buchungen freizuschalten. Ein automatischer Server-Upload aus der Quarantäne
-existiert nicht; ungeprüfte Buchungen werden nie automatisch als bestätigte
-Arbeitszeit verbucht. Die Verwaltung prüft und bearbeitet die exportierten
-Datensätze (Prüfvermerk/Korrektur, siehe oben).
++ Teilen-Dialog, siehe oben) und, wenn ein kryptografisch registrierter Schlüssel
+vorliegt, die bereits lokal persistierten Operationen über den separaten
+Quarantänepfad sichern (`QuarantineSyncEngine`, siehe oben) – ohne die
+Geräteidentität für normale Buchungen freizuschalten. Ungeprüfte Buchungen
+werden nie automatisch als bestätigte Arbeitszeit verbucht; die Verwaltung
+prüft und bearbeitet die Datensätze (Prüfvermerk/Korrektur, siehe oben).
+Ohne registrierten Schlüssel ist kein Upload möglich – dafür bleibt der
+verschlüsselte Manuell-Export der Weg.
 
 ## Room-Migrationen
 
@@ -152,10 +193,13 @@ Datensätze (Prüfvermerk/Korrektur, siehe oben).
 | 1 → 2 | `deviceStatus`, `serverStatus`, `receiptId` |
 | 2 → 3 | `sequenceNo`, `serverResponse` |
 | 3 → 4 | `deviceId`, `conflictReason`, `resolvedAt`, `resolvedBy`, `resolutionNote` (additiv, bestehende Datensätze bleiben erhalten) |
+| 4 → 5 | `originalStatus`, `restoredAt`, `quarantineReceiptJson`, `backupStatus` (Default `not_backed_up`), `quarantineLastAttemptAt`, `quarantineErrorCode` (Quarantäne-/Ersatzgeräte-Metadaten) |
+| 5 → 6 | `serverConfirmedEventId`, `serverConfirmedAt` (Serverbestätigung ausschließlich im Quarantänepfad) |
 
 Die SQL-Listen liegen zentral in `OfflineDatabase.MIGRATION_*_SQL` und werden im
 JVM-Test `OfflineSchemaMigrationTest` gegen eine echte SQLite-Datei ausgeführt
-(3 → 4 und 1 → 4).
+(3 → 4, 4 → 5, 5 → 6, 1 → 4 und 1 → 6; alle Zeilen/Felder unverändert,
+neue Spalten bei Altbeständen leer bzw. mit Schema-Default).
 
 ## Zeitstempel
 
@@ -164,7 +208,7 @@ prüft die Schichtzuordnung; Gerätezeit allein ist nicht verbindlich.
 
 ## Tests
 
-Automatisiert (JVM-Unit, ohne Gerät) - lokal ausgeführt, alle grün (67 Tests gesamt):
+Automatisiert (JVM-Unit, ohne Gerät) - lokal ausgeführt, alle grün (90 Tests gesamt):
 
 - `SyncBatchProcessorTest` (10): Bestätigung mit Receipt, Teilerfolg,
   deterministische Ablehnung, fehlende Ergebniszeile, leere Antwort,
@@ -172,7 +216,7 @@ Automatisiert (JVM-Unit, ohne Gerät) - lokal ausgeführt, alle grün (67 Tests 
 - `SyncBatchProcessorRegressionTest` (16): u. a. akzeptiert ohne Receipt wird
   nicht bestätigt; Dublett; wiederholte Zeilen; 202/204/ambig; Statusmatrix
   400/404/409/422 vs. 408/429/5xx; gemischte Fälle.
-- `OfflineDataRetentionTest` (21, neu): 7-Tage-Fälle (Konflikt/Ablehnung bleiben),
+- `OfflineDataRetentionTest` (39): 7-Tage-Fälle (Konflikt/Ablehnung bleiben),
   Quellcode-Wächter (keine zeitbasierte Löschung, genau ein DELETE für
   bestätigt+Receipt), Gerät gesperrt 403 / widerrufen 401 (alle Buchungen als
   Konflikt mit Grund/Serverantwort/Originalinhalt), App-Neustart, 45 Tage offline,
@@ -182,9 +226,24 @@ Automatisiert (JVM-Unit, ohne Gerät) - lokal ausgeführt, alle grün (67 Tests 
   + Manipulationserkennung, Restore ohne Dubletten und ohne Bestätigung,
   kritischer/knapper Speicher (keine Löschung, keine falsche Erfolgsmeldung),
   Prüfvermerk, korrigierte Neubuchung als neue Operation.
-- `OfflineSchemaMigrationTest` (2, neu): Migration 3 → 4 und 1 → 4 gegen echte
-  SQLite-Datei (Tabellen per `sqlite-jdbc`): alle Zeilen/Felder erhalten, neue
-  Spalten leer und beschreibbar.
+- Quarantäne-Tests (18 in derselben Klasse, inkl. korrigiertes Fixture):
+  gültiger Receipt (zentral gesichert, kein Buchungsreceipt, Status unverändert),
+  falsche Geräte-ID, falsche Operation-ID, falsche/malformed SHA-256,
+  fehlende Event-ID, fehlende Quarantäne-ID, unbekannter Status, doppelter
+  Receipt, fehlender Receipt, leere/beschädigte Antwort, Netzwerkabbruch nach
+  Server-Commit (Retry, keine Erfolgsmarkierung, anschließende Wiederherstellung),
+  401/403 (Manuell-Export), atomarer Batch (ein ungültiger Receipt markiert
+  keine Operation), wiederholter Upload nach Neustart (idempotent, kein Duplikat),
+  `integrity_conflict` (Konflikt statt Buchung), `already_server_confirmed`
+  ohne `accepted` (Retry) sowie
+  `alreadyServerConfirmedFromQuarantineDoesNotChangeLocalBookingStatus` mit
+  gültigem JSON-Fixture (vor dem Engine-Aufruf per `JSONObject` geprüft) und
+  zweitem Durchlauf (Invarianten: kein neuer Receipt, Status/Operation-ID
+  unverändert, nur Metadaten, nichts gelöscht).
+- `OfflineSchemaMigrationTest` (7): Migration 3 → 4, 4 → 5 (Quarantäne-Spalten),
+  5 → 6 (Serverbestätigungs-Spalten, Status/Receipt unverändert), 1 → 4 und
+  1 → 6 gegen echte SQLite-Datei (Tabellen per `sqlite-jdbc`): alle Zeilen/Felder
+  erhalten, neue Spalten leer und beschreibbar, Spaltenanzahl der Kette 1 → 6.
 - Bestehende Tests (NFC/Update, 18): unverändert grün.
 
 Debug-Build: `:app:assembleDebug` erfolgreich (app-debug.apk erzeugt).

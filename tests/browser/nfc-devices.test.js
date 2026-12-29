@@ -82,8 +82,16 @@ async function run() {
 
     await runner.check('NG-004 Admin-PIN nur durch Administrator', async () => {
       // Als Administrator: Feld erscheint in der Kartei eines Ausweises.
+      // Der Ausweis wurde in NG-001/002/003 ueber die API angelegt; die SPA
+      // laedt ihre Tag-Liste erst beim Laden/Neuladen. Ohne Neuladen waere
+      // keine Karte im DOM (0 Karten) - das waere ein Fixture-Defekt, kein
+      // Autorisierungsfehler. Daher die Seite neu laden und die Ansicht
+      // neu laden, bevor auf die Karte geklickt wird; die Pruefung selbst
+      // (Admin-Felder vorhanden) bleibt unveraendert.
+      await page.reload();
+      await page.waitForTimeout(800);
       await openView(page, 'time-tracking');
-      await page.waitForTimeout(400);
+      await page.waitForTimeout(600);
       // Einen sichtbaren Ausweis aus der Liste öffnen (der Testausweis liegt ggf. ausserhalb der Anzeige).
       const hasAdminFields = await page.evaluate(async () => {
         const btn = document.querySelector('[data-action="assign-time-tag"]');

@@ -206,8 +206,18 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
       await client.query('ROLLBACK');
       return { forbidden: true };
     }
-
     const incomingState = incoming || {};
+    // Benutzer/Administration sind ausschliesslich fuer Admin, Geschaeftsfuehrung
+    // und Disposition frei. Der SPA-State eines Mitarbeiters/Objektleitungen
+    // enthaelt das eigene Konto; fremde Konten, Rollen- oder Berechtigungs-
+    // aenderungen in einem Teil-PATCH werden abgewiesen (403), statt sie zu
+    // stillschweigend zu ignorieren.
+    if (!full && Array.isArray(incomingState.users)
+      && incomingState.users.some(u => u && String(u.id) !== String(user.id))) {
+      await client.query('ROLLBACK');
+      return { forbidden: true };
+    }
+
     if (user.role === 'employee') {
       const existingOwn = new Map(current.requests.filter(r => r.employeeId === user.employeeId).map(r => [r.id, r]));
       const ownById = new Map(existingOwn);
@@ -399,7 +409,15 @@ async function applyStatePatch(pool, user, incoming, baseVersion) {
         }
         if (Array.isArray(incomingState.coverages)) {
           await client.query('DELETE FROM coverages');
-          for (const c of incomingState.coverages) await client.query('INSERT INTO coverages (id, user_id, site_id, from_date, to_date, data) VALUES ($1,$2,$3,$4,$5,$6)', [c.id, c.userId, c.siteId, c.from, c.to, c]);
+          for (const c of incomingState.coverages) {
+            // Die Nutzlast kann Coverage-Datensaetze ohne id enthalten (z. B.
+            // fuer aeltere/geseedete Datensaetze). Die id ist die Primatschluessel
+            // und darf nicht null sein: eine neue id erzeugen und im gespeicherten
+            // Datensatz wieder findbar machen, statt den ganzen Save abzulehnen.
+            const coverageId = String(c.id || crypto.randomUUID());
+            const coverageData = { ...c, id: coverageId };
+            await client.query('INSERT INTO coverages (id, user_id, site_id, from_date, to_date, data) VALUES ($1,$2,$3,$4,$5,$6)', [coverageId, c.userId, c.siteId, c.from, c.to, coverageData]);
+          }
         }
         if (incomingState.company) await client.query('INSERT INTO settings (id, data) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data', [stripSecrets(incomingState.company)]);
         if (incomingState.lastDispatchAt !== undefined || incomingState.highlightsClearedAt !== undefined) {
