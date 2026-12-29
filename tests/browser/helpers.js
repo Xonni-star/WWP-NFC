@@ -39,11 +39,13 @@ const CHROME = findChrome();
 const SHOTS = path.join(__dirname, '..', '..', 'docs', 'screenshots');
 
 // Testkonten der Testinstanz (synthetische Demo-Daten, keine echten Personen).
+const TEST_PASSWORD = process.env.TEST_BROWSER_PASSWORD || process.env.ADMIN_PASSWORD || process.env.TEST_DATA_PASSWORD || 'Wachtwerk-Test-2026!';
+const TEST_ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@wwp-test.local';
 const ACCOUNTS = {
-  admin: { email: 'admin@wwp-test.local', password: 'Wachtwerk-Test-2026!' },
-  dispatcher: { email: 'anna.krueger@nordwacht.example', password: 'Wachtwerk-Test-2026!' },
-  siteLead: { email: 'l.hoffmann@nordwacht.example', password: 'Wachtwerk-Test-2026!' },
-  employee: { email: 'm.yilmaz@nordwacht.example', password: 'Wachtwerk-Test-2026!' }
+  admin: { email: TEST_ADMIN_EMAIL, password: TEST_PASSWORD },
+  dispatcher: { email: 'anna.krueger@nordwacht.example', password: TEST_PASSWORD },
+  siteLead: { email: 'l.hoffmann@nordwacht.example', password: TEST_PASSWORD },
+  employee: { email: 'm.yilmaz@nordwacht.example', password: TEST_PASSWORD }
 };
 
 // Auflösungen aus dem Auftrag. Jede Testgruppe läuft in der Standardgröße,

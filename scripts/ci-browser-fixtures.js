@@ -7,7 +7,7 @@
 const crypto = require('crypto');
 const { Client } = require('../node_modules/pg');
 
-const PASSWORD = process.env.TEST_BROWSER_PASSWORD || 'Wachtwerk-Test-2026!';
+const PASSWORD = process.env.TEST_BROWSER_PASSWORD || process.env.ADMIN_PASSWORD || process.env.TEST_DATA_PASSWORD || 'Wachtwerk-Test-2026!';
 const DATABASE_URL = process.env.DATABASE_URL || '';
 
 if (!DATABASE_URL) { console.error('DATABASE_URL fehlt'); process.exit(1); }

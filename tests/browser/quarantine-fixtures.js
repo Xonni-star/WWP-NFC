@@ -187,7 +187,7 @@ async function ensureFixtures({ baseUrl, runId }) {
   const db = new Client({ connectionString: databaseUrl() });
   await db.connect();
   const keys = loadKeys();
-  const admin = await login(baseUrl, process.env.ADMIN_EMAIL || 'admin@wwp-test.local', process.env.ADMIN_PASSWORD || 'Wachtwerk-Test-2026!');
+  const admin = await login(baseUrl, process.env.ADMIN_EMAIL || 'admin@wwp-test.local', process.env.TEST_BROWSER_PASSWORD || process.env.ADMIN_PASSWORD || process.env.TEST_DATA_PASSWORD || 'Wachtwerk-Test-2026!');
 
   // Objekt-Bereich der Objektleitung (Server liest die Scope aus den Coverages).
   await db.query(

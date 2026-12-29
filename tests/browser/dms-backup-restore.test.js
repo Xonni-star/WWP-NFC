@@ -26,6 +26,7 @@ function loadEnv(file) {
   }));
 }
 const env = loadEnv(process.env.BROWSER_TEST_ENV || '/home/xonni/.config/wachtwerk/browsertest.env');
+const TEST_PASSWORD = process.env.TEST_BROWSER_PASSWORD || process.env.ADMIN_PASSWORD || process.env.TEST_DATA_PASSWORD || 'Wachtwerk-Test-2026!';
 async function dbQuery(sql, params) {
   const client = new Client({ connectionString: env.DATABASE_URL });
   await client.connect();
@@ -151,7 +152,7 @@ async function run() {
       // Ein vollständiger Backup-Restore ersetzt auch die Benutzer-Tabelle;
       // alle Sitzungen werden damit ungültig (sicherste Variante). Neu anmelden
       // und dann den Dateiinhalt prüfen.
-      await login(page, { email: 'admin@wwp-test.local', password: 'Wachtwerk-Test-2026!' });
+      await login(page, { email: 'admin@wwp-test.local', password: TEST_PASSWORD });
       const download = await page.evaluate(async (id) => {
         const r = await fetch(`/api/dms/documents/${id}/download`);
         const bytes = new Uint8Array(await r.arrayBuffer());
@@ -163,19 +164,19 @@ async function run() {
     });
 
     await runner.check('BR-006 Nur Admin/Geschäftsführung kann Backups verwalten', async () => {
-      await login(page, { email: 'm.yilmaz@nordwacht.example', password: 'Wachtwerk-Test-2026!' });
+      await login(page, { email: 'm.yilmaz@nordwacht.example', password: TEST_PASSWORD });
       const asEmployee = await api('/api/admin/backup', { method: 'POST' });
       assert.equal(asEmployee.status, 403, 'Mitarbeiter konnte ein Backup erstellen');
       const deniedRestore = await restoreBackup(backupName);
       assert.equal(deniedRestore.status, 403, 'Mitarbeiter konnte ein Backup wiederherstellen');
 
-      await login(page, { email: 'anna.krueger@nordwacht.example', password: 'Wachtwerk-Test-2026!' });
+      await login(page, { email: 'anna.krueger@nordwacht.example', password: TEST_PASSWORD });
       const asDispatcher = await api('/api/admin/backup', { method: 'POST' });
       assert.equal(asDispatcher.status, 403, 'Disposition konnte ein Backup erstellen');
     });
 
     await runner.check('BR-007 Testbackups und Testdokument aufräumen', async () => {
-      await login(page, { email: 'admin@wwp-test.local', password: 'Wachtwerk-Test-2026!' });
+      await login(page, { email: 'admin@wwp-test.local', password: TEST_PASSWORD });
       for (const name of createdBackups) {
         await api(`/api/admin/backup/${encodeURIComponent(name)}`, { method: 'DELETE' });
       }
