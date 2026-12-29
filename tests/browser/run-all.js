@@ -23,6 +23,7 @@ const groups = [
   ['sites-persistence', require('./sites-persistence.test')],
   ['scheduling', require('./scheduling.test')],
   ['standard-shifts-persistence', require('./standard-shifts-persistence.test')],
+  ['quarantine-ui', require('./quarantine-ui.test')],
   ['time-tracking', require('./time-tracking.test')],
   ['pdf-export', require('./pdf-export.test')],
   ['nfc-devices', require('./nfc-devices.test')],

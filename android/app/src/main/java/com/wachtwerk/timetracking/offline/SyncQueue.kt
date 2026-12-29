@@ -3,6 +3,7 @@ package com.wachtwerk.timetracking.offline
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 
 object SyncQueue {
     // Last rejection from the server, shown on the terminal (not persisted:
@@ -78,6 +79,18 @@ object SyncQueue {
     suspend fun rejectedCount(context: Context): Int =
         OfflineDatabase.get(context).pendingOperations().rejectedCount()
 
+    /** Aus dem Export wiederhergestellte Quarantäne-Datensätze (manuell). */
+    suspend fun restoredQuarantineCount(context: Context): Int =
+        OfflineDatabase.get(context).pendingOperations().restoredQuarantineCount()
+
+    /** Alle aus Exporten wiederhergestellten Zeilen (restoredAt gesetzt). */
+    suspend fun restoredImportCount(context: Context): Int =
+        OfflineDatabase.get(context).pendingOperations().restoredImportCount()
+
+    /** Kandidaten für den separaten Quarantäne-Upload (lokal gesichert/offen). */
+    suspend fun quarantinedCount(context: Context): Int =
+        OfflineDatabase.get(context).pendingOperations().quarantineCandidates().size
+
     /** Ungeklärte Buchungen (conflict + rejected) für die Konfliktverwaltung. */
     suspend fun unresolved(context: Context): List<PendingOperation> =
         OfflineDatabase.get(context).pendingOperations().unresolved()
@@ -104,18 +117,90 @@ object SyncQueue {
         return withSequence
     }
 
-    /** Schreibt den Konflikt-Export als JSON-Datei und liefert Datei + Inhalt. */
-    suspend fun exportConflicts(context: Context, now: Long = System.currentTimeMillis(), deviceId: String? = null): Pair<File, String> {
-        val rows = unresolved(context)
-        val json = ConflictExport.exportJson(rows, now, deviceId)
-        val dir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir, "konflikt-export")
-        dir.mkdirs()
-        val file = File(dir, "wwp-offline-konflikte-$now.json")
-        file.writeText(json, Charsets.UTF_8)
-        return file to json
+    /**
+     * Vollständiger verschlüsselter Export (v2: AES-256-GCM/PBKDF2 310000)
+     * als Chiffratdatei (.wwpnfc) plus Chiffratinhalt.
+     *
+     * Historischer Methodenname; der Inhalt ist ausschließlich verschlüsselt.
+     * Es wird keine Klartextdatei und kein Klartext-Temp-Download angelegt.
+     * Der Methodenname "json" ist irreführend - der Rückgabewert ist das
+     * verschlüsselte Envelope.
+     */
+    suspend fun exportConflicts(
+        context: Context,
+        now: Long = System.currentTimeMillis(),
+        deviceId: String? = null,
+        passphrase: CharArray
+    ): Pair<File, String> {
+        val rows = open(context)
+        val encrypted = ConflictExport.exportJson(rows, now, deviceId, passphrase)
+        val file = writeEncryptedFile(exportDirectory(context), encrypted, now)
+        return file to encrypted
     }
 
-    /** Stellt ungeklärte Buchungen aus einem Export wieder her (ohne Doppelbuchungen). */
-    suspend fun restoreExport(context: Context, json: String): ConflictExport.ImportResult =
-        ConflictExport.restore(RoomQueueStore(OfflineDatabase.get(context).pendingOperations()), json)
+    /**
+     * Verschlüsselten Export im Arbeitsspeicher erzeugen (keine Datei).
+     * Die UI schreibt die Bytes direkt zum vom Nutzer gewählten Ziel.
+     */
+    suspend fun exportEncryptedBytes(
+        context: Context,
+        now: Long = System.currentTimeMillis(),
+        deviceId: String? = null,
+        passphrase: CharArray
+    ): ByteArray = ConflictExport.exportJson(open(context), now, deviceId, passphrase)
+        .toByteArray(Charsets.UTF_8)
+
+    /** Verschlüsselte Datei (nur .wwpnfc, nie Klartext) schreiben. */
+    suspend fun exportEncryptedFile(
+        context: Context,
+        now: Long = System.currentTimeMillis(),
+        deviceId: String? = null,
+        passphrase: CharArray
+    ): File = writeEncryptedExport(exportDirectory(context), open(context), now, deviceId, passphrase)
+
+    /** Verzeichnis für Sicherungen; enthält ausschließlich .wwpnfc-Dateien. */
+    private fun exportDirectory(context: Context): File {
+        val base = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir
+        return File(base, "konflikt-export")
+    }
+
+    /** Schreibt ausschließlich eine verschlüsselte Datei (testbar ohne Context). */
+    fun writeEncryptedExport(
+        directory: File,
+        rows: List<PendingOperation>,
+        now: Long,
+        deviceId: String?,
+        passphrase: CharArray
+    ): File = writeEncryptedFile(directory, ConflictExport.exportJson(rows, now, deviceId, passphrase), now)
+
+    private fun writeEncryptedFile(directory: File, encryptedJson: String, now: Long): File {
+        if (!directory.exists() && !directory.mkdirs()) {
+            throw IllegalStateException("Sicherungsverzeichnis konnte nicht erstellt werden")
+        }
+        val file = File(directory, "wwp-offline-konflikte-$now-${UUID.randomUUID()}.wwpnfc")
+        if (!file.createNewFile()) throw IllegalStateException("Sicherungsdatei konnte nicht exklusiv angelegt werden")
+        file.outputStream().use { it.write(encryptedJson.toByteArray(Charsets.UTF_8)) }
+        return file
+    }
+
+    /**
+     * Stellt einen Export wiederherstellen. Die Passphrase ist für v2
+     * Pflicht; v1 (unverschlüsselt) nur mit allowLegacyPlaintext = true
+     * nach ausdrücklicher Bestätigung. Importierte Zeilen sind mit
+     * restoredAt markiert und werden nicht automatisch gesendet/neubucht.
+     */
+    suspend fun restoreExport(
+        context: Context,
+        json: String,
+        passphrase: CharArray? = null,
+        allowLegacyPlaintext: Boolean = false,
+        restoredAt: Long = System.currentTimeMillis()
+    ): ConflictExport.ImportResult =
+        ConflictExport.restore(
+            RoomQueueStore(OfflineDatabase.get(context).pendingOperations()),
+            json,
+            passphrase,
+            allowLegacyPlaintext,
+            restoredAt
+        )
 }

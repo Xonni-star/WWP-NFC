@@ -41,6 +41,7 @@ import com.wachtwerk.timetracking.nfc.NfcReader
 import com.wachtwerk.timetracking.nfc.ScanPolicy
 import com.wachtwerk.timetracking.nfc.SecureTagReader
 import com.wachtwerk.timetracking.offline.DeviceStorage
+import com.wachtwerk.timetracking.offline.ConflictExport
 import com.wachtwerk.timetracking.offline.EnqueueResult
 import com.wachtwerk.timetracking.offline.PendingOperation
 import com.wachtwerk.timetracking.offline.StorageLevel
@@ -175,42 +176,60 @@ class MainActivity : AppCompatActivity() {
 
     private fun showConflictManager() {
         lifecycleScope.launch {
-            val rows = withContext(Dispatchers.IO) { SyncQueue.unresolved(this@MainActivity) }
+            // Offene Buchungen inkl. restaurierter Prüfdaten: Export/Import
+            // sind damit immer erreichbar, wenn etwas gesichert werden kann.
+            val rows = withContext(Dispatchers.IO) { SyncQueue.open(this@MainActivity) }
             if (rows.isEmpty()) {
-                findViewById<TextView>(R.id.statusText).text = "Keine ungeklärten Offline-Buchungen vorhanden."
+                findViewById<TextView>(R.id.statusText).text = "Keine offenen Offline-Buchungen vorhanden."
                 return@launch
             }
             val labels = rows.map { op ->
-                val statusLabel = if (op.status == "conflict") "Konflikt" else "Abgelehnt"
+                val statusLabel = when {
+                    op.restoredAt != null -> "Wiederhergestellt (Prüfung)"
+                    op.status == "conflict" -> "Konflikt"
+                    op.status == "rejected" -> "Abgelehnt"
+                    op.status == "restored_quarantine" -> "Quarantäne"
+                    else -> "Offen"
+                }
+                val restored = if (op.restoredAt != null) "\nWiederhergestellt am: ${conflictTime(op.restoredAt)}" else ""
                 "${conflictTime(op.createdAt)} · ${conflictKind(op.payloadJson)} · Gerät: ${op.deviceId ?: "—"}\n" +
-                    "$statusLabel · ${op.errorCode ?: "?"} · ${op.conflictReason ?: "—"}" +
+                    "$statusLabel · ${op.errorCode ?: "—"} · ${op.conflictReason ?: "—"}$restored" +
                     (op.resolutionNote?.let { "\nGeprüft (${op.resolvedBy ?: "—"}): $it" } ?: "")
             }.toTypedArray()
             AlertDialog.Builder(this@MainActivity)
-                .setTitle("Ungeklärte Buchungen (${rows.size})")
+                .setTitle("Offene Buchungen (${rows.size})")
                 .setItems(labels) { _, which -> showConflictDetail(rows[which]) }
-                .setPositiveButton("Export (JSON)") { _, _ -> exportConflicts() }
-                .setNeutralButton("Schließen", null)
+                .setPositiveButton("Verschlüsselt exportieren") { _, _ -> exportEncryptedConflicts() }
+                .setNeutralButton("Importieren") { _, _ -> importEncryptedConflicts() }
+                .setNegativeButton("Schließen", null)
                 .show()
         }
     }
 
     private fun showConflictDetail(op: PendingOperation) {
         val detail = runCatching { JSONObject(op.payloadJson).toString(2) }.getOrDefault(op.payloadJson)
+        val reviewable = op.status in setOf("conflict", "rejected", "restored_quarantine")
+        val restoredInfo = if (op.restoredAt != null) {
+            "\nWiederhergestellt am: ${conflictTime(op.restoredAt)} (ursprünglich: ${op.originalStatus ?: op.status})"
+        } else ""
         val text = "Operation: ${op.operationId}\n" +
             "Status: ${op.status} · Serverstatus: ${op.serverStatus}\n" +
             "Erstellt: ${conflictTime(op.createdAt)} · Letzter Versuch: ${conflictTime(op.lastAttemptAt)}\n" +
             "Geräte-ID: ${op.deviceId ?: "—"} · Sequenz: ${op.sequenceNo}\n" +
             "Fehlercode: ${op.errorCode ?: "—"}\nGrund: ${op.conflictReason ?: "—"}\n" +
             "Receipt: ${op.receiptId ?: "—"}\nServerantwort: ${op.serverResponse ?: "—"}\n" +
-            "Geprüft: ${conflictTime(op.resolvedAt)} von ${op.resolvedBy ?: "—"}\nNotiz: ${op.resolutionNote ?: "—"}\n\n" +
+            "Geprüft: ${conflictTime(op.resolvedAt)} von ${op.resolvedBy ?: "—"}\nNotiz: ${op.resolutionNote ?: "—"}$restoredInfo\n\n" +
             "Originaldaten:\n$detail"
-        AlertDialog.Builder(this@MainActivity)
+        val builder = AlertDialog.Builder(this@MainActivity)
             .setTitle("Buchung ${op.operationId}")
             .setMessage(text)
-            .setPositiveButton("Als geprüft markieren") { _, _ -> promptReviewNote(op) }
-            .setNegativeButton("Schließen", null)
-            .show()
+        if (reviewable) {
+            builder.setPositiveButton("Als geprüft markieren") { _, _ -> promptReviewNote(op) }
+            builder.setNegativeButton("Schließen", null)
+        } else {
+            builder.setNeutralButton("Schließen", null)
+        }
+        builder.show()
     }
 
     private fun promptReviewNote(op: PendingOperation) {
@@ -238,23 +257,207 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun exportConflicts() {
-        lifecycleScope.launch {
-            val exported = runCatching {
-                withContext(Dispatchers.IO) { SyncQueue.exportConflicts(this@MainActivity, deviceId = auth.deviceId()) }
-            }.getOrNull()
-            if (exported == null) {
-                findViewById<TextView>(R.id.statusText).text = "Konflikt-Export fehlgeschlagen."
-                return@launch
+    private var pendingEncryptedExport: ByteArray? = null
+    private var pendingEncryptedExportName: String? = null
+
+    /**
+     * Verschlüsselter Export (v2) mit Passphrase-Bestätigung.
+     * Es wird ausschließlich die Chiffratdatei nach außen gegeben; kein
+     * Klartext wird tempigelagert oder geteilt.
+     */
+    private fun exportEncryptedConflicts() {
+        askPassphrase("Offene Buchungen verschlüsselt sichern", confirm = true) { passphrase ->
+            lifecycleScope.launch {
+                try {
+                    val bytes = withContext(Dispatchers.IO) {
+                        SyncQueue.exportEncryptedBytes(this@MainActivity, deviceId = auth.deviceId(), passphrase = passphrase)
+                    }
+                    pendingEncryptedExport = bytes
+                    pendingEncryptedExportName = "wwp-offline-konflikte-${System.currentTimeMillis()}.wwpnfc"
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "application/octet-stream"
+                        putExtra(Intent.EXTRA_TITLE, pendingEncryptedExportName)
+                    }
+                    runCatching { startActivityForResult(intent, REQUEST_EXPORT_BACKUP) }
+                        .onFailure {
+                            pendingEncryptedExport = null
+                            pendingEncryptedExportName = null
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Export konnte nicht gestartet werden. Lokale Daten wurden nicht verändert."
+                        }
+                } catch (e: Exception) {
+                    // Keine Passphrase und keine Inhalte in der Meldung.
+                    findViewById<TextView>(R.id.statusText).text =
+                        "Export fehlgeschlagen. Lokale Daten wurden nicht verändert."
+                } finally {
+                    passphrase.fill('\u0000')
+                }
             }
-            val (file, json) = exported
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"
-                putExtra(Intent.EXTRA_SUBJECT, "WWP Offline-Konflikte")
-                putExtra(Intent.EXTRA_TEXT, json)
+        }
+    }
+
+    /** Import einer verschlüsselten Sicherung über die Dateiauswahl. */
+    private fun importEncryptedConflicts() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        runCatching { startActivityForResult(intent, REQUEST_IMPORT_BACKUP) }
+            .onFailure { findViewById<TextView>(R.id.statusText).text = "Dateiauswahl nicht verfügbar." }
+    }
+
+    /** Passphrase abfragen; bei confirm wird die Eingabe wiederholt. */
+    private fun askPassphrase(title: String, confirm: Boolean, onReady: (CharArray) -> Unit) {
+        val input = EditText(this@MainActivity).apply {
+            hint = "Wiederherstellungsgeheimnis (min. 12 Zeichen)"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        AlertDialog.Builder(this@MainActivity)
+            .setTitle(title)
+            .setMessage("Das Geheimnis wird nicht gespeichert und nicht im Klartext exportiert.")
+            .setView(input)
+            .setPositiveButton("Weiter") { _, _ ->
+                val pass = input.text?.toString()?.toCharArray() ?: charArrayOf()
+                if (pass.size < 12) {
+                    findViewById<TextView>(R.id.statusText).text = "Geheimnis zu kurz (mindestens 12 Zeichen)."
+                    pass.fill('\u0000')
+                    return@setPositiveButton
+                }
+                if (!confirm) {
+                    onReady(pass)
+                    return@setPositiveButton
+                }
+                val confirmInput = EditText(this@MainActivity).apply {
+                    hint = "Geheimnis wiederholen"
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Geheimnis bestätigen")
+                    .setView(confirmInput)
+                    .setPositiveButton("OK") { _, _ ->
+                        val second = confirmInput.text?.toString()?.toCharArray() ?: charArrayOf()
+                        val same = pass.contentEquals(second)
+                        second.fill('\u0000')
+                        if (!same) {
+                            findViewById<TextView>(R.id.statusText).text = "Geheimnisse stimmen nicht überein."
+                            pass.fill('\u0000')
+                        } else {
+                            onReady(pass)
+                        }
+                    }
+                    .setNegativeButton("Abbrechen") { _, _ -> pass.fill('\u0000') }
+                    .show()
             }
-            runCatching { startActivity(Intent.createChooser(send, "Konflikt-Export teilen")) }
-            findViewById<TextView>(R.id.statusText).text = "Konflikt-Export gespeichert: ${file.absolutePath}"
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_EXPORT_BACKUP -> {
+                // Es werden ausschließlich die bereits verschlüsselten Bytes geschrieben.
+                val bytes = pendingEncryptedExport
+                val uri = data?.data
+                pendingEncryptedExport = null
+                pendingEncryptedExportName = null
+                if (resultCode != RESULT_OK || uri == null || bytes == null) {
+                    findViewById<TextView>(R.id.statusText).text = "Export abgebrochen. Lokale Daten wurden nicht verändert."
+                    return
+                }
+                val ok = runCatching {
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: error("no stream")
+                }.isSuccess
+                findViewById<TextView>(R.id.statusText).text =
+                    if (ok) "Verschlüsselter Export (.wwpnfc) gespeichert. Lokale Daten wurden nicht verändert."
+                    else "Export konnte nicht geschrieben werden. Lokale Daten wurden nicht verändert."
+            }
+
+            REQUEST_IMPORT_BACKUP -> {
+                val uri = data?.data
+                if (resultCode != RESULT_OK || uri == null) {
+                    findViewById<TextView>(R.id.statusText).text = "Import abgebrochen."
+                    return
+                }
+                val raw = runCatching {
+                    contentResolver.openInputStream(uri)?.use { String(it.readBytes(), Charsets.UTF_8) }
+                }.getOrNull()
+                if (raw.isNullOrBlank()) {
+                    findViewById<TextView>(R.id.statusText).text = "Importdatei konnte nicht gelesen werden."
+                    return
+                }
+                if (ConflictExport.isLegacyUnencrypted(raw)) {
+                    // Altformat v1 ist unverschlüsselt: Import nur nach Integritäts-
+                    // prüfung und ausdrücklicher Bestätigung des Nutzers.
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Unverschlüsseltes Altformat v1")
+                        .setMessage(
+                            "Die Datei ist unverschlüsselt (Altformat). Der Import erfolgt nur nach Integritätsprüfung " +
+                                "und ausdrücklicher Bestätigung. Importierte Datensätze bleiben Prüfdaten " +
+                                "und werden nicht automatisch gesendet oder neu gebucht."
+                        )
+                        .setPositiveButton("Nach Prüfung importieren") { _, _ ->
+                            lifecycleScope.launch {
+                                val result = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        SyncQueue.restoreExport(
+                                            this@MainActivity,
+                                            raw,
+                                            passphrase = null,
+                                            allowLegacyPlaintext = true,
+                                            restoredAt = System.currentTimeMillis()
+                                        )
+                                    }
+                                }
+                                result.onSuccess { r ->
+                                    val total = runCatching { SyncQueue.restoredImportCount(this@MainActivity) }.getOrDefault(-1)
+                                    findViewById<TextView>(R.id.statusText).text =
+                                        "Wiederherstellung (Altformat): ${r.imported} importiert, ${r.skippedExisting} bereits vorhanden, ${r.skippedNotOpen} nicht offen, ${r.skippedInvalid} ungültig. " +
+                                            "Keine automatische Buchung und kein automatischer Sync. Gesamt restauriert: $total."
+                                    refreshTerminalStatus()
+                                }.onFailure { e ->
+                                    findViewById<TextView>(R.id.statusText).text =
+                                        "Import abgelehnt: ${e.message ?: "Integritätsprüfung fehlgeschlagen"}"
+                                }
+                            }
+                        }
+                        .setNegativeButton("Abbrechen", null)
+                        .show()
+                    return
+                }
+                askPassphrase("Verschlüsselten Export wiederherstellen", confirm = true) { passphrase ->
+                    lifecycleScope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    SyncQueue.restoreExport(
+                                        this@MainActivity,
+                                        raw,
+                                        passphrase = passphrase,
+                                        allowLegacyPlaintext = false,
+                                        restoredAt = System.currentTimeMillis()
+                                    )
+                                }
+                            }
+                            result.onSuccess { r ->
+                                val total = runCatching { SyncQueue.restoredImportCount(this@MainActivity) }.getOrDefault(-1)
+                                findViewById<TextView>(R.id.statusText).text =
+                                    "Wiederherstellung: ${r.imported} importiert (Prüfung/Quarantäne), ${r.skippedExisting} bereits vorhanden, " +
+                                        "${r.skippedNotOpen} nicht offen, ${r.skippedInvalid} ungültig. Keine automatische Buchung und kein automatischer Sync. " +
+                                        "Gesamt restauriert: $total."
+                                refreshTerminalStatus()
+                            }.onFailure { e ->
+                                // Keine Passphrase und keine Payload-Inhalte in der Meldung.
+                                findViewById<TextView>(R.id.statusText).text =
+                                    "Import abgelehnt: ${e.message ?: "Integritätsprüfung fehlgeschlagen"}"
+                            }
+                        } finally {
+                            passphrase.fill('\u0000')
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1364,6 +1567,9 @@ class MainActivity : AppCompatActivity() {
         const val SCAN_TIMEOUT_MS = 20_000L
         // Anfrage-Kennung für die Benachrichtigungs-Zustimmung (Android 13+).
         const val REQUEST_NOTIFICATIONS = 101
+        // Ergebnis-Kennungen für verschlüsselter Export/Import.
+        const val REQUEST_EXPORT_BACKUP = 201
+        const val REQUEST_IMPORT_BACKUP = 202
         // So lange bleiben die eigenen Zeiten nach einer Buchung sichtbar.
         const val TODAY_TIMES_VISIBLE_MS = 5000L
     }

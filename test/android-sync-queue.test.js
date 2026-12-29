@@ -17,7 +17,9 @@ test('a deterministic rejection leaves the pending queue instead of staying ther
   // die neue Architektur mit denselben Invarianten: Retry nur fuer transiente
   // Fehler, deterministische Ablehnung wird archiviert und nicht geloescht.
   // Seit P1 delegiert der Worker an OfflineSyncEngine (unit-testbar ueber QueueStore).
-  assert.match(worker, /OfflineSyncEngine\(RoomQueueStore\(dao\)\)/);
+  // P1.1: Quarantaene-Übertragung laeuft separat, nutzt aber dieselbe Queue-Store-Basis.
+  assert.match(worker, /OfflineSyncEngine\((RoomQueueStore\(dao\)|store)\)/);
+  assert.match(worker, /QuarantineSyncEngine\((RoomQueueStore\(dao\)|store)\)/);
   assert.match(engine, /processor\.plan\(/);
   assert.match(processor, /408|429|>= 500/);
   assert.match(processor, /rejected \+=/);

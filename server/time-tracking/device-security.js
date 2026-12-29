@@ -50,6 +50,30 @@ function verifyDeviceSignature(publicKeyPem, message, signatureBase64Url) {
   }
 }
 
+// Quarantäne-Upload verlangt kryptografisch eine ECDSA P-256-Schlüssel-
+// Identität. RSA-Schlüssel und andere Kurven werden abgelehnt, um einen
+// Bypass über einen anderen Schlüsseltyp zu verhindern.
+function parseEcQuarantinePublicKey(publicKeyPem) {
+  const key = parseDevicePublicKey(publicKeyPem);
+  if (!key) return null;
+  if (key.asymmetricKeyType !== 'ec') return null;
+  if (key.asymmetricKeyDetails?.namedCurve !== 'prime256v1') return null;
+  return key;
+}
+
+function verifyQuarantineDeviceSignature(publicKeyPem, message, signatureBase64Url) {
+  if (typeof signatureBase64Url !== 'string' || signatureBase64Url.length > 2048 ||
+      !/^[A-Za-z0-9_-]+$/.test(signatureBase64Url)) return false;
+  const key = parseEcQuarantinePublicKey(publicKeyPem);
+  if (!key) return false;
+  try {
+    return crypto.verify('sha256', Buffer.from(String(message), 'utf8'), key,
+      Buffer.from(signatureBase64Url, 'base64url'));
+  } catch (_) {
+    return false;
+  }
+}
+
 function normalizeDeviceMetadata(input = {}) {
   const text = (value, max) => String(value ?? '').trim().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, max) || null;
   return {
@@ -114,5 +138,7 @@ module.exports = {
   normalizeDeviceMetadata,
   enrollmentProofMessage,
   secureTagProofMessage,
-  authChallengeMessage
+  authChallengeMessage,
+  parseEcQuarantinePublicKey,
+  verifyQuarantineDeviceSignature
 };

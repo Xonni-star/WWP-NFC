@@ -28,12 +28,27 @@ class OfflineDataRetentionTest {
     private class FakeStore(initial: List<PendingOperation> = emptyList()) : QueueStore {
         val rows = LinkedHashMap<String, PendingOperation>()
         init { initial.forEach { rows[it.operationId] = it } }
+
+        /** Identische Semantik wie das Room-DAO (siehe PendingOperationDao.quarantineCandidates). */
+        override suspend fun quarantineCandidates(): List<PendingOperation> =
+            rows.values.filter { op ->
+                op.backupStatus != "manual_export_required" &&
+                    (op.quarantineReceiptJson.isNullOrBlank() || op.backupStatus == "server_confirmed") &&
+                    (
+                        op.status in setOf("pending", "conflict", "rejected") ||
+                            (op.status == "confirmed" && !OfflineRetention.isRemovable(op.status, op.serverStatus, op.receiptId)) ||
+                            op.backupStatus == "server_confirmed"
+                        )
+            }.sortedWith(compareBy({ it.sequenceNo }, { it.createdAt }))
+
         override suspend fun pending(): List<PendingOperation> =
             rows.values.filter { it.status == "pending" }.sortedWith(compareBy({ it.sequenceNo }, { it.createdAt }))
         override suspend fun open(): List<PendingOperation> =
-            rows.values.filter { it.status in OfflineRetention.PROTECTED_STATUSES }.toList()
+            rows.values.filter { it.status in OfflineRetention.PROTECTED_STATUSES ||
+                (it.status == "confirmed" && !OfflineRetention.isRemovable(it.status, it.serverStatus, it.receiptId)) }.toList()
         override suspend fun unresolved(): List<PendingOperation> =
-            rows.values.filter { it.status == "conflict" || it.status == "rejected" }.toList()
+            rows.values.filter { it.status == "conflict" || it.status == "rejected" || it.status == "restored_quarantine" ||
+                (it.status == "confirmed" && !OfflineRetention.isRemovable(it.status, it.serverStatus, it.receiptId)) }.toList()
         override suspend fun all(): List<PendingOperation> = rows.values.toList()
         override suspend fun get(operationId: String): PendingOperation? = rows[operationId]
         override suspend fun save(operation: PendingOperation) { rows[operation.operationId] = operation }
@@ -45,6 +60,65 @@ class OfflineDataRetentionTest {
             if (rows.containsKey(operation.operationId)) return false
             rows[operation.operationId] = operation
             return true
+        }
+        override suspend fun insertIgnoreAll(operations: List<PendingOperation>): List<Long> {
+            if (operations.any { rows.containsKey(it.operationId) }) return operations.map { -1L }
+            operations.forEach { rows[it.operationId] = it }
+            return operations.map { 1L }
+        }
+        override suspend fun recordQuarantineReceipt(operationId: String, backupStatus: String, now: Long, errorCode: String?, receiptJson: String): Int {
+            val op = rows[operationId] ?: return 0
+            rows[operationId] = op.copy(
+                backupStatus = backupStatus,
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = errorCode,
+                quarantineReceiptJson = receiptJson
+            )
+            return 1
+        }
+        override suspend fun recordQuarantineConflict(operationId: String, reason: String, now: Long, receiptJson: String): Int {
+            val op = rows[operationId] ?: return 0
+            val malformedConfirmed = op.status == "confirmed" &&
+                (op.serverStatus != "accepted" || op.receiptId.isNullOrBlank())
+            rows[operationId] = op.copy(
+                originalStatus = if (malformedConfirmed) op.originalStatus ?: op.status else op.originalStatus,
+                status = if (op.status == "pending" || malformedConfirmed) "conflict" else op.status,
+                errorCode = if (op.status == "pending" || malformedConfirmed) "central_integrity_conflict" else op.errorCode,
+                conflictReason = if (op.status == "pending" || malformedConfirmed) reason else op.conflictReason,
+                backupStatus = "central_integrity_conflict",
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = "central_integrity_conflict",
+                quarantineReceiptJson = receiptJson
+            )
+            return 1
+        }
+        override suspend fun recordServerConfirmedFromQuarantine(operationId: String, eventId: String, serverResponse: String, now: Long, receiptJson: String): Int {
+            val op = rows[operationId] ?: return 0
+            rows[operationId] = op.copy(
+                backupStatus = "server_confirmed",
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = null,
+                quarantineReceiptJson = receiptJson,
+                serverConfirmedEventId = eventId,
+                serverConfirmedAt = now,
+                serverResponse = op.serverResponse ?: serverResponse
+                // status, receiptId und operationId bleiben bewusst unverändert.
+            )
+            return 1
+        }
+        override suspend fun recordQuarantineRetry(operationId: String, errorCode: String?, now: Long): Int {
+            val op = rows[operationId] ?: return 0
+            rows[operationId] = op.copy(quarantineLastAttemptAt = now, quarantineErrorCode = errorCode)
+            return 1
+        }
+        override suspend fun recordQuarantineAttempt(operationId: String, backupStatus: String, now: Long, errorCode: String?): Int {
+            val op = rows[operationId] ?: return 0
+            rows[operationId] = op.copy(
+                backupStatus = backupStatus,
+                quarantineLastAttemptAt = now,
+                quarantineErrorCode = errorCode
+            )
+            return 1
         }
         override suspend fun removeConfirmedWithReceipt() {
             rows.values.filter { OfflineRetention.isRemovable(it.status, it.serverStatus, it.receiptId) }
@@ -105,6 +179,91 @@ class OfflineDataRetentionTest {
         code?.let { put("code", it) }
         put("duplicate", duplicate)
     }
+
+    // ---------- P1.1: Quarantäne-Receipt-Validierung ----------
+
+    private fun quarantinePayload(id: String, device: String = "dev-1", action: String = "check_in") =
+        """{"operationId":"$id","action":"$action","employeeId":"e-1","siteId":"site-1","deviceId":"$device","at":"2026-12-01T07:00:00Z"}"""
+
+    private fun qop(
+        id: String,
+        status: String = "pending",
+        sequenceNo: Long = 1,
+        device: String = "dev-1",
+        receiptId: String? = null,
+        serverStatus: String = "not_confirmed"
+    ) = PendingOperation(
+        operationId = id,
+        payloadJson = quarantinePayload(id, device),
+        status = status,
+        createdAt = now - 10 * day,
+        sequenceNo = sequenceNo,
+        receiptId = receiptId,
+        serverStatus = serverStatus,
+        deviceId = device
+    )
+
+    private fun expectedSha(id: String, device: String = "dev-1") =
+        QuarantineSyncEngine.expectedPayloadSha256(JSONObject(quarantinePayload(id, device)))
+
+    private fun quarantineReceipt(
+        operationId: String,
+        deviceId: String = "dev-1",
+        sha256: String = expectedSha(operationId, deviceId),
+        storageStatus: String = "quarantined",
+        quarantineId: String? = "q-$operationId",
+        eventId: String? = null,
+        timeTrackingStatus: String = "not_confirmed",
+        note: String? = null
+    ): JSONObject = JSONObject().apply {
+        put("operationId", operationId)
+        put("deviceId", deviceId)
+        put("sha256", sha256)
+        put("storageStatus", storageStatus)
+        if (storageStatus == "already_server_confirmed") {
+            put("timeTrackingStatus", timeTrackingStatus)
+            if (eventId != null) put("eventId", eventId)
+        } else {
+            if (quarantineId != null) put("quarantineId", quarantineId)
+            put("timeTrackingStatus", timeTrackingStatus)
+        }
+        note?.let { put("note", it) }
+    }
+
+    private class FakeQuarantineTransport(private val handler: (JSONArray) -> JSONObject) : QuarantineBatchTransport {
+        val calls = mutableListOf<JSONArray>()
+        override suspend fun upload(records: JSONArray): JSONObject {
+            calls += records
+            return handler(records)
+        }
+    }
+
+    /** Server antwortet idempotent mit einem gültigen Receipt für jeden gesendeten Datensatz. */
+    private fun autoQuarantineResponse(
+        records: JSONArray,
+        status: String = "quarantined",
+        shaOverride: (JSONObject) -> String? = { null }
+    ): JSONObject {
+        val receipts = JSONArray()
+        for (index in 0 until records.length()) {
+            val record = records.getJSONObject(index)
+            receipts.put(
+                quarantineReceipt(
+                    operationId = record.getString("operationId"),
+                    deviceId = record.getString("deviceId"),
+                    sha256 = shaOverride(record) ?: record.getString("sha256"),
+                    storageStatus = status,
+                    quarantineId = "q-" + record.getString("operationId"),
+                    eventId = if (status == "already_server_confirmed") "evt-" + record.getString("operationId") else null,
+                    timeTrackingStatus = if (status == "already_server_confirmed") "accepted" else "not_confirmed"
+                )
+            )
+        }
+        return JSONObject().put("receipts", receipts)
+    }
+
+    private fun receiptsOf(vararg receipts: JSONObject): JSONObject =
+        JSONObject().put("receipts", JSONArray(receipts.toList()))
 
     // ---------- 1 / 2: Keine 7-Tage-Loeschung ----------
 
@@ -551,5 +710,493 @@ class OfflineDataRetentionTest {
         assertTrue("Original bleibt als rejected erhalten", store.rows.containsKey("op-r"))
         assertEquals("rejected", store.rows["op-r"]!!.status)
         assertFalse("neue Operation mit Receipt abgeschlossen und aufgeraeumt", store.rows.containsKey(next.operationId))
+    }
+
+    // ==================== P1.1: Quarantäne-Receipts (12 Szenarien) ====================
+
+    @Test
+    fun quarantineValidReceiptBacksUpWithoutCreatingBooking() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport { records ->
+            assertEquals("genau ein Datensatz", 1, records.length())
+            autoQuarantineResponse(records)
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("ein Datensatz wurde versucht", 1, outcome.attempted)
+        assertEquals("zentral gesichert", 1, outcome.centrallyStored)
+        assertEquals("keine Serverbestätigung", 0, outcome.serverConfirmed)
+        assertEquals("kein Retry", false, outcome.retryRequested)
+        assertEquals("kein Manuell-Export", 0, outcome.manualExportRequired)
+
+        val row = store.rows["op-q1"]!!
+        assertEquals("lokaler Status bleibt pending", "pending", row.status)
+        assertNull("kein normaler Receipt erfunden", row.receiptId)
+        assertEquals("serverStatus bleibt not_confirmed", "not_confirmed", row.serverStatus)
+        assertEquals("nur Quarantänemetadaten werden gesetzt", "centrally_backed_up", row.backupStatus)
+        assertNotNull("Receipt gespeichert", row.quarantineReceiptJson)
+        assertTrue(row.quarantineReceiptJson!!.contains("q-op-q1"))
+        assertNull(row.quarantineErrorCode)
+        assertNull("kein Serverbestätigungsevent", row.serverConfirmedEventId)
+        assertEquals("Original-Payload unverändert", quarantinePayload("op-q1"), row.payloadJson)
+        assertEquals("Originale Operation-ID bleibt", "op-q1", row.operationId)
+
+        // Der gesendete Datensatz trägt die Payload-Prüfsumme und die Geräteidentität.
+        val sent = transport.calls[0].getJSONObject(0)
+        assertEquals("dev-1", sent.getString("deviceId"))
+        assertEquals(expectedSha("op-q1"), sent.getString("sha256"))
+        assertEquals("op-q1", sent.getJSONObject("payload").getString("operationId"))
+
+        // Zweiter Lauf: bereits zentral gesichert -> kein erneuter Upload.
+        val second = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now + 1000)
+        assertTrue("bereits gesichert ist keine Kandidatin", second.idle)
+        assertEquals("kein zweiter Upload", 1, transport.calls.size)
+    }
+
+    @Test
+    fun quarantineWrongDeviceIdIsRejectedAndRetried() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(quarantineReceipt("op-q1", deviceId = "dev-other"))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertEquals("Retry erforderlich", true, outcome.retryRequested)
+
+        val row = store.rows["op-q1"]!!
+        assertEquals("Status unverändert", "pending", row.status)
+        assertNull("kein Receipt", row.receiptId)
+        assertNull("kein Quarantäne-Receipt gespeichert", row.quarantineReceiptJson)
+        assertEquals("nicht als erfolgreich markiert", "not_backed_up", row.backupStatus)
+        assertEquals("Retry-Grund", "receipt_device_mismatch", row.quarantineErrorCode)
+        assertEquals("Original-Operation-ID", "op-q1", row.operationId)
+        assertEquals("Payload unverändert", quarantinePayload("op-q1"), row.payloadJson)
+    }
+
+    @Test
+    fun quarantineWrongOperationIdIsRejectedAndRetried() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            // Receipt für eine andere Operation (mit gültiger Prüfsumme dieses Fremd-Inhalts)
+            receiptsOf(quarantineReceipt("op-other", sha256 = expectedSha("op-other")))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        val row = store.rows["op-q1"]!!
+        assertEquals("Status unverändert", "pending", row.status)
+        assertNull("kein Receipt", row.receiptId)
+        assertEquals("Retry-Grund", "receipt_for_unknown_operation", row.quarantineErrorCode)
+        assertEquals("Original-Operation-ID bleibt", "op-q1", row.operationId)
+    }
+
+    @Test
+    fun quarantineWrongSha256IsRejectedAndRetried() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(quarantineReceipt("op-q1", sha256 = "b".repeat(64)))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        val row = store.rows["op-q1"]!!
+        assertEquals("Status unverändert", "pending", row.status)
+        assertNull("kein Receipt", row.receiptId)
+        assertEquals("Retry-Grund", "receipt_sha256_mismatch", row.quarantineErrorCode)
+        assertNull("kein Quarantäne-Receipt", row.quarantineReceiptJson)
+    }
+
+    @Test
+    fun quarantineMalformedSha256IsRejectedAndRetried() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(quarantineReceipt("op-q1", sha256 = "not-a-sha256"))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        assertEquals("Retry-Grund", "receipt_sha256_malformed", store.rows["op-q1"]!!.quarantineErrorCode)
+        assertEquals("Status unverändert", "pending", store.rows["op-q1"]!!.status)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+    }
+
+    @Test
+    fun quarantineMissingEventIdForAlreadyServerConfirmedIsRejected() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(quarantineReceipt("op-q1", storageStatus = "already_server_confirmed", eventId = null))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.serverConfirmed)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        val row = store.rows["op-q1"]!!
+        assertEquals("Status unverändert", "pending", row.status)
+        assertNull("kein Receipt erfunden", row.receiptId)
+        assertNull("kein Event-ID gesetzt", row.serverConfirmedEventId)
+        assertEquals("Retry-Grund", "receipt_missing_event_id", row.quarantineErrorCode)
+    }
+
+    @Test
+    fun quarantineMissingQuarantineIdIsRejectedAndRetried() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(quarantineReceipt("op-q1", quarantineId = null))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        assertEquals("Retry-Grund", "receipt_missing_quarantine_id", store.rows["op-q1"]!!.quarantineErrorCode)
+        assertEquals("Status unverändert", "pending", store.rows["op-q1"]!!.status)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+    }
+
+    @Test
+    fun quarantineUnknownStatusIsRejectedAndRetried() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(quarantineReceipt("op-q1", storageStatus = "unbekannter_status"))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        assertEquals("Retry-Grund", "receipt_unknown_status", store.rows["op-q1"]!!.quarantineErrorCode)
+        assertEquals("Status unverändert", "pending", store.rows["op-q1"]!!.status)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+    }
+
+    @Test
+    fun quarantineDuplicateReceiptForSameOperationIdIsRejected() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1), qop("op-q2", sequenceNo = 2)))
+        val transport = FakeQuarantineTransport {
+            // Derselbe Receipt zweimal, die zweite Operation fehlt.
+            receiptsOf(
+                quarantineReceipt("op-q1"),
+                quarantineReceipt("op-q1")
+            )
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Teil-Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        assertEquals("keine Markierung fuer op-q1", "not_backed_up", store.rows["op-q1"]!!.backupStatus)
+        assertEquals("keine Markierung fuer op-q2", "not_backed_up", store.rows["op-q2"]!!.backupStatus)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+        assertNull(store.rows["op-q2"]!!.receiptId)
+        assertEquals("Retry-Grund Duplikat", "duplicate_receipt_operation_id", store.rows["op-q1"]!!.quarantineErrorCode)
+        assertEquals("Retry-Grund Duplikat", "duplicate_receipt_operation_id", store.rows["op-q2"]!!.quarantineErrorCode)
+    }
+
+    @Test
+    fun quarantineMissingReceiptForSentOperationIsRetriedWithoutAnyMarking() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1), qop("op-q2", sequenceNo = 2)))
+        val transport = FakeQuarantineTransport {
+            // Nur ein Receipt fuer die erste Operation.
+            receiptsOf(quarantineReceipt("op-q1"))
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        assertEquals("keine Markierung op-q1", "not_backed_up", store.rows["op-q1"]!!.backupStatus)
+        assertEquals("keine Markierung op-q2", "not_backed_up", store.rows["op-q2"]!!.backupStatus)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+        assertNull(store.rows["op-q2"]!!.receiptId)
+        assertEquals("Retry-Grund Anzahl", "receipt_count_mismatch", store.rows["op-q1"]!!.quarantineErrorCode)
+        assertEquals("Retry-Grund Anzahl", "receipt_count_mismatch", store.rows["op-q2"]!!.quarantineErrorCode)
+    }
+
+    @Test
+    fun quarantineMalformedOrEmptyJsonIsRetried() = runBlocking {
+        // (a) Antwort ist JSON, enthält aber keine Receipts (abgeschnitten/garbt).
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val emptyResponse = FakeQuarantineTransport { JSONObject() }
+        val outcome = QuarantineSyncEngine(store).runOnce(emptyResponse, currentDeviceId = "dev-1", now = now)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertEquals("Retry-Grund Antwort", "upload_response_invalid", store.rows["op-q1"]!!.quarantineErrorCode)
+        assertEquals("Status unverändert", "pending", store.rows["op-q1"]!!.status)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+
+        // (b) Leere Receipts-Liste.
+        val storeB = FakeStore(listOf(qop("op-q2", sequenceNo = 1)))
+        val emptyReceipts = FakeQuarantineTransport { receiptsOf() }
+        val outcomeB = QuarantineSyncEngine(storeB).runOnce(emptyReceipts, currentDeviceId = "dev-1", now = now)
+        assertTrue("Retry erforderlich", outcomeB.retryRequested)
+        assertEquals("Retry-Grund Anzahl", "receipt_count_mismatch", storeB.rows["op-q2"]!!.quarantineErrorCode)
+        assertEquals("Status unverändert", "pending", storeB.rows["op-q2"]!!.status)
+
+        // (c) Receipts-Eintrag ist kein Objekt (beschädigt).
+        val storeC = FakeStore(listOf(qop("op-q3", sequenceNo = 1)))
+        val brokenEntry = FakeQuarantineTransport {
+            JSONObject().put("receipts", JSONArray(listOf(JSONObject.NULL)))
+        }
+        val outcomeC = QuarantineSyncEngine(storeC).runOnce(brokenEntry, currentDeviceId = "dev-1", now = now)
+        assertTrue("Retry erforderlich", outcomeC.retryRequested)
+        assertEquals("Retry-Grund Eintrag", "receipt_not_object", storeC.rows["op-q3"]!!.quarantineErrorCode)
+        assertEquals("Status unverändert", "pending", storeC.rows["op-q3"]!!.status)
+        assertNull(storeC.rows["op-q3"]!!.receiptId)
+    }
+
+    @Test
+    fun quarantineNetworkFailureAfterServerCommitDoesNotMarkSuccessAndRetries() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val failing = FakeQuarantineTransport { throw java.io.IOException("Verbindung nach Server-Commit abgebrochen") }
+
+        val first = QuarantineSyncEngine(store).runOnce(failing, currentDeviceId = "dev-1", now = now)
+        assertTrue("Retry erforderlich", first.retryRequested)
+        assertEquals("kein Erfolg", 0, first.centrallyStored)
+        assertEquals("keine Serverbestätigung", 0, first.serverConfirmed)
+
+        val row = store.rows["op-q1"]!!
+        assertEquals("Status NICHT erfolgreich", "pending", row.status)
+        assertNull("kein Receipt erfunden", row.receiptId)
+        assertNull("kein Quarantäne-Receipt", row.quarantineReceiptJson)
+        assertEquals("nicht als gesichert markiert", "not_backed_up", row.backupStatus)
+        assertEquals("Retry-Grund", "quarantine_upload_failed", row.quarantineErrorCode)
+
+        // Server hat committed: der wiederholte Upload mit derselben Operation-ID
+        // wird idempotent bedient und liefert den Receipt.
+        val recovered = FakeQuarantineTransport { records -> autoQuarantineResponse(records) }
+        val second = QuarantineSyncEngine(store).runOnce(recovered, currentDeviceId = "dev-1", now = now + 1000)
+
+        assertEquals("Retry gelungen", 1, second.centrallyStored)
+        assertEquals("kein Retry", false, second.retryRequested)
+        val recoveredRow = store.rows["op-q1"]!!
+        assertEquals("lokaler Status bleibt pending", "pending", recoveredRow.status)
+        assertNull("kein normaler Receipt", recoveredRow.receiptId)
+        assertEquals("nur Quarantänemetadaten", "centrally_backed_up", recoveredRow.backupStatus)
+        assertEquals("keine Buchung bestätigt", 0, second.serverConfirmed)
+        assertEquals("Original-Payload unverändert", quarantinePayload("op-q1"), recoveredRow.payloadJson)
+        assertEquals("Originale Operation-ID", "op-q1", recoveredRow.operationId)
+    }
+
+    @Test
+    fun quarantineUnauthorizedMarksManualExportAndDoesNotMarkSuccess() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1), qop("op-q2", sequenceNo = 2)))
+        val transport = FakeQuarantineTransport {
+            throw TimeTrackingApi.ApiException(403, "device_blocked", "Gerät wurde gesperrt")
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Erfolg", 0, outcome.centrallyStored)
+        assertEquals("Manuell-Export erforderlich", 2, outcome.manualExportRequired)
+        assertTrue(store.rows.values.all { it.backupStatus == "manual_export_required" })
+        assertTrue(store.rows.values.all { it.status == "pending" })
+        assertTrue(store.rows.values.all { it.receiptId == null })
+    }
+
+    @Test
+    fun quarantineInvalidReceiptInBatchMarksNoOperationAtAll() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1), qop("op-q2", sequenceNo = 2)))
+        val transport = FakeQuarantineTransport {
+            // Erster Receipt gueltig, zweiter falsch -> atomar: keine Markierung.
+            receiptsOf(
+                quarantineReceipt("op-q1"),
+                quarantineReceipt("op-q2", sha256 = "c".repeat(64))
+            )
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("kein Teil-Erfolg", 0, outcome.centrallyStored)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        assertEquals("op-q1 nicht markiert", "not_backed_up", store.rows["op-q1"]!!.backupStatus)
+        assertEquals("op-q2 nicht markiert", "not_backed_up", store.rows["op-q2"]!!.backupStatus)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+        assertNull(store.rows["op-q2"]!!.receiptId)
+        assertEquals("Retry-Grund fuer beide", "receipt_sha256_mismatch", store.rows["op-q1"]!!.quarantineErrorCode)
+        assertEquals("Retry-Grund fuer beide", "receipt_sha256_mismatch", store.rows["op-q2"]!!.quarantineErrorCode)
+    }
+
+    @Test
+    fun quarantineRepeatedUploadAfterRestartIsIdempotent() = runBlocking {
+        // (a) Bereits zentral gesichert: nach "Neustart" kein erneuter Upload.
+        val backedUp = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val firstTransport = FakeQuarantineTransport { records -> autoQuarantineResponse(records) }
+        QuarantineSyncEngine(backedUp).runOnce(firstTransport, currentDeviceId = "dev-1", now = now)
+        assertEquals("Zeitstempel des ersten Versuchs", now, backedUp.rows["op-q1"]!!.quarantineLastAttemptAt)
+
+        val secondTransport = FakeQuarantineTransport { records -> autoQuarantineResponse(records) }
+        val afterRestart = QuarantineSyncEngine(backedUp).runOnce(secondTransport, currentDeviceId = "dev-1", now = now + 5000)
+        assertTrue("idle", afterRestart.idle)
+        assertEquals("kein neuer Upload nach Neustart", 0, secondTransport.calls.size)
+        val backedUpRow = backedUp.rows["op-q1"]!!
+        assertEquals("Status unverändert", "pending", backedUpRow.status)
+        assertNull("kein Receipt", backedUpRow.receiptId)
+        assertEquals("Metadaten unverändert", "centrally_backed_up", backedUpRow.backupStatus)
+        assertTrue(backedUpRow.quarantineReceiptJson!!.contains("q-op-q1"))
+
+        // (b) Bereits serverseitig bestätigt: erneuter Upload ist idempotent und
+        // erzeugt keine neue Buchung und keinen neuen Receipt.
+        val confirmed = FakeStore(listOf(qop("op-q2", status = "pending", sequenceNo = 2)))
+        val confirmedTransport = FakeQuarantineTransport { records ->
+            receiptsOf(
+                quarantineReceipt(
+                    operationId = "op-q2",
+                    storageStatus = "already_server_confirmed",
+                    eventId = "evt-original",
+                    timeTrackingStatus = "accepted"
+                )
+            )
+        }
+        val engine = QuarantineSyncEngine(confirmed)
+        val first = engine.runOnce(confirmedTransport, currentDeviceId = "dev-1", now = now)
+        assertEquals(1, first.serverConfirmed)
+        val confirmedRow = confirmed.rows["op-q2"]!!
+        assertEquals("Status unverändert", "pending", confirmedRow.status)
+        assertNull("kein normaler Receipt", confirmedRow.receiptId)
+        assertEquals("Original-Event-ID", "evt-original", confirmedRow.serverConfirmedEventId)
+        assertEquals("server_confirmed", confirmedRow.backupStatus)
+
+        // Zweiter Durchlauf nach der Metadatenaktualisierung (Neustart).
+        val confirmedSecondTransport = FakeQuarantineTransport { records ->
+            receiptsOf(
+                quarantineReceipt(
+                    operationId = "op-q2",
+                    storageStatus = "already_server_confirmed",
+                    eventId = "evt-original",
+                    timeTrackingStatus = "accepted"
+                )
+            )
+        }
+        val confirmedSecond = QuarantineSyncEngine(confirmed).runOnce(confirmedSecondTransport, currentDeviceId = "dev-1", now = now + 2000)
+        assertEquals("idempotent erneut bestaetigt", 1, confirmedSecond.serverConfirmed)
+        val confirmedRow2 = confirmed.rows["op-q2"]!!
+        assertEquals("Status weiterhin unverändert", "pending", confirmedRow2.status)
+        assertNull("kein neuer Receipt", confirmedRow2.receiptId)
+        assertEquals("dieselbe Event-ID", "evt-original", confirmedRow2.serverConfirmedEventId)
+        assertEquals("weiterhin server_confirmed", "server_confirmed", confirmedRow2.backupStatus)
+        assertEquals("Zeile nicht geloescht", 1, confirmed.rows.size)
+        assertEquals("Payload unverändert", quarantinePayload("op-q2"), confirmedRow2.payloadJson)
+        assertEquals("Operation-ID unverändert", "op-q2", confirmedRow2.operationId)
+    }
+
+    @Test
+    fun alreadyServerConfirmedFromQuarantineDoesNotChangeLocalBookingStatus() = runBlocking {
+        fun opWithDevice(id: String, status: String, seq: Long) = qop(id, status = status, sequenceNo = seq, device = "dev-1")
+
+        val pending = opWithDevice("op-a1", "pending", 1)
+        val conflict = opWithDevice("op-a2", "conflict", 2)
+        val store = FakeStore(listOf(pending, conflict))
+
+        // Fixture: gueltiges JSON. Beide Datensaetze werden VOR dem Engine-Aufruf
+        // ausdruecklich mit JSONObject geprueft (keine Raw-String-Escaping-Fehler).
+        val pendingPayload = JSONObject(pending.payloadJson)
+        val conflictPayload = JSONObject(conflict.payloadJson)
+        assertEquals("op-a1", pendingPayload.getString("operationId"))
+        assertEquals("dev-1", pendingPayload.getString("deviceId"))
+        assertEquals("op-a2", conflictPayload.getString("operationId"))
+        assertEquals("dev-1", conflictPayload.getString("deviceId"))
+
+        val transport = object : QuarantineBatchTransport {
+            override suspend fun upload(records: JSONArray): JSONObject {
+                val receipts = JSONArray()
+                for (index in 0 until records.length()) {
+                    val record = records.getJSONObject(index)
+                    receipts.put(
+                        quarantineReceipt(
+                            operationId = record.getString("operationId"),
+                            deviceId = record.getString("deviceId"),
+                            sha256 = record.getString("sha256"),
+                            storageStatus = "already_server_confirmed",
+                            eventId = "evt-" + record.getString("operationId"),
+                            timeTrackingStatus = "accepted"
+                        )
+                    )
+                }
+                return JSONObject().put("receipts", receipts)
+            }
+        }
+
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+        assertEquals(2, outcome.attempted)
+        assertEquals(2, outcome.serverConfirmed)
+        assertEquals(0, outcome.centrallyStored)
+        assertEquals("pending", store.rows["op-a1"]!!.status)
+        assertEquals("conflict", store.rows["op-a2"]!!.status)
+        assertNull("kein Buchungs-Receipt erfunden", store.rows["op-a1"]!!.receiptId)
+        assertEquals("evt-op-a1", store.rows["op-a1"]!!.serverConfirmedEventId)
+        assertEquals("server_confirmed", store.rows["op-a1"]!!.backupStatus)
+        assertEquals(now, store.rows["op-a1"]!!.serverConfirmedAt)
+        assertEquals("Payload unveraendert", quarantinePayload("op-a1"), store.rows["op-a1"]!!.payloadJson)
+        assertEquals("Operation-ID unveraendert", "op-a1", store.rows["op-a1"]!!.operationId)
+
+        // Idempotenter Replay: gleiche Metadaten, keine neue Buchung, nichts geloescht.
+        val second = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now + 1)
+        assertEquals(2, second.serverConfirmed)
+        assertEquals("pending", store.rows["op-a1"]!!.status)
+        assertEquals("conflict", store.rows["op-a2"]!!.status)
+        assertNull(store.rows["op-a1"]!!.receiptId)
+        assertEquals("evt-op-a1", store.rows["op-a1"]!!.serverConfirmedEventId)
+        assertEquals("server_confirmed", store.rows["op-a1"]!!.backupStatus)
+        assertEquals("nichts geloescht", 2, store.rows.size)
+        assertEquals("Payload unveraendert (2. Lauf)", quarantinePayload("op-a1"), store.rows["op-a1"]!!.payloadJson)
+    }
+
+    @Test
+    fun quarantineIntegrityConflictIsStoredAsConflictWithoutBooking() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(
+                quarantineReceipt(
+                    operationId = "op-q1",
+                    storageStatus = "integrity_conflict",
+                    quarantineId = "q-conflict",
+                    note = "Inhaltskonflikt: abweichender Originalinhalt"
+                )
+            )
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("Konflikt zaehlt", 1, outcome.integrityConflicts)
+        assertEquals("keine zentrale Sicherung", 0, outcome.centrallyStored)
+        assertEquals("keine Serverbestaetigung", 0, outcome.serverConfirmed)
+        assertFalse("kein Retry", outcome.retryRequested)
+
+        val row = store.rows["op-q1"]!!
+        assertEquals("Konflikt wird gespeichert", "conflict", row.status)
+        assertEquals("central_integrity_conflict", row.backupStatus)
+        assertEquals("Server-Begruendung", "Inhaltskonflikt: abweichender Originalinhalt", row.conflictReason)
+        assertEquals("central_integrity_conflict", row.errorCode)
+        assertNull("kein Buchungs-Receipt", row.receiptId)
+        assertEquals("Payload unveraendert", quarantinePayload("op-q1"), row.payloadJson)
+        assertEquals("Operation-ID unveraendert", "op-q1", row.operationId)
+
+        // Ein Integritätskonflikt wird nicht automatisch erneut hochgeladen,
+        // sondern bleibt zur manuellen Prüfung erhalten.
+        val second = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now + 1000)
+        assertTrue("idle", second.idle)
+        assertEquals("Status bleibt conflict", "conflict", store.rows["op-q1"]!!.status)
+        assertNull(store.rows["op-q1"]!!.receiptId)
+    }
+
+    @Test
+    fun quarantineAlreadyServerConfirmedRequiresAcceptedTimeTrackingStatus() = runBlocking {
+        val store = FakeStore(listOf(qop("op-q1", sequenceNo = 1)))
+        val transport = FakeQuarantineTransport {
+            receiptsOf(
+                quarantineReceipt(
+                    operationId = "op-q1",
+                    storageStatus = "already_server_confirmed",
+                    eventId = "evt-1",
+                    timeTrackingStatus = "pending"
+                )
+            )
+        }
+        val outcome = QuarantineSyncEngine(store).runOnce(transport, currentDeviceId = "dev-1", now = now)
+
+        assertEquals("keine Serverbestaetigung", 0, outcome.serverConfirmed)
+        assertTrue("Retry erforderlich", outcome.retryRequested)
+        val row = store.rows["op-q1"]!!
+        assertEquals("Status unveraendert", "pending", row.status)
+        assertNull("kein Receipt erfunden", row.receiptId)
+        assertNull("kein Event-ID gesetzt", row.serverConfirmedEventId)
+        assertEquals("Retry-Grund", "receipt_time_tracking_not_accepted", row.quarantineErrorCode)
     }
 }
