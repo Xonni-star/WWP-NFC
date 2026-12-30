@@ -1,0 +1,26 @@
+P1.2 – Geräte-Reinstall/UI-Preflight (Samsung SM-S901B)
+
+Datum: 2026-12-30, CET
+Gerät: 100.95.75.84:43033, SM_S901B, Android 16 / API 36
+Freigabe: Nutzer lässt die App deinstallieren, da sie nur für die Testinstanz ist.
+
+Vorher:
+- Release-App com.wachtwerk.timetracking 1.4.3 / versionCode 17
+- lastUpdateTime 2026-12-28 12:56:07
+- Release-Signatur Alfa Security Soft (SHA-256 2e01701c6f215d88d25111cc51503adeddf512f99ac7d245c6bbf4f172df2943)
+- UI: Server online / Gerät aktiv / Sync 0 wartend / Bereit für NFC-Ausweis
+
+Aktionen:
+1. adb uninstall com.wachtwerk.timetracking -> Success
+2. Installiert: android/app/build/outputs/apk/debug/app-debug.apk (1.4.3/17, lastUpdateTime 2026-12-30 07:18:12, Signatur PackageSignatures{be6cec5..., signatures:[b2da14c8]})
+3. Installiert: android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk (debug-signed, com.wachtwerk.timetracking.test)
+4. adb shell am instrument -w -r com.wachtwerk.timetracking.test/androidx.test.runner.AndroidJUnitRunner -> OK (14 tests), 8,308 s, 0 FAIL
+5. App gestartet: UI "Wachtwerk Pro | ZEITERFASSUNGSTERMINAL | Gerät registrieren"; "Die App erstellt eine dauerhafte Geräte-ID ... Nach der Registrierung muss die Verwaltung das Terminal freigeben." Feld HTTPS-Server-URL, Button "Sicher registrieren". Keine Registrierung/Freigabe; keine Geräte-ID/Buchung.
+6. run-as com.wachtwerk.timetracking id -> uid=10335(u0_a335)
+7. Datenbank (fresh install): databases/wachtwerk-time-tracking.db; PRAGMA user_version=6; Tabellen: android_metadata, pending_operations, room_master_table; PRAGMA integrity_check=ok; SELECT COUNT(*) FROM pending_operations -> 0.
+
+Hinweise:
+- Der Reinstall ist kein Update- und kein Rollback-Test; App-Daten, lokale Geräte-ID/Registrierung und die Offline-Queue der alten Release-App sind entfernt. Die alte Release-App war laut Nutzer nur Testinstanz; vor dem Reinstall war die UI online mit 0 wartend. Die serverseitige Geräteregistrierung/Freigabe muss neu erfolgen.
+- C-03 Altlasten/DB-Migration sind nach dieser Freigabe nicht testbar; frische Installation/Schema 6 geprüft.
+- C-04 ist jetzt PASS (14/14 auf echtem Gerät). C-05 echtes Tag-Lesen/Buchung ist weiterhin BLOCKIERT, weil die App unregistriert ist, keine Verwaltungsfreigabe vorliegt und kein Testtag/Mitarbeiter/Site bereitgestellt wurde.
+- Keine Passwörter, TOTP-Geheimnisse oder privaten Schlüssel anfordern/verwendet. Kein Push/Deploy.
