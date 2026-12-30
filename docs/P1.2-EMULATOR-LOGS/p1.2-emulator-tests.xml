@@ -1,0 +1,24 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuite name="com.wachtwerk.timetracking.nfc.NfcHardwareInstrumentationTest" tests="14" failures="0" errors="0" skipped="1" time="8.174" timestamp="2026-12-30T05:33:50" hostname="localhost">
+  <properties>
+    <property name="device" value="sync_test(AVD) - 15" />
+    <property name="flavor" value="" />
+    <property name="project" value=":app" />
+  </properties>
+  <testcase name="physicalNfcCapabilityIsReportedNotSimulated" classname="com.wachtwerk.timetracking.nfc.NfcHardwareInstrumentationTest" time="0.068">
+    <skipped />
+  </testcase>
+  <testcase name="freshInsertUsesBackupStatusDefault" classname="com.wachtwerk.timetracking.offline.OfflineQueueStressTest" time="0.029" />
+  <testcase name="queueSurvivesOnDiskReopen" classname="com.wachtwerk.timetracking.offline.OfflineQueueStressTest" time="0.531" />
+  <testcase name="rejectionIsAuditableAndDoesNotBlockTheQueue" classname="com.wachtwerk.timetracking.offline.OfflineQueueStressTest" time="0.182" />
+  <testcase name="queueSurvivesDatabaseReopen" classname="com.wachtwerk.timetracking.offline.OfflineQueueStressTest" time="0.165" />
+  <testcase name="manyBookingsKeepOrderAndNoDuplicates" classname="com.wachtwerk.timetracking.offline.OfflineQueueStressTest" time="0.859" />
+  <testcase name="offlineBleibtGespeichertundSyncNachWiederherstellung" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.746" />
+  <testcase name="geraetewiderruf403HaeltAlleAlsKonfliktOhneLoeschung" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.566" />
+  <testcase name="onlineMehrereBuchungenWerdenEinmalMitReceiptSynchronisiert" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.544" />
+  <testcase name="teilweiserBatchWiederholttNurDenOffenenTeil" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.763" />
+  <testcase name="unbekannteErgebniszeilenWerdenIgnoriert" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.548" />
+  <testcase name="appNeustartReopenDatenbankUndAutomatischeSynchronisierung" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.767" />
+  <testcase name="abbruchNachCommitDannDublettOhneDoppelbuchung" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.721" />
+  <testcase name="dauerhafteFehlerWerdenAbgelehntUndNichtGeloeschent" classname="com.wachtwerk.timetracking.offline.SyncOfflineIntegrationTest" time="0.558" />
+</testsuite>
