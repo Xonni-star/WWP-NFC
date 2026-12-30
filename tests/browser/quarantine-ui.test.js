@@ -379,20 +379,23 @@ async function run() {
         await page.fill('#quarantine-export-confirm', 'kurz');
         const downloadPromise = page.waitForEvent('download', { timeout: 3000 }).catch(() => null);
         await page.click('[data-action="quarantine-export-run"]');
+        // Toast zuerst prüfen, damit er nicht nach dem 3s-Download-Wait abgeblitzt ist.
+        await page.waitForFunction(() => document.querySelector('#toast-root')?.textContent?.includes('12 Zeichen'), undefined, { timeout: 10000 });
+        assert.ok((await page.textContent('#toast-root')).includes('12 Zeichen'), 'Hinweis auf Passwortlänge');
         const download = await downloadPromise;
         assert.equal(download, null, 'Kurzes Passwort darf nicht exportieren');
         assert.equal(posts, 0, 'Client validiert das Passwort vor dem Request');
-        await page.waitForFunction(() => document.querySelector('#toast-root')?.textContent?.includes('12 Zeichen'), undefined, { timeout: 3000 });
-        assert.ok((await page.textContent('#toast-root')).includes('12 Zeichen'), 'Hinweis auf Passwortlänge');
 
         // UI: Passwort/Bestätigung weichen ab -> keine Anfrage.
         await page.fill('#quarantine-export-password', EXPORT_PASSWORD);
         await page.fill('#quarantine-export-confirm', 'Anderes-Passwort-2026!');
         const downloadPromise2 = page.waitForEvent('download', { timeout: 3000 }).catch(() => null);
         await page.click('[data-action="quarantine-export-run"]');
-        assert.equal(await downloadPromise2, null, 'Mismatch darf nicht exportieren');
-        await page.waitForFunction(() => document.querySelector('#toast-root')?.textContent?.includes('stimmen nicht überein'), undefined, { timeout: 3000 });
+        // Toast zuerst prüfen, damit er nicht nach dem 3s-Download-Wait abgeblitzt ist.
+        await page.waitForFunction(() => document.querySelector('#toast-root')?.textContent?.includes('stimmen nicht überein'), undefined, { timeout: 10000 });
         assert.ok((await page.textContent('#toast-root')).includes('stimmen nicht überein'), 'Hinweis auf Passwort-Mismatch');
+        const download2 = await downloadPromise2;
+        assert.equal(download2, null, 'Mismatch darf nicht exportieren');
 
         // Manipulierte Serverantwort (Metadaten) -> kein Download, Fehlermeldung.
         await page.locator('#modal-root .modal').locator('[data-action="close-modal"]').first().click().catch(() => {});
@@ -407,9 +410,11 @@ async function run() {
         });
         const tamperedDownloadPromise = page.waitForEvent('download', { timeout: 3000 }).catch(() => null);
         await page.click('[data-action="quarantine-export-run"]');
-        assert.equal(await tamperedDownloadPromise, null, 'Manipulierter Export darf nicht heruntergeladen werden');
+        // Toast zuerst prüfen, damit er nicht nach dem 3s-Download-Wait abgeblitzt ist.
         await page.waitForFunction(() => document.querySelector('#toast-root')?.textContent?.includes('manipuliert'), undefined, { timeout: 10000 });
         assert.ok((await page.textContent('#toast-root')).includes('manipuliert'), 'Manipulationsfehler wird angezeigt');
+        const tamperedDownload = await tamperedDownloadPromise;
+        assert.equal(tamperedDownload, null, 'Manipulierter Export darf nicht heruntergeladen werden');
       } finally {
         await browser.close();
       }
