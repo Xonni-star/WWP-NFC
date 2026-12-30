@@ -485,3 +485,5 @@ html.is-site-lead .notice-strip.scope-hint{border-color:#f2d9a8;background:#fff8
 .bg-blue{background:#3b82f6}
 .badge-warn{background:#fff5e8;color:#ce8129}
 .badge-danger{background:#fff0f0;color:#c64e56}
+.app-version-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 18px;margin-top:24px;padding-top:14px;border-top:1px solid var(--line);color:var(--text-muted);font-size:.68rem}
+.app-version-footer .app-version{font-variant-numeric:tabular-nums;color:var(--text)}
