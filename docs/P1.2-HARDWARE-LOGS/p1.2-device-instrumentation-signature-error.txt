@@ -1,0 +1,24 @@
+INSTRUMENTATION_STATUS: Error=Permission Denial: starting instrumentation ComponentInfo{com.wachtwerk.timetracking.test/androidx.test.runner.AndroidJUnitRunner} from pid=11193, uid=2000 not allowed because package com.wachtwerk.timetracking.test does not have a signature matching the target com.wachtwerk.timetracking
+INSTRUMENTATION_STATUS: id=ActivityManagerService
+INSTRUMENTATION_STATUS_CODE: -1
+onError: commandError=true message=Permission Denial: starting instrumentation ComponentInfo{com.wachtwerk.timetracking.test/androidx.test.runner.AndroidJUnitRunner} from pid=11193, uid=2000 not allowed because package com.wachtwerk.timetracking.test does not have a signature matching the target com.wachtwerk.timetracking
+java.lang.SecurityException: Permission Denial: starting instrumentation ComponentInfo{com.wachtwerk.timetracking.test/androidx.test.runner.AndroidJUnitRunner} from pid=11193, uid=2000 not allowed because package com.wachtwerk.timetracking.test does not have a signature matching the target com.wachtwerk.timetracking
+	at android.os.Parcel.createExceptionOrNull(Parcel.java:3354)
+	at android.os.Parcel.createException(Parcel.java:3338)
+	at android.os.Parcel.readException(Parcel.java:3321)
+	at android.os.Parcel.readException(Parcel.java:3263)
+	at android.app.IActivityManager$Stub$Proxy.startInstrumentation(IActivityManager.java:6938)
+	at com.android.commands.am.Instrument.run(Instrument.java:541)
+	at com.android.commands.am.Am.runInstrument(Am.java:213)
+	at com.android.commands.am.Am.onRun(Am.java:85)
+	at com.android.internal.os.BaseCommand.run(BaseCommand.java:63)
+	at com.android.commands.am.Am.main(Am.java:54)
+	at com.android.internal.os.RuntimeInit.nativeFinishInit(Native Method)
+	at com.android.internal.os.RuntimeInit.main(RuntimeInit.java:410)
+Caused by: android.os.RemoteException: Remote stack trace:
+	at com.android.server.am.ActivityManagerService.startInstrumentation(qb/117458265 8f214ffcc78b723c0c2e4d20c25bbb5a6544558dce156d965c437b8b8794970b:391)
+	at android.app.IActivityManager$Stub.onTransact$startInstrumentation$(IActivityManager.java:12583)
+	at android.app.IActivityManager$Stub.onTransact(IActivityManager.java:3410)
+	at com.android.server.am.ActivityManagerService.onTransact(qb/117458265 8f214ffcc78b723c0c2e4d20c25bbb5a6544558dce156d965c437b8b8794970b:425)
+	at android.os.Binder.execTransactInternal(Binder.java:1470)
+
