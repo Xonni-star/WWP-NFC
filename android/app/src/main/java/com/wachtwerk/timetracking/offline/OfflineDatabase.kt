@@ -3,6 +3,7 @@ package com.wachtwerk.timetracking.offline
 import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -65,6 +66,7 @@ data class PendingOperation(
     val restoredAt: Long? = null,
     /** Bestätigt ausschließlich zentrale Quarantänespeicherung, nie Arbeitszeit. */
     val quarantineReceiptJson: String? = null,
+    @ColumnInfo(defaultValue = "not_backed_up")
     val backupStatus: String = "not_backed_up",
     val quarantineLastAttemptAt: Long? = null,
     val quarantineErrorCode: String? = null,

@@ -98,6 +98,19 @@ class OfflineQueueStressTest {
     }
 
     @Test
+    fun freshInsertUsesBackupStatusDefault(): Unit = runBlocking {
+        // Regressionsfall: frische Room-Schema (v6) muss das NOT-NULL-Feld
+        // backupStatus per Default setzen, auch wenn der Raw-Insert es nicht
+        // explizit schreibt. Vorherige Fassung: NOT NULL constraint failed.
+        val result = SyncQueue.enqueue(context, "op-default", payload("e-9", "check_in"))
+        assertEquals("Buchung muss gespeichert werden", 1, SyncQueue.pendingCount(context))
+        val row = db.pendingOperations().get("op-default")
+        assertTrue("Zeile muss existieren", row != null)
+        assertEquals("backupStatus muss den Default tragen", "not_backed_up", row!!.backupStatus)
+        assertTrue("Insert muss Stored liefern", result is EnqueueResult.Stored)
+    }
+
+    @Test
     fun rejectionIsAuditableAndDoesNotBlockTheQueue(): Unit = runBlocking {
         repeat(10) { i -> SyncQueue.enqueue(context, "op-x-$i", payload("e-3", "check_in")) }
         db.pendingOperations().reject("op-x-3", "shift_window", "Ausserhalb der Schicht", "Ausserhalb der Schicht", System.currentTimeMillis())
