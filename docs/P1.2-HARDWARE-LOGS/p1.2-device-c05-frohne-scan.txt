@@ -1,0 +1,24 @@
+C-05 / Frohne-Tag / 30.12.2026 11:54–12:05 CET
+================================================
+Gerät: fea0dbb7-d3cf-4abe-bc94-7e3555727c5f (Samsung SM-S901B, App 1.4.2/16, Schema 3)
+Site: s-mxu9oor1-1szd (Kooperative Leitstelle der Feuerwehr Berlin)
+Tag: 04C374734C0289 (standard), Mitarbeiter e-011 Mirko Frohne, Status aktiv
+Schicht: sh-xlsx-e-011-2026-12-30-NT, 06:00–18:00, Site s-mxu9oor1-1szd
+Scan: 11:54 CET, Aktion check_in, Tag gelesen
+
+Ergebnis:
+- Tag erkannt; UID 04C374734C0289 im Scan-Log der Verwaltung gespeichert.
+- KEINE Buchung: kein time_tracking_event, kein Sync-Receipt, keine pending_operation.
+- Datenlage im .de-Teststore konsistent: Tag aktiv, Employee e-011 aktiv, Schicht 06:00–18:00,
+  Device fea0dbb7 aktiv, Site identisch.
+
+Beobachtung:
+- Die App 1.4.2 reagiert mit dem Text „UID im Scan-Log der Verwaltung gespeichert“.
+  Der exakte Server-Fehlercode wird in der App nicht angezeigt.
+- Es ist damit nicht bewiesen, dass die aktuelle Installation eine echte Employee-Buchung
+  auslösen kann. Der 1.4.3-Build bzw. ein Modus-/Rollenwechsel muss dafür geprüft werden.
+- Handy unverändert: kein Reinstall, keine Deinstallation, keine Datenänderung.
+
+Logs:
+- Logcat: D/Wachtwerk(15740): Scan: tag=04C374734C0289 requestedAction=check_in
+- UI nach Scan: „Ausweis erkannt / UID im Scan-Log der Verwaltung gespeichert.“
