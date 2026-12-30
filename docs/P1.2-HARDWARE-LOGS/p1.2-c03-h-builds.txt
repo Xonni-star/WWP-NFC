@@ -1,0 +1,20 @@
+P1.2 – C-03/H-Build-Evidenz
+
+v16.4.2 / versionCode 16 (Alt-Commit 8d688fa, DB-Schema 3):
+- Release: /home/xonni/.hermes/profiles/hompage/cache/scratch/wwp-v16/android/app/build/outputs/apk/release/app-release.apk
+  SHA-256 afa02899fb9e10513ab9e04f7e600a08c89f5fa471f967be2d6c94a08758e350
+  Signatur: CN=Alfa Security Soft, SHA-256 2e01701c6f215d88d25111cc51503adeddf512f99ac7d245c6bbf4f172df2943 (identisch mit aktuellem v17-Release)
+- Debug: .../app/build/outputs/apk/debug/app-debug.apk
+  SHA-256 2f30753e1f04e1e7623a861b912526b95999406119d4119c36eff23b9fbfc6e8
+  DB-Schema: 3
+
+v17.4.3 / versionCode 17 (HEAD 6a89327, DB-Schema 6):
+- Release: /home/xonni/WWP-NFC/android/app/build/outputs/apk/release/app-release.apk
+  SHA-256 b7c4ba85c1346df0076cfa9aff423863b8424b9cf00442472ceb5244523e0eed
+  Signatur: identisch wie v16-Release
+- DB-Schema: 6
+
+Verwendung:
+- C-03: v16-Debug/Release mit Altlasten/Alt-Daten installieren, auf v17 aktualisieren, Schema 6/Integrität/Counts/Queue prüfen.
+- H: v16-Release → v17-Release (reguläres Update), dann ggf. v18-Testbuild für weitere Update-/Rollback-/Fehlerfälle. Release-Signatur identisch, daher Update kompatibel.
+- Der v16-Build ist lokal im Scratch gebaut; die Installation erfordert den zuvor freigegebenen App-Wechsel (Release-Daten/Registrierung der Testinstanz gehen verloren).

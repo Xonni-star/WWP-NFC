@@ -323,6 +323,7 @@ function verifyCertificateChain(chain, now = Date.now()) {
  * @param {string} [options.challenge] base64url-kodierte Server-Nonce
  * @param {string} options.packageName erwarteter Android-Paketname
  * @param {string|null} [options.signingDigest] erwarteter SHA-256-Digest (hex)
+ * @param {string|null} [options.extraSigningDigest] optional zweiter erlaubter Digest
  * @param {string|null} [options.expectedChallenge] Alias für challenge
  * @param {number} [options.now] Prüfzeitpunkt
  * @returns {{status:'verified'|'failed'|'unsupported', verified:boolean,
@@ -334,6 +335,7 @@ function verifyAttestation({
   challenge = '',
   packageName,
   signingDigest = null,
+  extraSigningDigest = null,
   expectedChallenge = null,
   now = Date.now()
 }) {
@@ -396,11 +398,11 @@ function verifyAttestation({
     if (!application.packages.some((entry) => entry.name === packageName)) {
       throw new Error('Attestation gehört nicht zu dieser App');
     }
-    if (signingDigest) {
-      const expectedDigest = String(signingDigest).replace(/:/g, '').toLowerCase();
-      if (!application.digests.includes(expectedDigest)) {
-        throw new Error('Attestation-Signatur stimmt nicht mit der App überein');
-      }
+    const allowedDigests = [signingDigest, extraSigningDigest]
+      .filter(Boolean)
+      .map((value) => String(value).replace(/:/g, '').toLowerCase());
+    if (allowedDigests.length && !allowedDigests.some((digest) => application.digests.includes(digest))) {
+      throw new Error('Attestation-Signatur stimmt nicht mit der App überein');
     }
 
     // 3c. RootOfTrust ausschließlich aus dem Hardware-Bereich.

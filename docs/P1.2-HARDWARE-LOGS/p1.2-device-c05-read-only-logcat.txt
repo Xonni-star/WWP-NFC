@@ -1,0 +1,4 @@
+D/Wachtwerk(23638): Scan: tag=1D773B72241080 requestedAction=check_in
+D/Wachtwerk(23638): Scan: tag=04632F234C0289 requestedAction=null isAdminTag=false
+D/Wachtwerk(23638): Scan: tag=04632F234C0289 requestedAction=check_in
+D/Wachtwerk(23638): Scan: tag=04632F234C0289 requestedAction=check_in

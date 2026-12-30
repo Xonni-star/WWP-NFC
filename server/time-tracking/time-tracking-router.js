@@ -760,12 +760,26 @@ function createTimeTrackingRouter(options) {
             challenge: attestationChallengeRow.nonce,
             expectedChallenge: attestationChallengeRow.nonce,
             packageName: 'com.wachtwerk.timetracking',
-            signingDigest: process.env.ANDROID_SIGNING_SHA256 || null
+            signingDigest: process.env.ANDROID_SIGNING_SHA256 || null,
+            extraSigningDigest: process.env.ANDROID_DEBUG_SIGNING_SHA256 || null
           })
         : { status: 'unsupported', verified: false, securityLevel: 'unknown', reason: 'Keine Attestation-Kette übermittelt' };
       // Fail-closed: Nur eine wirklich geprüfte Attestation darf "verified" sein.
       if (attestationResult.verified !== true && attestationResult.status === 'verified') {
         attestationResult.status = 'failed';
+      }
+      // Test-only Debug-Freigabe: ausschliesslich auf .de/apleona aktiviert,
+      // niemals in der .com-Produktion. Der Debug-Build wird dann aus den
+      // Client-Metadaten/Challenge registriert; die Attestation bleibt unverifiziert.
+      let attestationForVersion = attestationResult;
+      if (process.env.ALLOW_DEBUG_DEVICES === 'true' && attestationResult.verified !== true) {
+        attestationForVersion = {
+          ...attestationResult,
+          status: 'unsupported',
+          verified: false,
+          appVersionCode: metadata.versionCode,
+          securityLevel: 'unknown'
+        };
       }
       // Nur freigegebene App-Versionen dürfen neue Geräte registrieren.
       // Die Version muss aus der ATTESTIERTEN App-ID stammen. Ein Rückfall auf
@@ -774,9 +788,9 @@ function createTimeTrackingRouter(options) {
       // geprüft und abgelehnt wurde. Sonst könnte ein manipulierter Client
       // eine alte Version als aktuell ausgeben.
       let versionCheck;
-      if (Number.isFinite(Number(attestationResult.appVersionCode))) {
-        versionCheck = checkAndroidVersion(attestationResult.appVersionCode);
-      } else if (attestationResult.status === 'unsupported') {
+      if (Number.isFinite(Number(attestationForVersion.appVersionCode))) {
+        versionCheck = checkAndroidVersion(attestationForVersion.appVersionCode);
+      } else if (attestationForVersion.status === 'unsupported') {
         versionCheck = checkAndroidVersion(metadata.versionCode);
       } else {
         versionCheck = { ok: false, reason: 'App-Version nicht aus der Attestation bestätigt', code: 'app_version_unattested' };
@@ -785,20 +799,20 @@ function createTimeTrackingRouter(options) {
         await client.query('ROLLBACK');
         return res.status(426).json({ error: versionCheck.reason, code: versionCheck.code });
       }
-      const attestationStatus = attestationResult.status;
-      // Die Sicherheitsstufe des Schlüssels stammt aus der attestierten
+      const attestationStatus = attestationForVersion.status;
+      // Die Sicherheitsstufe des Schlüssels stammt aus dem attestierten
       // KeyDescription, sofern eine gültige Attestation vorliegt. Die vom
       // Client gemeldete Stufe (metadata.keySecurityLevel) ist nur ein Hinweis
       // und darf ein Gerät niemals als hardwaregeschützt ausgeben.
-      const keySecurityLevel = attestationResult.verified
-        ? attestationResult.securityLevel
+      const keySecurityLevel = attestationForVersion.verified
+        ? attestationForVersion.securityLevel
         : 'unknown';
       const attestation = JSON.stringify({
-        status: attestationStatus,
-        securityLevel: attestationResult.securityLevel,
-        verifiedBoot: attestationResult.verifiedBoot,
-        deviceLocked: attestationResult.deviceLocked,
-        reason: attestationResult.reason,
+        status: attestationForVersion.status,
+        securityLevel: attestationForVersion.securityLevel,
+        verifiedBoot: attestationForVersion.verifiedBoot,
+        deviceLocked: attestationForVersion.deviceLocked,
+        reason: attestationForVersion.reason,
         certificates: attestationChain
       });
       await client.query(
@@ -1779,20 +1793,29 @@ function createTimeTrackingRouter(options) {
         // dieser 'on_break' ist, läuft noch eine Pause – eine ältere,
         // inzwischen beendete Pause darf nicht weiter mahnen.
         const openBreak = await client.query(
-          `WITH last_state AS (
+          `WITH current_employee AS (
+             SELECT employee_id
+               FROM time_tracking_events
+              WHERE device_id=$1 AND status='accepted'
+              ORDER BY COALESCE(effective_time, server_time) DESC, server_time DESC
+              LIMIT 1
+           ),
+           last_state AS (
              SELECT DISTINCT ON (employee_id)
                     employee_id, id AS event_id, state_after,
                     COALESCE(effective_time, server_time) AS at_time
                FROM time_tracking_events
-              WHERE site_id=$1 AND status='accepted'
+              WHERE site_id=$2
+                AND employee_id=(SELECT employee_id FROM current_employee)
+                AND status='accepted'
               ORDER BY employee_id, COALESCE(effective_time, server_time) DESC, server_time DESC
            )
-           SELECT event_id, at_time AS started_at
+           SELECT event_id, employee_id, at_time AS started_at
              FROM last_state
             WHERE state_after='on_break'
             ORDER BY at_time ASC
             LIMIT 1`,
-          [device.site_id]
+          [device.id, device.site_id]
         );
         let breakInfo = breakReminder(
           openBreak.rows.length ? 'on_break' : null,
@@ -1821,7 +1844,7 @@ function createTimeTrackingRouter(options) {
                      (id,operation_id,payload_hash,sequence_no,employee_id,site_id,shift_id,device_id,tag_id,event_type,client_time,server_time,effective_time,state_after,status,source)
                    VALUES ($1,$2,$3,NULL,$4,$5,$6,$7,$8,'check_out',$9,$9,$9,'checked_out','accepted','auto_break_limit')`,
                   [id, operationId, hash, employeeId, latestForEmployee.site_id, latestForEmployee.shift_id || null,
-                   latestForEmployee.device_id, latestForEmployee.tag_id, at]);
+                   device.id, latestForEmployee.tag_id, at]);
                 await client.query(
                   'INSERT INTO audit_log (actor_id,action,detail) VALUES (NULL,$1,$2)',
                   ['time_tracking_auto_checkout', { eventId: id, employeeId, at, reason: `Pause laenger als ${autoLimit} Minuten`, limitMinutes: autoLimit }]);

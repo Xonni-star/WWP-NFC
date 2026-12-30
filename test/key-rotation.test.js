@@ -126,9 +126,13 @@ test('Verhalten: Kein Rueckfall auf Client-Angaben bei geprueffter Attestation',
   // verwenden. Ein Client, der eine alte Version als aktuell ausgibt, darf
   // nicht durchkommen, wenn die Attestation geprueft wurde.
   const router = fs.readFileSync(path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'), 'utf8');
-  const sections = [...router.matchAll(/attestationResult\.status === 'unsupported'/g)].length;
-  assert.ok(sections >= 2, `Registrierung und Rotation muessen den Rueckfall ausdruecklich begrenzen (gefunden: ${sections})`);
-  assert.equal(/checkAndroidVersion\(attestationResult\.appVersionCode \?\? /.test(router), false,
+  // Registrierung und Rotation duerfen die Client-Angabe nur bei status
+  // 'unsupported' verwenden. Je nach Debug-Freigabe kann die Auswertung unter
+  // einem anderen Variablennamen liegen; beide Namen muessen ausschliesslich
+  // den expliziten Unsupported-Fall pruefen.
+  const unsupportedChecks = [...router.matchAll(/(?:attestationResult|attestationForVersion)\.status === 'unsupported'/g)];
+  assert.ok(unsupportedChecks.length >= 2, `Registrierung und Rotation muessen den Rueckfall ausdruecklich begrenzen (gefunden: ${unsupportedChecks.length})`);
+  assert.equal(/checkAndroidVersion\((?:attestationResult|attestationForVersion)\.appVersionCode \?\? /.test(router), false,
     'Kein ??-Rueckfall auf Client-Angaben mehr');
   assert.match(router, /app_version_unattested/);
 });

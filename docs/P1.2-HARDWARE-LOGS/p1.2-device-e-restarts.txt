@@ -1,0 +1,41 @@
+P1.2 – E-01 Mehrfache App-Neustarts (kein Datenverlust) – Samsung SM-S901B
+
+Datum: 2026-12-30, CET (11:34–11:38)
+Gerät: 100.95.75.84:37543, SM_S901B, Android 16 / API 36
+App: 1.4.2 / versionCode 16 (Debug), lastUpdateTime 2026-12-30 09:18:37
+Hinweis: Der aktuelle Installationsstand ist 1.4.2/16 mit DB-Schema 3.
+Die 14/14-Instrumentation von C-04 wurde am 07:21 mit 1.4.3/17
+(Schema 6) gefahren. Der aktuelle Stand ist damit nicht der nachgewiesene
+1.4.3-Build; siehe auch docs/P1.2-HARDWARE-TESTBERICHT.md.
+
+Durchführung: 3 Zyklen mit `am force-stop` + `am start -n
+com.wachtwerk.timetracking/.MainActivity`, je 10 s Standby, danach
+UI-Dump und DB-Snapshot (main/-wal/-shm via run-as auf den Host gezogen,
+sqlite3-Check). Keine destruktiven Befehle, keine Datenlöschung,
+keine Buchung; der App ist kein Tag/Mitarbeiter/Site zur Buchung
+zur Verfügung gestellt.
+
+Ergebnisse je Zyklus:
+- App startet, UI: "Wachtwerk Pro / ZEITERFASSUNGSTERMINAL / Server:
+  online / Kooperative Leitstelle der Feuerwehr Berlin / Gerät: aktiv /
+  Sync: 0 wartend / Bereit zur Zeiterfassung".
+- DB: PRAGMA user_version=3, PRAGMA integrity_check=ok,
+  Tabellen: android_metadata, pending_operations, room_master_table,
+  pending_operations=0, keine time_tracking_events-Tabelle in diesem
+  1.4.2/Schema-3-Stand.
+- Vorher/Nachher-Zählungen pro Tabelle sind in allen 3 Zyklen identisch
+  (kein Datenverlust durch den Neustart; vorhanden sind keine
+  Zeitbuchungen in dieser DB, die Events liegen in diesem Stand nicht vor).
+- Keine FATAL-/ANR-Zeilen für com.wachtwerk.timetracking im Logcat.
+
+Bewertung:
+- E-01 (mehrfache App-Neustarts ohne Datenverlust): Prozess-/DB-Check
+  bestanden (3/3 Neustarts, Integrität ok, keine Abstürze, Zähler
+  vorher/nachher gleich). Eine echte Buchung vor/nach Neustart konnte
+  nicht geprüft werden, weil auf diesem 1.4.2/Schema-3-Stand keine
+  Zeitbuchungstabelle und kein Testtag/Mitarbeiter/Site vorliegen.
+- E-02 (vollständiger Geräte-Neustart): nicht durchgeführt.
+- Der 1.4.3/17-Build mit Schema 6 und den 14/14-Nachweisen ist auf dem
+  Gerät derzeit nicht installiert. Für einen Abnahmetest mit 1.4.3 ist
+  ein Reinstall nötig (löscht lokale App-Daten/Registrierung; Freigabe
+  und Neuregistrierung erforderlich).

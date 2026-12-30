@@ -1,0 +1,21 @@
+P1.2 – C-05 Read-only (keine Buchung) – Samsung SM-S901B
+
+Datum: 2026-12-30, CET (UI/Log ~07:58)
+Gerät: 100.95.75.84:43033, SM_S901B
+App: Release-Testbuild 1.4.3/versionCode 17, Gerät aktiv, Objekt "Kooperative Leitstelle der Feuerwehr Berlin", Sync 0 wartend.
+Ziel: nur Karten lesen, keine Buchung. "Ja, buchen" wurde nicht getippt; der Scan-Log-Pfad wurde für die UID genutzt.
+
+Scans/Logs:
+- 04632F234C0289, requestedAction=null, isAdminTag=false -> App: "Bitte zuerst Kommen, Gehen oder Pause auswählen." (nur Erkennung/Aufforderung; keine Buchung)
+- 1D773B72241080, requestedAction=check_in -> Server/UI: "Buchung nicht möglich | Keine gültige serverseitige Dienstplanzuordnung für dieses Terminal" (keine Buchung)
+- 04632F234C0289, requestedAction=check_in (mehrfach) -> dieselbe Server-Ablehnung; keine Buchung
+
+UI/Status:
+- "Ausweis erkannt…", "Buchung nicht möglich", "Keine gültige serverseitige Dienstplanzuordnung für dieses Terminal"
+- Kein "Serverreceipt bestätigt", Sync 0 wartend, keine offline Warteschlange.
+- Kein "Ja, buchen"; der Read-only-Ziel wurde erreicht.
+
+Ergebnis:
+- Lesen/UID/Scan-Log: PASS (beide UIDs im App-Logcat; UID im Scan-Log der Verwaltung).
+- Echte Buchung: BLOCKIERED durch fehlende serverseitige Dienstplan-/Service-Zuordnung für Terminal/Objekt; keine Buchung erzeugt.
+- Kein Produktionsfehler im App-Code nachgewiesen; die Ablehnung ist eine Server-Konfigurations-/Dienstplanzuordnungsfrage. Für eine echte Buchung muss die Verwaltung eine gültige Dienstplanzuordnung einrichten; dann kann der Buchungslauf mit "Ja, buchen" getestet werden.

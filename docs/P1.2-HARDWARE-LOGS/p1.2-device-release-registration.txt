@@ -1,0 +1,23 @@
+P1.2 – Geräte-Registrierung Debug vs. Release (Samsung SM-S901B)
+
+Datum: 2026-12-30, CET (Registrierungsversuch 07:42)
+Gerät: 100.95.75.84:43033, SM_S901B, Android 16 / API 36
+Testinstanz: https://alfasecuritysoft.de/apleona/ (.de Test; .com/apleona tabu)
+Server-Health vorher: HTTP 200 {"ok":true,"service":"wachtwerk-pro","version":"2.6.0"}
+
+1) Debug-App (C-04-Instrumentation)
+- Debug-App 1.4.3/17 (Android Debug) war installiert.
+- URL eintragen, "Sicher registrieren" getippt.
+- Ergebnis: "Registrierung fehlgeschlagen: App-Version nicht aus der Attestation bestätigt".
+- Grund: Debug-Build wird vom .de-Testserver nicht per Attestation akzeptiert. Kein Bypass/keine Manipulation.
+
+2) Release-Test-App (C-05/NFC)
+- /home/xonni/WWP-NFC/android/app/build/outputs/apk/release/app-release.apk
+- Version 1.4.3 / versionCode 17, Signatur CN=Alfa Security Soft, SHA-256 2e01701c6f215d88d25111cc51503adeddf512f99ac7d245c6bbf4f172df2943 (gleiche Release-Signatur wie die ursprüngliche Test-App).
+- Debug-App vorher deinstalliert (unregistriert, keine Geräte-/Buchungsdaten), Release-APK installiert.
+- URL https://alfasecuritysoft.de/apleona/ eintragen, "Sicher registrieren" getippt.
+- Ergebnis-Registrierung: erfolgreich; App-UI:
+  "Server: online | Objekt nicht verfügbar | 07:42:11 | Mittwoch, 30.12.2026 | Gerät: ausstehend | Sync: 0 wartend | Ausweis bitte vorhalten | Bereit zur Zeiterfassung | Kommen | Gehen | Pause gehen | Aus Pause kommen | Bitte Kommen, Gehen oder Pause wählen. | Bereit | Ausweis vorhalten, um eine Buchung auszulösen. | Freischaltung durch die Verwaltung erforderlich."
+- Geräte-ID ist in der UI/Logcat nicht sichtbar; Release-App ist nicht debuggable (run-as: package not debuggable). Die Freigabe muss über die Verwaltung/Pending-Liste erfolgen; ggf. zusätzlich Objekt/Projekt zuweisen ("Objekt nicht verfügbar").
+- Echtes Tag/Booking wurde noch nicht getippt; keine Daten gelöscht; der Reinstall/Registrierung ist kein Update-/Rollback-Test.
+- C-04-Instrumentation (14/14) lief auf dem Debug-Build; C-05 läuft ab jetzt auf dem Release-Testbuild.
