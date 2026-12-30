@@ -14,7 +14,8 @@
 - Browser: Demo-Login, Fußzeile `Wachtwerk Pro Version 2.6.0`; `has-version-2-6-0` true.
 - Erster Deploy (`7cd59de`) zeigte `Version 9` (appVersion/State); korrigiert in `2a2fe24`; Finaltest `2.6.0`.
 
-## Grenzen
+## Nutzertest / Grenzen
 
-- D-/apleona vollständiger UI-Login nicht durchgeführt (keine Zugangsdaten); Assets/Health/Code neu, Demo-Browser belegt die Fußzeile.
+- D-/apleona UI-Login durch den Nutzer mit eigenem Login: erfolgreich; Versionsnummer wird angezeigt (Nutzertest Production, 2026-12-30).
+- Assets/Health/Code neu; Demo-Browser belegt die Fußzeile.
 - Keine `.com`-Änderung.
