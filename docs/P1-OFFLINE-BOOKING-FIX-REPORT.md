@@ -3,7 +3,8 @@
 **Repository:** `Xonni-star/WWP-NFC`
 **Branch:** `main`
 **Basis-Commit (vor diesen Änderungen):** `3e8ee80` (`test: Abwesenheitstest im aktuellen Monat halten`)
-**Arbeitsstand:** Dieser Bericht ist Teil des Commits; die Änderungen werden mit ihm übergeben. Deployment erfolgt gesondert.
+**P1-Commit:** `cdee255` (gepusht)
+**Arbeitsstand:** `.de/apleona` läuft `cdee255`; Demo `cdee255` + sechs Demo-Patches live; Smoke/Browser grün. Dieser Doku-Commit überträgt den Deployment-Stand.
 **Betroffene Fehler:** P1-01 (Offline-Buchung ohne ausdrückliche Bestätigung), P1-02 (Ausgewählte Buchungsaktion geht bei Offline-Speicherung verloren).
 
 > Wichtig: Die Android-Integrationstests sind **kompiliert, aber nicht ausgeführt** – es steht kein Gerät und kein AVD zur Verfügung (`adb devices` leer, `emulator -list-avds` leer). Der Bericht trennt deshalb strikt zwischen „ausgeführt/grün“, „kompiliert“ und „nicht ausgeführt/nicht bestätigt“.
@@ -245,15 +246,17 @@ Die Korrektur ist additive bzw. an der Eingabe-/Fehlerstelle wirksam; es wurden 
 4. **Netzwerk/Transport:** Verbindungsabbruch vor/nach Übertragung, 429/5xx, TLS-Fehler, App-Neustart mit offenen Vorgängen, WorkManager-Backup-Sync, teure Batch-Synchronisierung, voller/kritischer Gerätespeicher.
 5. **Browser-Testsuite:** Testinstanz auf `8099` mit Postgres starten und `CHROME_PATH=... npm run test:browser` erneut ausführen; derzeit `ECONNREFUSED 172.18.0.2:5432`.
 6. **Client-Update:** Ältere Clients ohne `requestedAction` werden mit 400 abgelehnt; App-Update/Verteilerkoordination prüfen.
-7. **Deployment/Commit/Push:** nicht ausgeführt; erst nach ausdrücklicher Freigabe.
+7. **Deployment/Commit/Push:** erledigt am 2026-12-31 – P1-Commit `cdee255` gepusht, Demo auf `.de/apleona`/Demo deployt, Smoke/Browser grün; Details in Abschnitt 11.
 
 ---
 
 ## 10. Git-Status und Commit-Stand
 
 - **Branch:** `main`
-- **HEAD:** `3e8ee80` (`test: Abwesenheitstest im aktuellen Monat halten`)
-- **Commit/Push/Deploy:** keine; Arbeitschanges liegen im Working Tree.
+- **Basis-Commit:** `3e8ee80` (`test: Abwesenheitstest im aktuellen Monat halten`)
+- **P1-Commit:** `cdee255` (gepusht)
+- **Dieser Doku-Commit:** Deployment-Status; der Hash ergibt sich nach dem Push aus `git log`.
+- **Commit/Push/Deploy:** P1 committet/gepusht (`cdee255`); Demo deployt; dieser Doku-Commit nach Push.
 
 Geänderte/neu hinzugekommene Dateien dieses Auftrags:
 
@@ -269,11 +272,21 @@ Unverändert/nicht Teil dieses Auftrags:
 
 - `docs/PHASE2-IMPLEMENTIERUNGSBERICHT.md` ist ein vorhandener ungetrackter File und wurde nicht angefasst.
 - Der Browserlauf hat einen Screenshot überschrieben; `docs/screenshots/handbuch/01-login-desktop.png` wurde auf den HEAD-Stand zurückgesetzt.
-- Es wurden keine Commits, Pushes oder Deployments ausgeführt.
+- Die P1-Änderungen wurden committet/gepusht (`cdee255`); das Deployment wurde am 2026-12-31 durchgeführt; dieser Doku-Commit überträgt den Deployment-Stand.
 
 ---
 
-## 11. Abnahmekriterien im Überblick
+## 11. Deployment-Status (2026-12-31)
+
+- **`.de/apleona`:** Testinstanz läuft auf `cdee255` (Service `active/running`, Working-Tree HEAD `cdee255`, Health `8098`/`8097` 200). Kein Neustart nötig; Router-Datei war vor dem letzten Start geändert.
+- **Demo:** Quelle `/home/xonni/demo-new-cdee255` (`cdee255` + sechs Demo-Patches), deployed auf `/home/xonni/Wachtwerk-Pro`; Build/Start ok; Runtime-Backup `/home/xonni/homepage-backups/backup_2026-12-31_14-06-46/demo-runtime-20261231T131341Z`; Homepage-Backup `/home/xonni/homepage-backups/backup_2026-12-31_14-06-46`.
+- **Smoke:** `--smoke-only` OK – `8095`/`8094` Health 200, `demo:true`, 5 Rollen, `login.js`/`main-app.js`/`index.html`-Marker, `wachbuch_entries` vorhanden, Live-URL 200.
+- **Browser:** fünf Buttons (Administrator, Geschäftsführung, Anna Krüger/Disposition, Lena Hoffmann/Objektleitung, Murat Yilmaz/Mitarbeiter); Administrator-Login; `/app` geladen; 0 Bad Resources/12 Resources; Einstellungen zeigen „In dieser Online-Demo deaktiviert. E-Mail-Versand und SMTP-Einstellungen sind in der Demo gesperrt.“; Profilmenü/Abmelden; Logout zurück zur Anmeldung.
+- **Nginx/.com:** Nginx unverändert; `.com` unberührt; `.de/apleona` kein Neustart.
+- **Rollback:** Homepage-Backup `14:06:46` und Demo-Runtime-Backup `demo-runtime-20261231T131341Z`; Nginx unverändert.
+- **Offene:** Android-Instrumentierung ohne Gerät; alte Clients ohne `requestedAction` erhalten 400 (App-Update); vollständige `npm test` in der Testumgebung weiterhin nicht grün (umgebungsbedingt, keine neue Regression).
+
+## 12. Abnahmekriterien im Überblick
 
 | Kriterium | Nachweis |
 |---|---|
@@ -287,4 +300,4 @@ Unverändert/nicht Teil dieses Auftrags:
 | Android-Build und Backend-Tests erfolgreich | `:app:assembleDebug`, `:app:assembleDebugAndroidTest`, `:app:lintDebug`, `:app:testDebugUnitTest` grün; `npm test` keine neuen Fehler gegenüber Baseline (56 vorhandene Umgebungsfehler) |
 | Keine vorhandenen Funktionen entfernt/vereinfacht | Diffs additive/korrekteurshalber; bestehende Tests grün; DMS/Web unverändert |
 
-**Fazit:** Beide P1-Fehler sind im Code behoben und durch JVM-/Backend-Tests sowie kompilierte Instrumentierungstests abgedeckt. Die vollständige Geräte-/NFC-Abnahme und die Ausführung der Instrumentierungstests stehen aus; sie dürfen erst nach Gerätebereitstellung als „bestanden“ gemeldet werden. Es wurde nichts committet, gepusht oder deployt.
+**Fazit:** Beide P1-Fehler sind im Code behoben und durch JVM-/Backend-Tests sowie kompilierte Instrumentierungstests abgedeckt. Die vollständige Geräte-/NFC-Abnahme und die Ausführung der Instrumentierungstests stehen aus; sie dürfen erst nach Gerätebereitstellung als „bestanden“ gemeldet werden. Die P1-Änderungen sind committet/gepusht (`cdee255`), `.de/apleona` läuft `cdee255`, die Demo ist deployed und Smoke/Browser grün. Dieser Doku-Commit überträgt den Deployment-Stand.
