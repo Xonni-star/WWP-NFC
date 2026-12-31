@@ -81,10 +81,17 @@ async function run() {
       await openView(page, 'absences');
       await page.click('[data-action="new-absence"]');
       await page.waitForSelector('#entity-form');
-      // Erster Mitarbeiter, Art Urlaub, ein Datum morgen.
-      const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-      await page.fill('#entity-form [name="from"]', tomorrow);
-      await page.fill('#entity-form [name="to"]', tomorrow);
+      // Erster Mitarbeiter, Art Urlaub, ein Datum im aktuellen Monat.
+      // "Morgen" kann zum Monatswechsel gehören; die Abwesenheiten-Liste
+      // zeigt aber nur den aktuellen Monat - der Eintrag wäre dann nicht
+      // editierbar (Test lief am 31.12. mit Timeout). Lokales Datum verwenden,
+      // damit es zum Browser-Datum passt.
+      const now = new Date();
+      const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      const date = candidate.getMonth() === now.getMonth() ? candidate : now;
+      const dateString = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+      await page.fill('#entity-form [name="from"]', dateString);
+      await page.fill('#entity-form [name="to"]', dateString);
       await page.fill('#entity-form [name="note"]', TEST_NOTE);
       // Manche Masken normalisieren/leeren die Notiz - dann gilt der tatsaechliche Feldwert.
       savedNote = await page.inputValue('#entity-form [name="note"]');
