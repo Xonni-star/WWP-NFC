@@ -37,7 +37,12 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import com.wachtwerk.timetracking.api.TimeTrackingApi
 import com.wachtwerk.timetracking.auth.AuthSession
+import com.wachtwerk.timetracking.nfc.AdminIdentifier
+import com.wachtwerk.timetracking.nfc.AdminIdentification
+import com.wachtwerk.timetracking.nfc.AdminScanAction
+import com.wachtwerk.timetracking.nfc.adminScanAction
 import com.wachtwerk.timetracking.nfc.NfcReader
+import com.wachtwerk.timetracking.nfc.ScanLock
 import com.wachtwerk.timetracking.nfc.ScanPolicy
 import com.wachtwerk.timetracking.nfc.SecureTagReader
 import com.wachtwerk.timetracking.offline.DeviceStorage
@@ -47,6 +52,7 @@ import com.wachtwerk.timetracking.offline.PendingOperation
 import com.wachtwerk.timetracking.offline.StorageLevel
 import com.wachtwerk.timetracking.offline.SyncQueue
 import com.wachtwerk.timetracking.offline.SyncScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
@@ -81,12 +87,15 @@ class MainActivity : AppCompatActivity() {
     // einmal pro Minute.
     private var terminalResumed = false
     private var lastStatusRefreshAt = 0L
-    // Schutz gegen Doppelbuchungen: eine Buchung gleichzeitig, plus kurze
-    // Mindestpause zwischen zwei Scans.
-    private var scanInProgress = false
-    private var lastScanHandledAt = 0L
-    // Admin-Ausweis: Erkannter Ausweis und Sitzung nach erfolgreicher PIN-Eingabe.
-    private var adminTagId: String? = null
+    // Schutz gegen Doppelbuchungen: Sperre wird vor der ersten Netzwerkanfrage
+    // gesetzt und in finally freigegeben (Erfolg, Fehler, Abbruch, Timeout).
+    private val scanLock = ScanLock(MIN_SCAN_INTERVAL_MS)
+    // Asynchrone Administratorerkennung; blockiert nie den Main-Thread.
+    private val adminIdentifier = AdminIdentifier(
+        identifyTag = { tagId ->
+            TimeTrackingApi(this@MainActivity).adminIdentify(tagId)
+        }
+    )
     private var adminSession: String? = null
     private var adminSessionExpiresAt = 0L
     // Blendet die zuletzt angezeigten eigenen Zeiten nach 5 Sekunden wieder aus.
@@ -1013,248 +1022,274 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleTag(tag: Tag?) {
-        // Doppelbuchungen verhindern: Der NFC-Reader meldet denselben Ausweis
-        // oft mehrfach kurz hintereinander. Solange eine Buchung läuft (oder
-        // gerade eben gebucht wurde), wird kein zweiter Vorgang gestartet.
-        // Die Bedingung steht zentral in ScanPolicy, damit sie unit-testbar ist.
-        val now = System.currentTimeMillis()
-        if (ScanPolicy.isDuplicate(now, scanInProgress, lastScanHandledAt, MIN_SCAN_INTERVAL_MS)) {
-            findViewById<TextView>(R.id.statusText).text = "Bitte warten – Buchung wird verarbeitet."
-            return
-        }
-        lastScanHandledAt = now
-        if (!terminalReady) {
-            findViewById<TextView>(R.id.statusText).text =
-                "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
-            return
-        }
-        // Zuerst den Ausweis lesen.
-        val tagId = NfcReader.readTagId(tag)
-        if (tagId.isBlank()) {
-            findViewById<TextView>(R.id.statusText).text =
-                "NFC-Tag konnte nicht gelesen werden."
-            return
-        }
-        // Admin-Ausweis UND keine Buchungsart gewählt: PIN-Abfrage für die
-        // Verwaltung. Mit gewählter Buchungsart (Kommen/Gehen/Pause) bucht
-        // derselbe Ausweis ganz normal - der Inhaber ist ja auch Mitarbeiter.
-        if (pendingRequestedAction == null) {
-            val isAdminTag = runCatching {
-                kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                    TimeTrackingApi(this@MainActivity).adminIdentify(tagId).optBoolean("isAdmin")
-                }
-            }.getOrDefault(false)
-            android.util.Log.d("Wachtwerk", "Scan: tag=$tagId requestedAction=null isAdminTag=$isAdminTag")
-            if (isAdminTag) {
-                showAdminPinDialog(tagId)
+            if (!terminalReady) {
+                findViewById<TextView>(R.id.statusText).text =
+                    "Zeiterfassung gesperrt: Verwaltung muss dieses Gerät freischalten."
                 return
             }
-        } else {
-            android.util.Log.d("Wachtwerk", "Scan: tag=$tagId requestedAction=$pendingRequestedAction")
-        }
-        // The terminal only books an explicit choice: never let the system
-        // decide between Kommen, Gehen and Pause on its own.
-        if (pendingRequestedAction == null) {
-            findViewById<TextView>(R.id.statusText).text =
-                "Bitte zuerst Kommen, Gehen oder Pause auswählen."
-            showFeedback(
-                "Keine Buchungsart gewählt",
-                "Bitte zuerst Kommen, Gehen oder Pause auswählen.",
-                R.drawable.ic_feedback_processing,
-                "warning"
-            )
-            return
-        }
-        // Erst ab hier läuft ein Vorgang: Die Sperre wird gesetzt und in der
-        // Coroutine garantiert wieder freigegeben. Ein Timeout stellt sicher,
-        // dass ein hängender Netzaufruf das Terminal nicht dauerhaft blockiert.
-        scanInProgress = true
-
-        lifecycleScope.launch {
-            var tagType = auth.tagType(tagId)
-            val operationId = UUID.randomUUID().toString()
-            val payload = JSONObject()
-                .put("operationId", operationId)
-                .put("sequenceNo", System.currentTimeMillis())
-                .put("deviceId", auth.deviceId())
-                .put("tagId", tagId)
-                .put("clientTime", Instant.now().toString())
-            val discoveryLogged = withContext(Dispatchers.IO) {
-                runCatching {
-                    TimeTrackingApi(this@MainActivity).logNfcDiscovery(tagId)
-                }.isSuccess
+            // Zuerst den Ausweis lesen.
+            val tagId = NfcReader.readTagId(tag)
+            if (tagId.isBlank()) {
+                findViewById<TextView>(R.id.statusText).text =
+                    "NFC-Tag konnte nicht gelesen werden."
+                return
+            }
+            // Die Sperre wird VOR der ersten Netzwerkanfrage gesetzt und in
+            // finally freigegeben. So können während einer langsamen
+            // Administratorerkennung keine Doppelscans starten.
+            val now = System.currentTimeMillis()
+            if (!scanLock.tryAcquire(now)) {
+                findViewById<TextView>(R.id.statusText).text = "Bitte warten – Buchung wird verarbeitet."
+                return
             }
 
-            try {
-                // Zeitlimit für den gesamten Vorgang: Hängt ein Netzaufruf,
-                // wird abgebrochen und die Sperre im finally freigegeben.
-                withTimeout(SCAN_TIMEOUT_MS) {
-                    val resolved = withContext(Dispatchers.IO) {
-                        TimeTrackingApi(this@MainActivity).resolveTag(tagId)
-                    }
-                tagType = resolved.optString("tagType").ifBlank { tagType }
-                if (!tagType.isNullOrBlank()) {
-                    auth.setTagType(tagId, tagType!!)
-                }
-                val nextAction = resolved.optString("nextAction")
-                findViewById<TextView>(R.id.statusText).text =
-                    "Servervorgang: ${terminalActionLabel(nextAction)}..."
-                findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.feedback_title_processing)
-
-                if (tagType == "secure") {
-                    val challenge = withContext(Dispatchers.IO) {
-                        TimeTrackingApi(this@MainActivity).terminalChallenge(tagId)
-                    }
-                    val secureProof = if (deviceIdentity.hasKeyPair()) {
-                        val message = listOf(
-                            "wwp-secure-tag-v1",
-                            auth.deviceId(),
-                            tagId,
-                            challenge.optString("challengeId"),
-                            challenge.optString("nonce")
-                        ).joinToString("\n")
-                        deviceIdentity.sign(message)
+            lifecycleScope.launch {
+                try {
+                    // Admin-Ausweis UND keine Buchungsart gewählt: PIN-Abfrage für
+                    // die Verwaltung. Mit gewählter Buchungsart (Kommen/Gehen/Pause)
+                    // bucht derselbe Ausweis ganz normal - der Inhaber ist ja auch
+                    // Mitarbeiter.
+                    if (pendingRequestedAction == null) {
+                        val admin = adminIdentifier.identify(tagId)
+                        when (val action = adminScanAction(admin)) {
+                            AdminScanAction.ShowAdminPinDialog -> {
+                                android.util.Log.d("Wachtwerk", "Scan: tag=$tagId requestedAction=null isAdminTag=true")
+                                showAdminPinDialog(tagId)
+                                return@launch
+                            }
+                            AdminScanAction.ContinueBooking -> {
+                                android.util.Log.d("Wachtwerk", "Scan: tag=$tagId requestedAction=null isAdminTag=false")
+                            }
+                            AdminScanAction.ShowUnknown -> {
+                                // Kein stiller Fallback auf eine Buchung: Ein
+                                // nicht bestätigter Ausweis ist kein Mitarbeiterbeweis.
+                                val unknown = admin as AdminIdentification.Unknown
+                                findViewById<TextView>(R.id.statusText).text =
+                                    "Administratorerkennung nicht bestätigt: ${unknown.message}"
+                                showFeedback(
+                                    "Administratorerkennung fehlgeschlagen",
+                                    unknown.message,
+                                    R.drawable.ic_feedback_error,
+                                    "danger"
+                                )
+                                return@launch
+                            }
+                        }
                     } else {
-                        val deviceToken = auth.deviceToken()
-                        if (deviceToken.isBlank()) throw IllegalStateException("Geräteschlüssel fehlt")
-                        SecureTagReader.proof(deviceToken, challenge.optString("nonce"))
+                        android.util.Log.d("Wachtwerk", "Scan: tag=$tagId requestedAction=$pendingRequestedAction")
                     }
-                    payload
-                        .put("challengeId", challenge.optString("challengeId"))
-                        .put("secureProof", secureProof)
-                }
 
-                // Ist die gewaehlte Buchungsart in diesem Zustand gar nicht
-                // erlaubt? Dann nicht "Ja, buchen" anbieten (das wuerde nur
-                // abgelehnt), sondern direkt erklaeren, was moeglich ist.
-                val allowed = resolved.optJSONArray("allowedActions")
-                    ?.let { list -> (0 until list.length()).map { list.getString(it) } } ?: emptyList()
-                if (!allowed.contains(pendingRequestedAction) && !allowed.contains(nextAction)) {
-                    val possible = allowed.map {
-                        mapOf("check_in" to "Kommen", "break_start" to "Pause gehen",
-                              "break_end" to "Aus Pause kommen", "check_out" to "Gehen")[it] ?: it
-                    }.joinToString(" oder ")
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Buchung nicht möglich – möglich ist: $possible."
-                    return@withTimeout
-                }
-                // Bestätigung am Gerät: Der Scan allein bucht nichts. Erst
-                // "Ja, buchen" sendet die Buchung an den Server.
-                val confirmed = askConfirmation(pendingRequestedAction ?: nextAction, nextAction, tagId, tagType)
-                if (!confirmed) {
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Buchung abgebrochen – nichts wurde gebucht."
-                    findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
-                    return@withTimeout
-                }
-
-                val receipt = withContext(Dispatchers.IO) {
-                    TimeTrackingApi(this@MainActivity).submitTerminalEvent(payload, pendingRequestedAction)
-                }
-                if (receipt.optString("status") == "accepted" ||
-                    receipt.optBoolean("duplicate")
-                ) {
-                    val eventType = receipt.optString("eventType")
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Serverreceipt bestätigt: ${terminalActionLabel(eventType)}"
-                    showFeedback(
-                        getString(R.string.feedback_title_success),
-                        "${terminalActionLabel(eventType)} · ${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} · ${findViewById<TextView>(R.id.objectName).text}",
-                        R.drawable.ic_feedback_success,
-                        "success"
-                    )
-                    // Eigene Zeiten des Tages zeigen (vom Server bestätigt)
-                    // und nach 5 Sekunden automatisch ausblenden.
-                    showTodayTimes(receipt.optJSONObject("today"))
-                    findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
-                    pendingRequestedAction = null
-                    updateActionSelection()
-                    refreshTerminalStatus()
-                } else {
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Keine Serverbestätigung erhalten."
-                    showFeedback(
-                        getString(R.string.feedback_title_error),
-                        "Keine Serverbestätigung erhalten. Bitte erneut versuchen.",
-                        R.drawable.ic_feedback_error,
-                        "danger"
-                    )
-                }
-                }
-            } catch (_: TimeoutCancellationException) {
-                // Der Server hat nicht rechtzeitig geantwortet: Das Terminal
-                // muss wieder bedienbar werden, statt ewig zu warten.
-                findViewById<TextView>(R.id.statusText).text =
-                    "Zeitüberschreitung – keine Serverantwort. Bitte erneut vorhalten."
-                showFeedback(
-                    getString(R.string.feedback_title_error),
-                    "Der Server hat nicht rechtzeitig geantwortet.",
-                    R.drawable.ic_feedback_error,
-                    "danger"
-                )
-            } catch (error: TimeTrackingApi.ApiException) {
-                if (error.errorCode == "tag_not_found" || error.errorCode == "tag_employee_required" ||
-                    error.errorCode == "tag_already_assigned" || error.errorCode == "tag_site_mismatch"
-                ) {
-                    findViewById<TextView>(R.id.statusText).text =
-                        if (discoveryLogged) "NFC-Ausweis erkannt. Die UID liegt im Scan-Log der Verwaltung."
-                        else "NFC-Ausweis erkannt, Scan-Log momentan nicht erreichbar."
-                    showFeedback(
-                        "Ausweis erkannt",
-                        if (discoveryLogged) "UID im Scan-Log der Verwaltung gespeichert."
-                        else "Scan-Log momentan nicht erreichbar.",
-                        R.drawable.ic_feedback_processing,
-                        "neutral"
-                    )
-                } else if (error.httpStatus in 401..403) {
-                    // Device revoked/suspended while offline: do not queue.
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Gerät nicht freigegeben: " + (error.message ?: "")
-                    showFeedback(
-                        getString(R.string.feedback_title_error),
-                        error.message ?: "Gerät wurde gesperrt oder widerrufen.",
-                        R.drawable.ic_feedback_error,
-                        "danger"
-                    )
-                } else if (tagType == "standard" && error.httpStatus >= 500) {
-                    queueOfflineBooking(operationId, payload)
-                } else {
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Nicht bestätigt: ${error.message}"
-                    showFeedback(
-                        getString(R.string.feedback_title_error),
-                        error.message ?: "Buchung nicht möglich.",
-                        R.drawable.ic_feedback_error,
-                        "danger"
-                    )
-                    if (error.errorCode == "checkout_too_early") {
-                        // Server refused an early "Gehen": keep the selection so the
-                        // employee can scan again once the shift end is near.
-                        updateActionSelection()
-                    } else {
-                        pendingRequestedAction = null
-                        updateActionSelection()
+                    // The terminal only books an explicit choice: never let the system
+                    // decide between Kommen, Gehen and Pause on its own.
+                    if (pendingRequestedAction == null) {
+                        findViewById<TextView>(R.id.statusText).text =
+                            "Bitte zuerst Kommen, Gehen oder Pause auswählen."
+                        showFeedback(
+                            "Keine Buchungsart gewählt",
+                            "Bitte zuerst Kommen, Gehen oder Pause auswählen.",
+                            R.drawable.ic_feedback_processing,
+                            "warning"
+                        )
+                        return@launch
                     }
-                }
-            } catch (error: Exception) {
-                if (tagType == "standard") {
-                    queueOfflineBooking(operationId, payload)
-                } else {
-                    findViewById<TextView>(R.id.statusText).text =
-                        "Sicherer Tag nicht serverbestätigt; keine lokale Buchungsbestätigung."
-                }
-            } finally {
-                // Sperre immer freigeben – auch bei Fehlern, damit das Terminal
-                // nach einem abgelehnten Scan wieder buchbar ist.
-                scanInProgress = false
-                // Ein Admin-Ausweis wurde erkannt: jetzt nach der PIN fragen.
-                adminTagId?.let { adminTag ->
-                    adminTagId = null
-                    showAdminPinDialog(adminTag)
+
+                    var tagType = withContext(Dispatchers.IO) { auth.tagType(tagId) }
+                    val operationId = UUID.randomUUID().toString()
+                    val payload = withContext(Dispatchers.IO) {
+                        JSONObject()
+                            .put("operationId", operationId)
+                            .put("sequenceNo", System.currentTimeMillis())
+                            .put("deviceId", auth.deviceId())
+                            .put("tagId", tagId)
+                            .put("clientTime", Instant.now().toString())
+                    }
+                    val discoveryLogged = try {
+                        withTimeout(NETWORK_TIMEOUT_MS) {
+                            withContext(Dispatchers.IO) {
+                                TimeTrackingApi(this@MainActivity).logNfcDiscovery(tagId)
+                            }
+                        }
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        false
+                    }
+
+                    try {
+                        // Zeitlimit für jeden Netzwerkschritt: Hängt ein Aufruf,
+                        // wird er abgebrochen und die Sperre im finally freigegeben.
+                        // Die Nutzerbestätigung bleibt bewusst außerhalb des Timeouts.
+                        val resolved = withTimeout(NETWORK_TIMEOUT_MS) {
+                            withContext(Dispatchers.IO) {
+                                TimeTrackingApi(this@MainActivity).resolveTag(tagId)
+                            }
+                        }
+                        tagType = resolved.optString("tagType").ifBlank { tagType }
+                        if (!tagType.isNullOrBlank()) {
+                            withContext(Dispatchers.IO) { auth.setTagType(tagId, tagType!!) }
+                        }
+                        val nextAction = resolved.optString("nextAction")
+                        findViewById<TextView>(R.id.statusText).text =
+                            "Servervorgang: ${terminalActionLabel(nextAction)}..."
+                        findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.feedback_title_processing)
+
+                        if (tagType == "secure") {
+                            val challenge = withTimeout(NETWORK_TIMEOUT_MS) {
+                                withContext(Dispatchers.IO) {
+                                    TimeTrackingApi(this@MainActivity).terminalChallenge(tagId)
+                                }
+                            }
+                            val secureProof = withContext(Dispatchers.IO) {
+                                if (deviceIdentity.hasKeyPair()) {
+                                    val message = listOf(
+                                        "wwp-secure-tag-v1",
+                                        auth.deviceId(),
+                                        tagId,
+                                        challenge.optString("challengeId"),
+                                        challenge.optString("nonce")
+                                    ).joinToString("\n")
+                                    deviceIdentity.sign(message)
+                                } else {
+                                    val deviceToken = auth.deviceToken()
+                                    if (deviceToken.isBlank()) throw IllegalStateException("Geräteschlüssel fehlt")
+                                    SecureTagReader.proof(deviceToken, challenge.optString("nonce"))
+                                }
+                            }
+                            payload
+                                .put("challengeId", challenge.optString("challengeId"))
+                                .put("secureProof", secureProof)
+                        }
+
+                        // Ist die gewaehlte Buchungsart in diesem Zustand gar nicht
+                        // erlaubt? Dann nicht "Ja, buchen" anbieten (das wuerde nur
+                        // abgelehnt), sondern direkt erklaeren, was moeglich ist.
+                        val allowed = resolved.optJSONArray("allowedActions")
+                            ?.let { list -> (0 until list.length()).map { list.getString(it) } } ?: emptyList()
+                        if (!allowed.contains(pendingRequestedAction) && !allowed.contains(nextAction)) {
+                            val possible = allowed.map {
+                                mapOf("check_in" to "Kommen", "break_start" to "Pause gehen",
+                                      "break_end" to "Aus Pause kommen", "check_out" to "Gehen")[it] ?: it
+                            }.joinToString(" oder ")
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Buchung nicht möglich – möglich ist: $possible."
+                            return@launch
+                        }
+                        // Bestätigung am Gerät: Der Scan allein bucht nichts. Erst
+                        // "Ja, buchen" sendet die Buchung an den Server.
+                        val confirmed = askConfirmation(pendingRequestedAction ?: nextAction, nextAction, tagId, tagType)
+                        if (!confirmed) {
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Buchung abgebrochen – nichts wurde gebucht."
+                            findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
+                            return@launch
+                        }
+
+                        val receipt = withTimeout(NETWORK_TIMEOUT_MS) {
+                            withContext(Dispatchers.IO) {
+                                TimeTrackingApi(this@MainActivity).submitTerminalEvent(payload, pendingRequestedAction)
+                            }
+                        }
+                        if (receipt.optString("status") == "accepted" ||
+                            receipt.optBoolean("duplicate")
+                        ) {
+                            val eventType = receipt.optString("eventType")
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Serverreceipt bestätigt: ${terminalActionLabel(eventType)}"
+                            showFeedback(
+                                getString(R.string.feedback_title_success),
+                                "${terminalActionLabel(eventType)} · ${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} · ${findViewById<TextView>(R.id.objectName).text}",
+                                R.drawable.ic_feedback_success,
+                                "success"
+                            )
+                            // Eigene Zeiten des Tages zeigen (vom Server bestätigt)
+                            // und nach 5 Sekunden automatisch ausblenden.
+                            showTodayTimes(receipt.optJSONObject("today"))
+                            findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
+                            pendingRequestedAction = null
+                            updateActionSelection()
+                            refreshTerminalStatus()
+                        } else {
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Keine Serverbestätigung erhalten."
+                            showFeedback(
+                                getString(R.string.feedback_title_error),
+                                "Keine Serverbestätigung erhalten. Bitte erneut versuchen.",
+                                R.drawable.ic_feedback_error,
+                                "danger"
+                            )
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        // Der Server hat nicht rechtzeitig geantwortet: Das Terminal
+                        // muss wieder bedienbar werden, statt ewig zu warten.
+                        findViewById<TextView>(R.id.statusText).text =
+                            "Zeitüberschreitung – keine Serverantwort. Bitte erneut vorhalten."
+                        showFeedback(
+                            getString(R.string.feedback_title_error),
+                            "Der Server hat nicht rechtzeitig geantwortet.",
+                            R.drawable.ic_feedback_error,
+                            "danger"
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (error: TimeTrackingApi.ApiException) {
+                        if (error.errorCode == "tag_not_found" || error.errorCode == "tag_employee_required" ||
+                            error.errorCode == "tag_already_assigned" || error.errorCode == "tag_site_mismatch"
+                        ) {
+                            findViewById<TextView>(R.id.statusText).text =
+                                if (discoveryLogged) "NFC-Ausweis erkannt. Die UID liegt im Scan-Log der Verwaltung."
+                                else "NFC-Ausweis erkannt, Scan-Log momentan nicht erreichbar."
+                            showFeedback(
+                                "Ausweis erkannt",
+                                if (discoveryLogged) "UID im Scan-Log der Verwaltung gespeichert."
+                                else "Scan-Log momentan nicht erreichbar.",
+                                R.drawable.ic_feedback_processing,
+                                "neutral"
+                            )
+                        } else if (error.httpStatus in 401..403) {
+                            // Device revoked/suspended while offline: do not queue.
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Gerät nicht freigegeben: " + (error.message ?: "")
+                            showFeedback(
+                                getString(R.string.feedback_title_error),
+                                error.message ?: "Gerät wurde gesperrt oder widerrufen.",
+                                R.drawable.ic_feedback_error,
+                                "danger"
+                            )
+                        } else if (tagType == "standard" && error.httpStatus >= 500) {
+                            queueOfflineBooking(operationId, payload)
+                        } else {
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Nicht bestätigt: ${error.message}"
+                            showFeedback(
+                                getString(R.string.feedback_title_error),
+                                error.message ?: "Buchung nicht möglich.",
+                                R.drawable.ic_feedback_error,
+                                "danger"
+                            )
+                            if (error.errorCode == "checkout_too_early") {
+                                // Server refused an early "Gehen": keep the selection so the
+                                // employee can scan again once the shift end is near.
+                                updateActionSelection()
+                            } else {
+                                pendingRequestedAction = null
+                                updateActionSelection()
+                            }
+                        }
+                    } catch (error: Exception) {
+                        if (tagType == "standard") {
+                            queueOfflineBooking(operationId, payload)
+                        } else {
+                            findViewById<TextView>(R.id.statusText).text =
+                                "Sicherer Tag nicht serverbestätigt; keine lokale Buchungsbestätigung."
+                        }
+                    }
+                } finally {
+                    // Sperre immer freigeben – auch bei Fehlern, Abbruch und Timeout.
+                    scanLock.release()
                 }
             }
         }
-    }
 
     // Fragt vor dem Buchen ausdrücklich nach: Ein versehentlicher Scan darf
     // keine Buchung auslösen. Die Oberfläche zeigt Buchungsart, den vom Server
@@ -1325,7 +1360,7 @@ class MainActivity : AppCompatActivity() {
     // Fragt die PIN für einen Admin-Ausweis ab (nur Admin-Ausweise!).
     // Erst Ausweis + richtige PIN ergeben eine Admin-Sitzung; die Ansicht
     // fällt nach Inaktivität automatisch in den Terminalbetrieb zurück.
-    private fun showAdminPinDialog(tagId: String) {
+    private suspend fun showAdminPinDialog(tagId: String): Boolean = suspendCancellableCoroutine { continuation ->
         val input = EditText(this).apply {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
             hint = "PIN (4–12 Ziffern)"
@@ -1338,6 +1373,17 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Abbrechen") { d, _ -> d.dismiss() }
             .setPositiveButton("Anmelden", null)
             .create()
+        var finished = false
+        fun finish(result: Boolean) {
+            if (finished) return
+            finished = true
+            if (continuation.isActive) continuation.resume(result)
+        }
+        // Abbruch per Zurück-Taste/Äußertipp ebenfalls als Verwerfen behandeln,
+        // sonst bliebe die Verarbeitungssperre bis zum Activity-Schluss hängen.
+        dialog.setOnDismissListener { finish(false) }
+        // Bei Activity-Abbruch den Dialog schließen und die Sperre freigeben.
+        continuation.invokeOnCancellation { dialog.dismiss() }
         dialog.setOnShowListener {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val pin = input.text.toString().trim()
@@ -1350,7 +1396,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         adminSession = result.optString("adminSession")
                         adminSessionExpiresAt = System.currentTimeMillis() + result.optInt("expiresInMinutes", 15) * 60000L
+                        finished = true
                         dialog.dismiss()
+                        if (continuation.isActive) continuation.resume(true)
                         openAdminView()
                     } catch (error: Exception) {
                         input.error = error.message ?: "Anmeldung fehlgeschlagen"
@@ -1562,9 +1610,10 @@ class MainActivity : AppCompatActivity() {
         // Mindestabstand zwischen zwei Ausweis-Scans am Terminal. Der Reader
         // meldet denselben Ausweis oft mehrfach innerhalb weniger Millisekunden.
         const val MIN_SCAN_INTERVAL_MS = 3000L
-        // Obergrenze für einen Buchungsvorgang: Danach wird abgebrochen,
-        // damit das Terminal nicht dauerhaft auf den Server wartet.
-        const val SCAN_TIMEOUT_MS = 20_000L
+        // Obergrenze für einen einzelnen Netzwerkaufruf: Danach wird abgebrochen,
+        // damit das Terminal nicht dauerhaft auf den Server wartet. Die
+        // Nutzerbestätigung ist bewusst nicht Teil dieses Timeouts.
+        const val NETWORK_TIMEOUT_MS = 15_000L
         // Anfrage-Kennung für die Benachrichtigungs-Zustimmung (Android 13+).
         const val REQUEST_NOTIFICATIONS = 101
         // Ergebnis-Kennungen für verschlüsselter Export/Import.

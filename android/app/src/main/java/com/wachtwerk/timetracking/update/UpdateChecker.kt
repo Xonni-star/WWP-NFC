@@ -8,6 +8,11 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.Environment
 import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -41,7 +46,8 @@ object UpdateChecker {
     // Ergebnis der Prüfung: null = keine Prüfung möglich, false = aktuell,
     // true = Update heruntergeladen und Installation angeboten.
     fun checkOnStart(context: Context, onResult: (String) -> Unit) {
-        Thread {
+        val owner = context as androidx.lifecycle.LifecycleOwner
+        owner.lifecycleScope.launch(Dispatchers.IO) {
             val message = try {
                 val info = fetchVersionInfo()
                 val installed = installedVersionCode(context)
@@ -55,8 +61,8 @@ object UpdateChecker {
                 // Ohne Internet oder bei Serverfehlern normal weiterarbeiten.
                 "Update-Prüfung nicht möglich: ${error.message ?: "unbekannter Fehler"}"
             }
-            (context as android.app.Activity).runOnUiThread { onResult(message) }
-        }.start()
+            withContext(Dispatchers.Main) { onResult(message) }
+        }
     }
 
     private data class VersionInfo(
@@ -106,10 +112,19 @@ object UpdateChecker {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receiverContext: Context, intent: Intent) {
                 if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
+                val pending = goAsync()
+                // Prüfsumme und Installation dürfen den UI-Thread nicht blockieren.
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val file = File(downloadDir, fileName)
+                        if (file.exists() && sha256(file) == info.sha256) {
+                            withContext(Dispatchers.Main) { installApk(context, file) }
+                        }
+                    } finally {
+                        pending.finish()
+                    }
+                }
                 context.unregisterReceiver(this)
-                val file = File(downloadDir, fileName)
-                if (!file.exists() || sha256(file) != info.sha256) return
-                installApk(context, file)
             }
         }
         context.registerReceiver(receiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),

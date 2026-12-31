@@ -17,7 +17,8 @@ import org.json.JSONObject
  * Produktionskonfiguration zu verändern.
  *
  * Der Produktionspfad bleibt unverändert: [DefaultSyncBatchTransport] ruft
- * [TimeTrackingApi.syncTerminalBatch] über OkHttp/HTTPS auf.
+ * [TimeTrackingApi.syncTerminalBatch] über die abbrechbare suspendierte
+ * Schnittstelle (OkHttp/HTTPS, Timeouts, Cancellation) auf.
  */
 interface SyncBatchTransport {
     /**
@@ -28,12 +29,10 @@ interface SyncBatchTransport {
     suspend fun sync(operations: JSONArray): JSONObject
 }
 
-/** Produktions-Transport: der bestehende [TimeTrackingApi] ohne Änderung. */
+/** Produktions-Transport: die suspendierte [TimeTrackingApi] mit Timeouts und Cancellation. */
 class DefaultSyncBatchTransport(private val context: Context) : SyncBatchTransport {
     private val api = TimeTrackingApi(context)
 
     override suspend fun sync(operations: JSONArray): JSONObject =
-        withContext(Dispatchers.IO) {
-            api.syncTerminalBatch(operations)
-        }
+        api.syncTerminalBatch(operations)
 }

@@ -31,10 +31,10 @@ interface QuarantineBatchTransport {
     suspend fun upload(records: JSONArray): JSONObject
 }
 
-/** Produktions-Transport mit dem angemeldeten Android-Keystore-Schlüssel. */
+/** Produktions-Transport mit der suspendierten [TimeTrackingApi] (Timeouts, Cancellation). */
 class DefaultQuarantineBatchTransport(private val context: Context) : QuarantineBatchTransport {
     private val api = TimeTrackingApi(context)
 
     override suspend fun upload(records: JSONArray): JSONObject =
-        withContext(Dispatchers.IO) { api.uploadQuarantineBatch(records) }
+        api.uploadQuarantineBatch(records)
 }

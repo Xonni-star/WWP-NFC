@@ -12,14 +12,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class TimeTrackingApi(private val context: Context) {
     private val auth = AuthSession(context)
     private val identity = DeviceIdentity(context, auth)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val client = OkHttpClient.Builder().build()
+    private val client = OkHttpClient.Builder()
+    // Definierte Timeouts: hängende Aufrufe können keine Ressourcen
+    // unbegrenzt blockieren. callTimeout gilt für den gesamten Request
+    // (inkl. Verbindung, Schreiben, Lesen und Response-Verarbeitung).
+    .connectTimeout(5, TimeUnit.SECONDS)
+    .readTimeout(10, TimeUnit.SECONDS)
+    .writeTimeout(10, TimeUnit.SECONDS)
+    .callTimeout(20, TimeUnit.SECONDS)
+    .build()
+private val transport = HttpTransport(client)
 
-    fun registerDevice(): JSONObject {
+    suspend fun registerDevice(): JSONObject = withContext(Dispatchers.IO) {
+        registerDeviceInternal()
+    }
+
+    private suspend fun registerDeviceInternal(): JSONObject {
         requireHttps()
         val deviceId = identity.deviceId()
 
@@ -114,7 +130,11 @@ class TimeTrackingApi(private val context: Context) {
     // Schlüsselrotation: neuer Keystore-Schlüssel mit frischer Server-Challenge,
     // signiert vom BESTEHENDEN Schlüssel. Erst nach Serverbestätigung wird der
     // neue Schlüssel übernommen; bei Fehlern bleibt der alte gültig.
-    fun rotateDeviceKey(): JSONObject {
+    suspend fun rotateDeviceKey(): JSONObject = withContext(Dispatchers.IO) {
+        rotateDeviceKeyInternal()
+    }
+
+    private suspend fun rotateDeviceKeyInternal(): JSONObject {
         requireHttps()
         val deviceId = identity.deviceId()
         val attestation = requestJson(
@@ -154,36 +174,36 @@ class TimeTrackingApi(private val context: Context) {
         }
     }
 
-    fun terminalStatus(): JSONObject = terminalMutation("GET", "/api/time-tracking/terminal/status", null)
+    suspend fun terminalStatus(): JSONObject = terminalMutation("GET", "/api/time-tracking/terminal/status", null)
 
-    fun updateDeviceInfo(): JSONObject {
+    suspend fun updateDeviceInfo(): JSONObject = withContext(Dispatchers.IO) {
         if (!identity.hasKeyPair()) throw IllegalStateException("Kryptografische Geräteidentität fehlt")
         val body = JSONObject().put("metadata", identity.registrationMetadata()).toString()
-        return terminalMutation("POST", "/api/time-tracking/terminal/device/info", body)
+        terminalMutation("POST", "/api/time-tracking/terminal/device/info", body)
     }
 
-    fun resolveTag(tagId: String): JSONObject {
+    suspend fun resolveTag(tagId: String): JSONObject {
         val body = JSONObject().put("tagId", tagId).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/resolve", body)
     }
 
-    fun terminalChallenge(tagId: String): JSONObject {
+    suspend fun terminalChallenge(tagId: String): JSONObject {
         val body = JSONObject().put("tagId", tagId).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/nfc/challenge", body)
     }
 
-    fun logNfcDiscovery(tagId: String): JSONObject {
+    suspend fun logNfcDiscovery(tagId: String): JSONObject {
         val body = JSONObject().put("tagId", tagId).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/nfc/discover", body)
     }
 
-    fun submitTerminalEvent(payload: JSONObject, requestedAction: String? = null): JSONObject {
+    suspend fun submitTerminalEvent(payload: JSONObject, requestedAction: String? = null): JSONObject {
         val body = JSONObject(payload.toString())
         if (requestedAction != null) body.put("requestedAction", requestedAction)
         return terminalMutation("POST", "/api/time-tracking/terminal/events/book", body.toString())
     }
 
-    fun syncTerminalBatch(operations: JSONArray): JSONObject {
+    suspend fun syncTerminalBatch(operations: JSONArray): JSONObject {
         val body = JSONObject().put("operations", operations).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/sync/batch", body)
     }
@@ -196,7 +216,7 @@ class TimeTrackingApi(private val context: Context) {
      * ne-Receipt ist KEINE Arbeitszeitbestätigung und erzeugt keine normale
      * Buchung.
      */
-    fun uploadQuarantineBatch(records: JSONArray): JSONObject {
+    suspend fun uploadQuarantineBatch(records: JSONArray): JSONObject {
         val body = JSONObject().put("records", records).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/quarantine/upload", body)
     }
@@ -204,35 +224,41 @@ class TimeTrackingApi(private val context: Context) {
     // ---- Admin-Ausweis (Karte + PIN) ----
     // Meldet den gescannten Ausweis an: Nur bei einem Admin-Ausweis ist
     // isAdmin=true und das Terminal fragt anschliessend nach der PIN.
-    fun adminIdentify(tagId: String): JSONObject {
+    suspend fun adminIdentify(tagId: String): JSONObject {
         val body = JSONObject().put("tagId", tagId).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/admin/identify", body)
     }
 
     // PIN-Eingabe; liefert bei Erfolg eine Admin-Sitzung (adminSession).
-    fun adminLogin(tagId: String, pin: String): JSONObject {
+    suspend fun adminLogin(tagId: String, pin: String): JSONObject {
         val body = JSONObject().put("tagId", tagId).put("pin", pin).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/admin/login", body)
     }
 
     // Verwaltungsdaten (Geraete, Ausweise, Scan-Log) - nur mit Admin-Sitzung.
-    fun adminOverview(adminSession: String): JSONObject =
+    suspend fun adminOverview(adminSession: String): JSONObject =
         terminalMutation("GET", "/api/time-tracking/terminal/admin/overview", null, adminSession)
 
     // Aktion aus der Verwaltung (Ausweis/Geraet sperren oder freigeben).
-    fun adminAction(adminSession: String, target: String, id: String, action: String): JSONObject {
+    suspend fun adminAction(adminSession: String, target: String, id: String, action: String): JSONObject {
         val body = JSONObject().put("target", target).put("id", id).put("action", action).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/admin/action", body, adminSession)
     }
 
     // Ausweis einem Mitarbeiter zuordnen (leere ID entfernt die Zuordnung).
-    fun adminAssignTag(adminSession: String, id: String, employeeId: String): JSONObject {
+    suspend fun adminAssignTag(adminSession: String, id: String, employeeId: String): JSONObject {
         val body = JSONObject().put("target", "tag").put("id", id).put("action", "assign").put("employeeId", employeeId).toString()
         return terminalMutation("POST", "/api/time-tracking/terminal/admin/action", body, adminSession)
     }
 
-    private fun terminalMutation(method: String, path: String, bodyText: String?, adminSession: String? = null): JSONObject {
-        requireHttps()
+    private suspend fun terminalMutation(
+        method: String,
+        path: String,
+        bodyText: String?,
+        adminSession: String? = null
+    ): JSONObject {
+        return withContext(Dispatchers.IO) {
+            requireHttps()
         val deviceId = auth.deviceId()
         if (deviceId.isBlank()) throw IllegalStateException("Geräte-ID fehlt; Gerät bitte registrieren.")
         val bodyBytes = bodyText?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
@@ -265,10 +291,11 @@ class TimeTrackingApi(private val context: Context) {
             if (token.isBlank()) throw IllegalStateException("Geräteschlüssel fehlt; bitte Gerät registrieren.")
             headers["X-Device-Token"] = token
         }
-        return requestJson(method, path, bodyText, headers)
+        requestJson(method, path, bodyText, headers)
+        }
     }
 
-    private fun requestJson(
+    private suspend fun requestJson(
         method: String,
         path: String,
         bodyText: String?,
@@ -282,16 +309,17 @@ class TimeTrackingApi(private val context: Context) {
         } else {
             builder.get().build()
         }
-        val response = client.newCall(request).execute()
-        val json = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
-        if (!response.isSuccessful) {
-            throw ApiException(
-                response.code,
-                json.optString("code").takeIf { it.isNotBlank() },
-                json.optString("error").ifBlank { "HTTP ${response.code}" }
-            )
+        return transport.execute(request).use { response ->
+            val json = JSONObject(response.body?.string().orEmpty().ifBlank { "{}" })
+            if (!response.isSuccessful) {
+                throw ApiException(
+                    response.code,
+                    json.optString("code").takeIf { it.isNotBlank() },
+                    json.optString("error").ifBlank { "HTTP ${response.code}" }
+                )
+            }
+            json
         }
-        return json
     }
 
     private fun canonicalDeviceMetadata(metadata: JSONObject): String {
