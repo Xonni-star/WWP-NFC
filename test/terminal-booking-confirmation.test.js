@@ -28,7 +28,7 @@ test('die Bestätigung steht vor dem Absenden der Buchung', () => {
   assert.ok(ask > 0, 'askConfirmation fehlt');
   assert.ok(submit > ask, 'die Bestätigung muss vor dem Absenden erfolgen');
   // Ohne Bestätigung wird nichts gebucht.
-  assert.match(handler, /if \(!confirmed\) \{[\s\S]{0,300}return@withTimeout/);
+  assert.match(handler, /if \(!confirmed\) \{[\s\S]{0,1200}return@launch/);
 });
 
 test('Abbrechen bucht nichts und zeigt das an', () => {

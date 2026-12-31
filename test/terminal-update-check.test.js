@@ -63,6 +63,7 @@ test('Manifest: Installations-Erlaubnis und Dateifreigabe sind deklariert', () =
 
 test('Fehler bei der Prüfung blockieren das Terminal nicht', () => {
   assert.match(checker, /Update-Prüfung nicht möglich/);
-  // Die Prüfung läuft in einem eigenen Thread, nicht im UI-Thread.
-  assert.match(checker, /Thread \{/);
+  // Die Prüfung läuft auf dem IO-Thread, nicht im UI-Thread (Koroutinen).
+  assert.match(checker, /lifecycleScope\.launch\(Dispatchers\.IO\)/);
+  assert.match(checker, /CoroutineScope\(Dispatchers\.IO\)/);
 });

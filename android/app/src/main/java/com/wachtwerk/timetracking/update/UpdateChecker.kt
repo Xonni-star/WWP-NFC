@@ -117,7 +117,12 @@ object UpdateChecker {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val file = File(downloadDir, fileName)
-                        if (file.exists() && sha256(file) == info.sha256) {
+                        if (!file.exists()) {
+                            // Der Download ist noch nicht fertig oder fehlgeschlagen.
+                        } else if (sha256(file) != info.sha256) {
+                            // Abweichende Datei nicht installieren; Rest entfernen.
+                            file.delete()
+                        } else {
                             withContext(Dispatchers.Main) { installApk(context, file) }
                         }
                     } finally {

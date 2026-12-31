@@ -72,9 +72,10 @@ test('Android: neuer Schlüssel unter eigenem Alias, alter bleibt bis zur Bestä
   assert.match(identity, /fun abortRotation/);
   // Erst nach Serverantwort wird der neue Schlüssel übernommen.
   const start = api.indexOf('fun rotateDeviceKey');
-  // Bis zur naechsten Funktion lesen (das Fenster darf nicht zu klein sein,
-  // sonst faellt der Test bei jeder Erweiterung um - genau das ist passiert).
-  const next = api.indexOf('fun ', start + 10);
+  // Bis zur naechsten oeffentlichen Funktion lesen; die interne
+  // rotateDeviceKeyInternal muess mit einbezogen sein, weil dort die
+  // finish/abort-Aufrufe stehen.
+  const next = api.indexOf('fun terminalStatus', start);
   const code = api.slice(start, next === -1 ? api.length : next);
   assert.match(code, /identity\.finishRotation\(\)/);
   assert.match(code, /identity\.abortRotation\(\)/);
