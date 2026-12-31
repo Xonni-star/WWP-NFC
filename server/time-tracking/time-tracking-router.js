@@ -155,6 +155,26 @@ function determineTerminalNextAction(currentState, requestedAction = null) {
   return { ...action, requestedAction: null, requestedRejected: true };
 }
 
+const TERMINAL_REQUESTED_ACTIONS = new Set(['check_in', 'check_out', 'break', 'break_start', 'break_end']);
+
+/**
+ * Prüft die ausdrücklich gewählte Buchungsaktion. Fehlt sie oder ist sie
+ * unbekannt, wird kein Vorgang verarbeitet: Der Server darf nicht aus dem
+ * aktuellen Zustand eine andere Aktion ableiten und still buchen.
+ * "break" bleibt als kompatibles Sammeltoken erhalten und wird unten
+ * über determineTerminalNextAction auf break_start/break_end normalisiert.
+ */
+function validateRequestedAction(body) {
+  const requestedAction = body?.requestedAction ? safeText(body.requestedAction, 20) : null;
+  if (!requestedAction) {
+    return { ok: false, code: 'requested_action_required', error: 'Eine ausdrückliche Buchungsaktion ist erforderlich.' };
+  }
+  if (!TERMINAL_REQUESTED_ACTIONS.has(requestedAction)) {
+    return { ok: false, code: 'invalid_requested_action', error: 'Unbekannte Aktion. Erlaubt sind Kommen, Gehen oder Pause.' };
+  }
+  return { ok: true, requestedAction };
+}
+
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
@@ -2406,6 +2426,13 @@ function createTimeTrackingRouter(options) {
       };
     }
 
+    // Ein Vorgang muss eine ausdrücklich gewählte Aktion enthalten. Fehlt sie
+    // oder ist sie unbekannt, wird nichts gebucht und kein Serverzustand
+    // darf still eine andere Aktion ableiten.
+    const actionCheck = validateRequestedAction(body);
+    if (!actionCheck.ok) return { httpStatus: 400, code: actionCheck.code, error: actionCheck.error };
+    const requestedAction = actionCheck.requestedAction;
+
     const tagResult = await terminalTagAndShift(client, body, device);
     if (!tagResult.ok) return { httpStatus: tagResult.httpStatus, code: tagResult.code, error: tagResult.error };
     const tag = tagResult.tag;
@@ -2436,10 +2463,6 @@ function createTimeTrackingRouter(options) {
     }
     const shift = shiftResult.matching[0];
     const previous = await latestEvent(client, tag.employee_id);
-    const requestedAction = body?.requestedAction ? safeText(body.requestedAction, 20) : null;
-    if (requestedAction && !['check_in', 'check_out', 'break', 'break_start', 'break_end'].includes(requestedAction)) {
-      return { httpStatus: 400, code: 'invalid_requested_action', error: 'Unbekannte Aktion. Erlaubt sind Kommen, Gehen oder Pause.' };
-    }
     const action = determineTerminalNextAction(previous?.state_after || null, requestedAction);
     if (action.requestedRejected) {
       // Klar sagen, was jetzt möglich ist, statt nur abzulehnen: Der Vorschlag
@@ -4487,6 +4510,7 @@ module.exports = {
   fingerprint,
   isValidTransition,
   determineTerminalNextAction,
+  validateRequestedAction,
   earlyCheckoutMinutes,
   isDuplicateTap,
   shiftContainsTime,

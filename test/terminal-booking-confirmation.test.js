@@ -38,7 +38,9 @@ test('Abbrechen bucht nichts und zeigt das an', () => {
 
 test('die Bestätigung zeigt Buchungsart und Ausweis', () => {
   const start = activity.indexOf('private suspend fun askConfirmation');
-  const code = activity.slice(start, start + 1600);
+  const end = activity.indexOf('private fun showTodayTimes', start);
+  assert.ok(start > -1 && end > start, 'askConfirmation muss vor showTodayTimes liegen');
+  const code = activity.slice(start, end);
   assert.match(code, /Buchung bestätigen:/);
   assert.match(code, /terminalActionLabel\(nextAction\)/);
   assert.match(code, /tagId\.takeLast\(6\)/);
@@ -46,6 +48,8 @@ test('die Bestätigung zeigt Buchungsart und Ausweis', () => {
   assert.match(code, /suspendCancellableCoroutine/);
   assert.match(code, /yes\.setOnClickListener \{ finish\(true\) \}/);
   assert.match(code, /no\.setOnClickListener \{ finish\(false\) \}/);
+  // Ein Activity-Abbruch darf die Sperre nicht offen lassen.
+  assert.match(code, /continuation\.invokeOnCancellation \{ finish\(false\) \}/);
 });
 
 test('das Layout enthält den Bestätigungsbereich mit beiden Knöpfen', () => {

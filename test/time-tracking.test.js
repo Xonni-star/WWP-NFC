@@ -121,13 +121,17 @@ test('a requested check-in/check-out action is applied only when the server stat
 test('booking rejects a requested action the server state does not allow', () => {
   const router = fs.readFileSync(path.join(__dirname, '..', 'server', 'time-tracking', 'time-tracking-router.js'), 'utf8');
   const booking = router.slice(router.indexOf('async function processTerminalEvent'), router.indexOf("router.post('/terminal/events/book'"));
+  assert.match(booking, /validateRequestedAction\(body\)/);
   assert.match(booking, /determineTerminalNextAction\(previous\?\.state_after \|\| null, requestedAction\)/);
   assert.match(booking, /requested_action_not_allowed/);
-  assert.match(booking, /invalid_requested_action/);
   assert.match(booking, /MAX_EARLY_CHECKOUT_MINUTES/);
   assert.match(booking, /checkout_too_early/);
   assert.match(booking, /isDuplicateTap\(previous, eventType, body\?\.clientTime\)/);
   assert.match(booking, /duplicate_scan/);
+  // Die Unbekannt-/Fehlprüfung liegt in der gemeinsamen Validierung;
+  // test/p1-offline-booking.test.js prüft deren Code und Fehlercode.
+  assert.match(router, /function validateRequestedAction\(body\)/);
+  assert.match(router, /invalid_requested_action/);
 });
 
 test('the pause button requests break start or end depending on the server state', () => {

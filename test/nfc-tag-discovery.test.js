@@ -72,7 +72,8 @@ test('Android terminal offers explicit Kommen/Gehen selection before scanning', 
   assert.match(layout, /android:id="@\+id\/checkInButton"[\s\S]*?android:text="Kommen"/);
   assert.match(layout, /android:id="@\+id\/checkOutButton"[\s\S]*?android:text="Gehen"/);
   assert.match(activity, /pendingRequestedAction/);
-  assert.match(activity, /submitTerminalEvent\(payload, pendingRequestedAction\)/);
+  assert.match(activity, /val requestedAction = pendingRequestedAction/);
+  assert.match(activity, /submitTerminalEvent\(payload, requestedAction\)/);
   assert.match(api, /requestedAction/);
 });
 

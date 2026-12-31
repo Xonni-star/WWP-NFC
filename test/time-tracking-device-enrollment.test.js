@@ -515,7 +515,11 @@ test('secure NFC challenge is consumed without nesting a pool connection even if
         tagId,
         clientTime: '2026-12-18T10:00:00.000Z',
         challengeId,
-        secureProof: proof
+        secureProof: proof,
+        // P1-02: Die ausdrückliche Aktion ist Pflicht; der Test prüft
+        // weiterhin, dass ein gültiger Vorgang ohne Schichtzuordnung abgelehnt
+        // wird, ohne die Challenge zu verbrauchen und ohne zweite Verbindung.
+        requestedAction: 'check_in'
       })
     });
     const result = await response.json();

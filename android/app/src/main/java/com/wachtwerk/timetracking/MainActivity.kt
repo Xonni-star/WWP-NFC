@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---- Offline-Warteschlange: Einreihung und Konfliktverwaltung (P1) ----
 
-    private suspend fun queueOfflineBooking(operationId: String, payload: JSONObject) {
+    private suspend fun queueOfflineBooking(operationId: String, payload: JSONObject): EnqueueResult {
         val result = withContext(Dispatchers.IO) {
             SyncQueue.enqueue(this@MainActivity, operationId, payload, auth.deviceId())
         }
@@ -171,6 +171,7 @@ class MainActivity : AppCompatActivity() {
                 showFeedback(getString(R.string.feedback_title_error), result.message, R.drawable.ic_feedback_error, "danger")
             }
         }
+        return result
     }
 
     private fun conflictTime(ms: Long?): String =
@@ -1092,16 +1093,22 @@ class MainActivity : AppCompatActivity() {
                         )
                         return@launch
                     }
+                    // Die gewählte Aktion ist ab hier unveränderlich. Sie wird
+                    // im Payload gespeichert, bevor irgendein Netzwerkaufruf
+                    // erfolgt, damit auch ein Offline-Fallback sie nicht verliert.
+                    val requestedAction = pendingRequestedAction ?: return@launch
 
                     var tagType = withContext(Dispatchers.IO) { auth.tagType(tagId) }
                     val operationId = UUID.randomUUID().toString()
                     val payload = withContext(Dispatchers.IO) {
-                        JSONObject()
-                            .put("operationId", operationId)
-                            .put("sequenceNo", System.currentTimeMillis())
-                            .put("deviceId", auth.deviceId())
-                            .put("tagId", tagId)
-                            .put("clientTime", Instant.now().toString())
+                        BookingFlowPolicy.buildBookingPayload(
+                            operationId = operationId,
+                            sequenceNo = System.currentTimeMillis(),
+                            deviceId = auth.deviceId(),
+                            tagId = tagId,
+                            clientTime = Instant.now().toString(),
+                            requestedAction = requestedAction
+                        )
                     }
                     val discoveryLogged = try {
                         withTimeout(NETWORK_TIMEOUT_MS) {
@@ -1161,13 +1168,16 @@ class MainActivity : AppCompatActivity() {
                                 .put("secureProof", secureProof)
                         }
 
-                        // Ist die gewaehlte Buchungsart in diesem Zustand gar nicht
-                        // erlaubt? Dann nicht "Ja, buchen" anbieten (das wuerde nur
-                        // abgelehnt), sondern direkt erklaeren, was moeglich ist.
+                        // Ist die gewählte Buchungsart in diesem Zustand nicht erlaubt?
+                        // Dann nicht "Ja, buchen" anbieten (das würde nur
+                        // abgelehnt), sondern direkt erklären, was möglich ist.
                         val allowed = resolved.optJSONArray("allowedActions")
                             ?.let { list -> (0 until list.length()).map { list.getString(it) } } ?: emptyList()
-                        if (!allowed.contains(pendingRequestedAction) && !allowed.contains(nextAction)) {
-                            val possible = allowed.map {
+                        if (!allowed.contains(requestedAction)) {
+                            // Der Server ist maßgeblich. Eine nicht erlaubte
+                            // Aktion wird nie durch einen Servervorschlag
+                            // ersetzt und nicht stillschweigend gebucht.
+                            val possible = allowed.map { it ->
                                 mapOf("check_in" to "Kommen", "break_start" to "Pause gehen",
                                       "break_end" to "Aus Pause kommen", "check_out" to "Gehen")[it] ?: it
                             }.joinToString(" oder ")
@@ -1177,7 +1187,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         // Bestätigung am Gerät: Der Scan allein bucht nichts. Erst
                         // "Ja, buchen" sendet die Buchung an den Server.
-                        val confirmed = askConfirmation(pendingRequestedAction ?: nextAction, nextAction, tagId, tagType)
+                        val confirmed = askConfirmation(requestedAction, requestedAction, tagId, tagType, offline = false)
                         if (!confirmed) {
                             findViewById<TextView>(R.id.statusText).text =
                                 "Buchung abgebrochen – nichts wurde gebucht."
@@ -1187,7 +1197,7 @@ class MainActivity : AppCompatActivity() {
 
                         val receipt = withTimeout(NETWORK_TIMEOUT_MS) {
                             withContext(Dispatchers.IO) {
-                                TimeTrackingApi(this@MainActivity).submitTerminalEvent(payload, pendingRequestedAction)
+                                TimeTrackingApi(this@MainActivity).submitTerminalEvent(payload, requestedAction)
                             }
                         }
                         if (receipt.optString("status") == "accepted" ||
@@ -1220,16 +1230,25 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                     } catch (e: TimeoutCancellationException) {
-                        // Der Server hat nicht rechtzeitig geantwortet: Das Terminal
-                        // muss wieder bedienbar werden, statt ewig zu warten.
-                        findViewById<TextView>(R.id.statusText).text =
-                            "Zeitüberschreitung – keine Serverantwort. Bitte erneut vorhalten."
-                        showFeedback(
-                            getString(R.string.feedback_title_error),
-                            "Der Server hat nicht rechtzeitig geantwortet.",
-                            R.drawable.ic_feedback_error,
-                            "danger"
-                        )
+                        when (offerOfflineFallback(e, tagType, operationId, payload, requestedAction, tagId)) {
+                            OfflineFallbackOutcome.STORED -> Unit
+                            OfflineFallbackOutcome.CANCELLED -> {
+                                findViewById<TextView>(R.id.statusText).text =
+                                    "Offline-Speicherung abgebrochen – nichts wurde gespeichert."
+                                findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
+                            }
+                            OfflineFallbackOutcome.STORAGE_ERROR -> Unit
+                            OfflineFallbackOutcome.NOT_APPLICABLE -> {
+                                findViewById<TextView>(R.id.statusText).text =
+                                    "Zeitüberschreitung – keine Serverantwort. Bitte erneut vorhalten."
+                                showFeedback(
+                                    getString(R.string.feedback_title_error),
+                                    "Der Server hat nicht rechtzeitig geantwortet.",
+                                    R.drawable.ic_feedback_error,
+                                    "danger"
+                                )
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (error: TimeTrackingApi.ApiException) {
@@ -1247,7 +1266,7 @@ class MainActivity : AppCompatActivity() {
                                 "neutral"
                             )
                         } else if (error.httpStatus in 401..403) {
-                            // Device revoked/suspended while offline: do not queue.
+                            // Device revoked/suspended: nie offline speichern.
                             findViewById<TextView>(R.id.statusText).text =
                                 "Gerät nicht freigegeben: " + (error.message ?: "")
                             showFeedback(
@@ -1256,32 +1275,56 @@ class MainActivity : AppCompatActivity() {
                                 R.drawable.ic_feedback_error,
                                 "danger"
                             )
-                        } else if (tagType == "standard" && error.httpStatus >= 500) {
-                            queueOfflineBooking(operationId, payload)
                         } else {
-                            findViewById<TextView>(R.id.statusText).text =
-                                "Nicht bestätigt: ${error.message}"
-                            showFeedback(
-                                getString(R.string.feedback_title_error),
-                                error.message ?: "Buchung nicht möglich.",
-                                R.drawable.ic_feedback_error,
-                                "danger"
-                            )
-                            if (error.errorCode == "checkout_too_early") {
-                                // Server refused an early "Gehen": keep the selection so the
-                                // employee can scan again once the shift end is near.
-                                updateActionSelection()
-                            } else {
-                                pendingRequestedAction = null
-                                updateActionSelection()
+                            when (offerOfflineFallback(error, tagType, operationId, payload, requestedAction, tagId)) {
+                                OfflineFallbackOutcome.STORED -> Unit
+                                OfflineFallbackOutcome.CANCELLED -> {
+                                    findViewById<TextView>(R.id.statusText).text =
+                                        "Offline-Speicherung abgebrochen – nichts wurde gespeichert."
+                                    findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
+                                }
+                                OfflineFallbackOutcome.STORAGE_ERROR -> Unit
+                                OfflineFallbackOutcome.NOT_APPLICABLE -> {
+                                    findViewById<TextView>(R.id.statusText).text =
+                                        "Nicht bestätigt: ${error.message}"
+                                    showFeedback(
+                                        getString(R.string.feedback_title_error),
+                                        error.message ?: "Buchung nicht möglich.",
+                                        R.drawable.ic_feedback_error,
+                                        "danger"
+                                    )
+                                    if (error.errorCode == "checkout_too_early") {
+                                        // Server refused an early "Gehen": keep the selection so the
+                                        // employee can scan again once the shift end is near.
+                                        updateActionSelection()
+                                    } else {
+                                        pendingRequestedAction = null
+                                        updateActionSelection()
+                                    }
+                                }
                             }
                         }
                     } catch (error: Exception) {
-                        if (tagType == "standard") {
-                            queueOfflineBooking(operationId, payload)
-                        } else {
-                            findViewById<TextView>(R.id.statusText).text =
-                                "Sicherer Tag nicht serverbestätigt; keine lokale Buchungsbestätigung."
+                        when (offerOfflineFallback(error, tagType, operationId, payload, requestedAction, tagId)) {
+                            OfflineFallbackOutcome.STORED -> Unit
+                            OfflineFallbackOutcome.CANCELLED -> {
+                                findViewById<TextView>(R.id.statusText).text =
+                                    "Offline-Speicherung abgebrochen – nichts wurde gespeichert."
+                                findViewById<TextView>(R.id.nfcHintText).text = getString(R.string.nfc_subtitle)
+                            }
+                            OfflineFallbackOutcome.STORAGE_ERROR -> Unit
+                            OfflineFallbackOutcome.NOT_APPLICABLE -> {
+                                findViewById<TextView>(R.id.statusText).text =
+                                    "Buchung nicht bestätigt: ${error.message ?: "Unbekannter Fehler"}"
+                                showFeedback(
+                                    getString(R.string.feedback_title_error),
+                                    error.message ?: "Buchung nicht möglich.",
+                                    R.drawable.ic_feedback_error,
+                                    "danger"
+                                )
+                                pendingRequestedAction = null
+                                updateActionSelection()
+                            }
                         }
                     }
                 } finally {
@@ -1291,20 +1334,51 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private enum class OfflineFallbackOutcome { STORED, CANCELLED, STORAGE_ERROR, NOT_APPLICABLE }
+
+    /**
+     * Bietet den Offline-Fallback nur an, wenn die Produktionspolitik ihn
+     * zulässt. queueOfflineBooking wird ausschließlich nach "Ja, offline
+     * speichern" aufgerufen – niemals automatisch.
+     */
+    private suspend fun offerOfflineFallback(
+        error: Throwable,
+        tagType: String?,
+        operationId: String,
+        payload: JSONObject,
+        requestedAction: String,
+        tagId: String
+    ): OfflineFallbackOutcome {
+        if (BookingFlowPolicy.offlineFallback(error, tagType) != BookingFlowPolicy.OfflineFallback.CONFIRM) {
+            return OfflineFallbackOutcome.NOT_APPLICABLE
+        }
+        val confirmed = askConfirmation(requestedAction, requestedAction, tagId, tagType, offline = true)
+        if (!confirmed) return OfflineFallbackOutcome.CANCELLED
+        return when (val result = queueOfflineBooking(operationId, payload)) {
+            is EnqueueResult.Stored, is EnqueueResult.Duplicate -> {
+                pendingRequestedAction = null
+                updateActionSelection()
+                OfflineFallbackOutcome.STORED
+            }
+            is EnqueueResult.StorageCritical, is EnqueueResult.Failed -> OfflineFallbackOutcome.STORAGE_ERROR
+        }
+    }
+
     // Fragt vor dem Buchen ausdrücklich nach: Ein versehentlicher Scan darf
     // keine Buchung auslösen. Die Oberfläche zeigt Buchungsart, den vom Server
     // vorgesehenen Vorgang und den Ausweis; „Ja, buchen“ bestätigt,
-    // „Abbrechen“ verwirft den Vorgang. Suspendiert, bis der Mitarbeiter
-    // entschieden hat – solange bleibt die Scan-Sperre aktiv.
+    // „Abbrechen“ verwirft den Vorgang. Beim Offline-Modus wird zusätzlich
+    // klar angezeigt, dass keine Serverbuchung erfolgt.
     private suspend fun askConfirmation(
         requestedAction: String,
         nextAction: String,
         tagId: String,
-        tagType: String?
+        tagType: String?,
+        offline: Boolean = false
     ): Boolean = suspendCancellableCoroutine { continuation ->
         val panel = findViewById<LinearLayout>(R.id.confirmPanel)
-        // Anzeigen, was der Mitarbeiter gedrueckt hat (nicht den Servervorschlag):
-        // sonst steht bei "Kommen" ploetzlich "Pause beginnen".
+        // Anzeigen, was der Mitarbeiter gewählt hat (nicht den Servervorschlag):
+        // sonst steht bei "Kommen" plötzlich "Pause beginnen".
         val requestedLabel = when (requestedAction) {
             "check_in" -> "Kommen"
             "check_out" -> "Gehen"
@@ -1312,12 +1386,23 @@ class MainActivity : AppCompatActivity() {
             "break_end" -> "Aus Pause kommen"
             else -> terminalActionLabel(nextAction)
         }
-        findViewById<TextView>(R.id.confirmTitle).text = "Buchung bestätigen: $requestedLabel"
-        findViewById<TextView>(R.id.confirmDetail).text =
-            "Ausweis ${tagId.takeLast(6)} · ${if (tagType == "secure") "sicherer Ausweis" else "Standard-Ausweis"}"
-        panel.visibility = View.VISIBLE
+        val title = findViewById<TextView>(R.id.confirmTitle)
+        val detail = findViewById<TextView>(R.id.confirmDetail)
         val yes = findViewById<Button>(R.id.confirmYesButton)
         val no = findViewById<Button>(R.id.confirmNoButton)
+        if (offline) {
+            // Eindeutige Offline-Bestätigung: keine Serverbuchung, nur lokal.
+            title.text = "Offline speichern?"
+            detail.text = "Keine Serverbuchung. $requestedLabel wird nur lokal gespeichert. " +
+                "Die Serverprüfung und der Serverreceipt erfolgen später."
+            yes.text = "Ja, offline speichern"
+        } else {
+            title.text = "Buchung bestätigen: $requestedLabel"
+            detail.text = "Ausweis ${tagId.takeLast(6)} · ${if (tagType == "secure") "sicherer Ausweis" else "Standard-Ausweis"}"
+            yes.text = "Ja, buchen"
+        }
+        no.text = "Abbrechen"
+        panel.visibility = View.VISIBLE
         fun finish(result: Boolean) {
             yes.setOnClickListener(null)
             no.setOnClickListener(null)
